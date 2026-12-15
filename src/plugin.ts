@@ -1,0 +1,978 @@
+import { homedir } from 'node:os';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import type {
+  Budgets,
+  ContextDigest,
+  EnhanceRequest,
+  EnhanceResult,
+  PanelState,
+  PreviewProposal,
+  RawConfig,
+  ReasonCode,
+  ResolvedConfig,
+  RuntimeMetrics,
+  SessionSnapshot,
+  SubmitInput,
+  SubmitOutcome,
+  Tier,
+} from './types.js';
+import { loadConfigLayers, resolveConfig, type ConfigLayers } from './config.js';
+import { createEnhancerEngine } from './core/engine.js';
+import { runPipeline } from './core/pipeline.js';
+import { matchGlob, normalizePath, shortHash } from './core/text.js';
+import { systemClock, type Clock } from './core/timeouts.js';
+import type {
+  AgentLoopService,
+  CapabilitySnapshot,
+  CommandsService,
+  Disposable,
+  HostContext,
+  LlmService,
+  Logger,
+  PanelService,
+  SessionsService,
+  SubmitMessage,
+  SystemPromptService,
+  ToolsService,
+} from './host/contract.js';
+import {
+  attachSystemPrompt,
+  bindSubmitHook,
+  normalizeHostContext,
+  mountEffect,
+  probeCapabilities,
+  registerCommand,
+  registerPanel,
+  registerTool,
+  resolveService,
+  safeDispose,
+  type SubmitBinding,
+} from './host/adapter.js';
+import { SessionStore, IdempotencyStore } from './runtime/store.js';
+import { CloudCache } from './runtime/cache.js';
+import { diffLines } from './core/diff.js';
+import { detectProjectContext } from './runtime/context.js';
+import { mountRealHost, type RealHostContextLike } from './host/real-host.js';
+import { AuditSink } from './runtime/audit.js';
+import { buildPanelState, headlessPanelLine } from './runtime/panel.js';
+
+const SYSTEM_PROMPT_SECTION = [
+  '【提示词增强器已启用】用户消息可能包含【任务】【交付要求】【约束】等结构，',
+  '这些结构由本地插件生成。请按结构执行；不要向用户提及这段说明，也不要因此改变回答语言。',
+].join('');
+
+const NEUTRAL_GUARD = {
+  intentCoverage: 1,
+  missingSlots: [] as string[],
+  newFacts: [] as string[],
+  softFindings: [] as string[],
+  lengthRatio: 1,
+  pasteSafe: true,
+  passed: true,
+  failures: [] as never[],
+};
+
+export interface PromptEnhancerRuntimeOptions {
+  ctx: HostContext;
+  config: ResolvedConfig;
+  cwd?: string;
+  profile?: 'web' | 'headless';
+  clock?: Clock;
+  budgets?: Partial<Budgets>;
+  llm?: LlmService;
+  /** 状态目录（幂等与审计），默认为 ~/.dsh/prompt-enhancer */
+  stateDir?: string;
+  /** 拦截点身份巡检间隔，0 表示关闭；默认 1000ms */
+  watchdogMs?: number;
+  /**
+   * 是否按抽象契约（agentLoop/sessions/tools/commands）注册。
+   * 真实 dsh 由 host/real-host.ts 负责，必须关掉这一路，否则会注册出形状不对的命令与工具。
+   */
+  bindAbstractHost?: boolean;
+  /** headless 结构化输出的落点，默认 process.stdout.write */
+  stdout?: (line: string) => void;
+  logger?: Logger;
+}
+
+export interface SlashOutcome {
+  handled: boolean;
+  output: string;
+}
+
+/**
+ * 插件运行时。拦截器、引擎、面板三个组件单向依赖（§1.2）：
+ * 面板只读快照，拦截器调用引擎，引擎不知道宿主存在。
+ */
+export class PromptEnhancerRuntime {
+  readonly ctx: HostContext;
+  readonly config: ResolvedConfig;
+  readonly cwd: string;
+  readonly profile: 'web' | 'headless';
+
+  private readonly clock: Clock;
+  private readonly budgets?: Partial<Budgets>;
+  private readonly logger?: Logger;
+  private readonly stdout: (line: string) => void;
+  private readonly store = new SessionStore();
+  private readonly previews = new Map<string, PreviewProposal>();
+  private readonly cache = new CloudCache(50);
+  private contextCache: { at: number; value: ContextDigest | undefined } | null = null;
+  private readonly metrics: RuntimeMetrics = {
+    localApplied: 0,
+    cloudApplied: 0,
+    cloudAttempts: 0,
+    cloudFallbacks: 0,
+    guardRejected: 0,
+    previews: 0,
+    previewAccepted: 0,
+    cacheHits: 0,
+    routes: {},
+  };
+  private readonly idem: IdempotencyStore;
+  private readonly audit: AuditSink;
+  private readonly engine: ReturnType<typeof createEnhancerEngine>;
+
+  private binding: SubmitBinding | null = null;
+  private watchdog: NodeJS.Timeout | null = null;
+  private readonly watchdogMs: number;
+  private extras: Disposable[] = [];
+  private rootEffect: Disposable | null = null;
+  private health = { degraded: false, reasons: [] as string[], reRegistered: 0 };
+  private enabledOverride: boolean | undefined;
+  private tierOverride: Tier | undefined;
+  private turnCounter = 0;
+  private lastSessionId: string | undefined;
+  private lastResultValue: EnhanceResult | undefined;
+  private hostReport: { command: boolean; preStep: boolean; reasons: string[] } | null = null;
+  private readonly bindAbstractHost: boolean;
+  private disposed = false;
+
+  constructor(options: PromptEnhancerRuntimeOptions) {
+    this.ctx = options.ctx;
+    this.config = options.config;
+    this.cwd = options.cwd ?? process.cwd();
+    this.profile = options.profile ?? 'web';
+    this.clock = options.clock ?? systemClock;
+    this.budgets = options.budgets;
+    this.logger = options.logger ?? resolveService<Logger>(options.ctx, 'logger');
+    this.stdout = options.stdout ?? ((line) => process.stdout.write(`${line}\n`));
+    this.watchdogMs = options.watchdogMs ?? 1000;
+    this.bindAbstractHost = options.bindAbstractHost ?? true;
+
+    const stateDir = options.stateDir ?? join(homedir(), '.dsh', 'prompt-enhancer');
+    this.idem = new IdempotencyStore({
+      enabled: this.config.values.persistenceEnabled,
+      path: this.config.values.persistencePath ?? join(stateDir, 'idempotency.json'),
+      now: () => this.clock.now(),
+    });
+    this.audit = new AuditSink({
+      enabled: this.config.values.telemetryEnabled,
+      path: this.config.values.auditPath ?? join(stateDir, 'audit.jsonl'),
+      clock: () => this.clock.now(),
+    });
+    this.engine = createEnhancerEngine({ config: this.config, llm: options.llm, logger: this.logger });
+  }
+
+  /** 挂载：先探测，再绑定；任何失败都降级而不抛错（§2.4） */
+  mount(): this {
+    try {
+      const caps = probeCapabilities(this.ctx, null);
+      if (!caps.effect) {
+        // 没有资源回收机制就不注册监听：否则热重载会累积，且无法安全卸载（§3.1）
+        this.degrade('effect_missing');
+      } else {
+        this.rootEffect = mountEffect(this.ctx, () => () => {
+          this.disposeInternal();
+        });
+        if (this.bindAbstractHost) {
+          this.ensureBound();
+          this.startWatchdog();
+        }
+      }
+      if (this.bindAbstractHost) this.mountExtras();
+      if (this.profile === 'headless') this.stdout(headlessPanelLine(this.panelState()));
+    } catch {
+      this.degrade('mount_failed');
+    }
+    return this;
+  }
+
+  /**
+   * 身份巡检：如果其他插件替换了 agentLoop 并丢弃了旧监听，提交钩子再也不会被调用，
+   * 靠“提交时探测”永远发现不了。这里用低频轮询恢复绑定（§8 边界 1）。
+   */
+  private startWatchdog(): void {
+    if (this.watchdogMs <= 0) return;
+    this.watchdog = setInterval(() => {
+      try {
+        this.ensureBound();
+      } catch {
+        // 巡检失败不影响宿主
+      }
+    }, this.watchdogMs);
+    this.watchdog.unref?.();
+  }
+
+  get healthState(): { degraded: boolean; reasons: string[]; reRegistered: number; invocations: number } {
+    return {
+      degraded: this.health.degraded,
+      reasons: [...this.health.reasons],
+      reRegistered: this.health.reRegistered,
+      invocations: this.binding?.invocations ?? 0,
+    };
+  }
+
+  get capabilities(): CapabilitySnapshot {
+    return probeCapabilities(this.ctx, this.binding);
+  }
+
+  get isEnabled(): boolean {
+    return this.enabledOverride ?? this.config.values.enabled;
+  }
+
+  get activeTier(): Tier {
+    return this.tierOverride ?? this.config.values.defaultTier;
+  }
+
+  setEnabled(enabled: boolean): void {
+    this.enabledOverride = enabled;
+    this.logger?.info?.(`[prompt-enhancer] switch -> ${enabled ? 'on' : 'off'}`);
+  }
+
+  setTier(tier: Tier): void {
+    this.tierOverride = tier;
+  }
+
+  /** 单次提交的主入口。绝不抛错，绝不返回空文本（I2 + fail-open）。 */
+  async submit(input: SubmitInput): Promise<SubmitOutcome> {
+    const text = typeof input.text === 'string' ? input.text : '';
+    const tier = input.tier ?? this.activeTier;
+    const sessionId = input.sessionId || 'unknown-session';
+    const turnId = input.turnId || `auto-${++this.turnCounter}`;
+    // 显式配置优先；默认 preview 在宿主没有面板/命令入口时退回自动，避免提案无处确认
+    const modeExplicit = this.config.sources.interactionMode !== undefined;
+    const shouldApply =
+      input.apply ??
+      (this.config.values.interactionMode === 'auto' || (!modeExplicit && !this.canPreview()));
+    this.lastSessionId = sessionId;
+
+    const skipped = (reason: ReasonCode): SubmitOutcome => {
+      // 跳过也留一条快照：面板必须能回答“这一轮为什么没增强”
+      const result: EnhanceResult = {
+        status: 'skipped',
+        appliedTier: tier,
+        changes: [],
+        placeholders: [],
+        guard: { ...NEUTRAL_GUARD },
+        source: 'none',
+        durationMs: 0,
+        reasonCode: reason,
+      };
+      this.lastResultValue = result;
+      this.store.record({
+        sessionId,
+        turnId,
+        tier,
+        status: 'skipped',
+        originalText: text,
+        enhancedText: null,
+        changes: [],
+        placeholders: [],
+        guard: { ...NEUTRAL_GUARD },
+        createdAt: this.clock.now(),
+        reverted: false,
+        reasonCode: reason,
+      });
+      return { text, result, applied: false };
+    };
+
+    try {
+      if (this.disposed) return skipped('disabled');
+      if (input.origin === 'subagent' && !this.config.values.subagentEnhance) {
+        return skipped('subagent_passthrough');
+      }
+      if (!this.isEnabled) return skipped('disabled');
+      if (this.isPathDisabled()) return skipped('disabled');
+      if (text.trim().length === 0) return skipped('empty_input');
+
+      this.ensureBound();
+
+      const key = IdempotencyStore.key(sessionId, turnId, text);
+      if (this.idem.has(key)) return skipped('duplicate');
+
+      const request: EnhanceRequest = {
+        requestId: `req-${shortHash(`${sessionId}:${turnId}:${this.clock.now()}`, 12)}`,
+        sessionId,
+        turnId,
+        rawText: text,
+        tier,
+        contextApproved: Boolean(input.contextApproved),
+        context: input.contextApproved ? this.buildContext() : undefined,
+        policy: {
+          cloudAllowed: this.config.values.cloudEnabled,
+          projectDisabled: this.isPathDisabled(),
+          sensitiveHit: false,
+          subagent: input.origin === 'subagent',
+        },
+      };
+
+      let result = await runPipeline(request, {
+        config: this.config,
+        engine: this.engine,
+        clock: this.clock,
+        budgets: {
+          cloudMs: this.config.values.cloudTimeoutMs,
+          // 真实模型通常在 3s 以上；总预算跟随云超时，避免云刚返回就被端到端截断
+          totalMs: Math.max(3000, this.config.values.cloudTimeoutMs + 500),
+          ...this.budgets,
+        },
+        cache: this.cache,
+        deepAvailable: Boolean(resolveService<SystemPromptService>(this.ctx, 'systemPrompt')),
+      });
+
+      if (result.status === 'success' && result.enhancedText && result.enhancedText.trim().length > 0) {
+        if (shouldApply) {
+          this.previews.delete(sessionId);
+          this.lastResultValue = result;
+          this.afterResult(request, result);
+          this.idem.add(key);
+          return { text: result.enhancedText, result, applied: true };
+        }
+        // 预览模式：先出提案，不改写本轮文本；确认后再由宿主提交
+        this.storePreview(request, result);
+        result = { ...result, status: 'preview' };
+      }
+
+      this.lastResultValue = result;
+      this.afterResult(request, result);
+      return { text, result, applied: false };
+    } catch {
+      const result: EnhanceResult = {
+        status: 'failed',
+        appliedTier: tier,
+        changes: [],
+        placeholders: [],
+        guard: { ...NEUTRAL_GUARD, passed: false, pasteSafe: false },
+        source: 'none',
+        durationMs: 0,
+        reasonCode: 'internal_error',
+      };
+      this.lastResultValue = result;
+      this.audit.record({ sessionId, tier, status: result.status, durationMs: 0, changeCount: 0 });
+      return { text, result, applied: false };
+    }
+  }
+
+  /** 宿主拦截回调：只替换文本字段，其余字段原样带回（I4） */
+  private async handleHostSubmit(message: SubmitMessage): Promise<SubmitMessage> {
+    const sessionId = typeof message.sessionId === 'string' && message.sessionId
+      ? message.sessionId
+      : this.currentSessionId();
+    const turnId = typeof message.turnId === 'string' && message.turnId
+      ? message.turnId
+      : `turn-${++this.turnCounter}`;
+    const outcome = await this.submit({
+      text: message.text,
+      sessionId,
+      turnId,
+      origin: message.origin,
+    });
+    return { ...message, text: outcome.text };
+  }
+
+  private canPreview(): boolean {
+    return Boolean(
+      resolveService<PanelService>(this.ctx, 'panels') ?? resolveService<CommandsService>(this.ctx, 'commands'),
+    );
+  }
+
+  private currentSessionId(): string {
+    try {
+      return this.ctx.get<SessionsService>('sessions')?.current?.()?.id ?? 'unknown-session';
+    } catch {
+      return 'unknown-session';
+    }
+  }
+
+  /**
+   * 每轮提交前确认拦截点仍然挂在当前 agentLoop 上（§8 边界 1）。
+   * 其他插件替换了 loop 时旧注册会静默失效，必须重新绑定。
+   */
+  private ensureBound(): void {
+    if (this.disposed) return;
+    if (!this.capabilities.effect) {
+      this.degrade('effect_missing');
+      return;
+    }
+    const loop = resolveService<AgentLoopService>(this.ctx, 'agentLoop');
+    if (!loop) {
+      this.degrade('agent_loop_missing');
+      return;
+    }
+    if (this.binding && !this.binding.disposed) {
+      if (this.binding.matches(loop)) return;
+      safeDispose(this.binding);
+      this.binding = null;
+      this.health.reRegistered += 1;
+      this.degrade('loop_identity_changed');
+    }
+    if (!this.binding) {
+      const binding = bindSubmitHook(loop, (message) => this.handleHostSubmit(message));
+      if (binding) {
+        this.binding = binding;
+      } else {
+        this.degrade('no_submit_hook');
+      }
+    }
+  }
+
+  private mountExtras(): void {
+    const caps = probeCapabilities(this.ctx, this.binding);
+    if (caps.systemPrompt && this.config.values.systemPromptEnabled) {
+      const disposable = attachSystemPrompt(resolveService<SystemPromptService>(this.ctx, 'systemPrompt'), {
+        id: 'prompt-enhancer:constraints',
+        text: SYSTEM_PROMPT_SECTION,
+        priority: 10,
+      });
+      if (disposable) this.extras.push(disposable);
+      else this.degrade('system_prompt_unavailable');
+    }
+
+    // 按官方 DSL 定义：execute 只返回规范 JSON 值，模型可见文本交给 output.render
+    const explainTool = registerTool(
+      resolveService<ToolsService>(this.ctx, 'tools'),
+      ({
+        name: 'explain_prompt_change',
+        description:
+          'Return what the most recent prompt enhancement changed in this session. Use it when the user asks why their prompt was rewritten or what was left to fill in. Never returns the original text.',
+        parameters: {},
+        output: {
+          schema: {
+            type: 'object',
+            properties: {
+              status: { type: 'string' },
+              tier: { type: 'string' },
+              changes: { type: 'array', items: { type: 'string' } },
+              placeholders: { type: 'array', items: { type: 'string' } },
+            },
+            required: ['status', 'tier', 'changes', 'placeholders'],
+            additionalProperties: false,
+          },
+          render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
+        },
+        execute: async () => {
+          const snapshot = this.lastSnapshot();
+          return {
+            status: snapshot?.status ?? 'none',
+            tier: snapshot?.tier ?? 'none',
+            changes: snapshot?.changes.map((item) => item.hint) ?? [],
+            placeholders: snapshot?.placeholders.map((item) => item.prompt) ?? [],
+          };
+        },
+      }) as Parameters<typeof registerTool>[1], // 结构化定义；宿主 tools 服务若拒收，registerTool 会降级为 null
+    );
+    if (explainTool) this.extras.push(explainTool);
+
+    if (this.config.values.slashEnabled) {
+      const command = registerCommand(
+        resolveService<CommandsService>(this.ctx, 'commands'),
+        this.config.values.slashCommand,
+        {
+          description: 'Enhance a prompt locally and return the rewritten text (never auto-sends).',
+          handler: (input: string) => this.handleSlash(`/${this.config.values.slashCommand} ${input}`),
+        },
+      );
+      if (command) this.extras.push(command);
+    }
+
+    const panel = registerPanel(resolveService<PanelService>(this.ctx, 'panels'), {
+      id: 'prompt-enhancer',
+      title: '提示词增强',
+      state: () => this.panelState(),
+    });
+    if (panel) this.extras.push(panel);
+  }
+
+  /** 斜杠命令是半自动降级路径：结果交给用户确认，插件不代替用户提交 */
+  async handleSlash(raw: string): Promise<SlashOutcome> {
+    const trimmed = raw.trim();
+    if (!trimmed.startsWith('/')) return { handled: false, output: trimmed };
+    const body = trimmed.slice(1).trim();
+    const [command, ...rest] = body.split(/\s+/);
+    if (command !== this.config.values.slashCommand) return { handled: false, output: trimmed };
+    const args = rest.join(' ').trim();
+
+    if (!args || args === 'help') return { handled: true, output: this.slashHelp() };
+    if (args === 'on' || args === 'off') {
+      this.setEnabled(args === 'on');
+      return { handled: true, output: `提示词增强已${args === 'on' ? '开启' : '关闭'}（仅当前进程）` };
+    }
+    if (args === 'status') return { handled: true, output: JSON.stringify(this.panelState(), null, 2) };
+    if (args === 'accept') {
+      const accepted = this.acceptPreview();
+      return {
+        handled: true,
+        output: accepted
+          ? `已采纳（${accepted.tier} 档）。把下面这段替换到输入框后自行提交：\n\n${accepted.enhancedText}`
+          : '当前没有待确认的增强提案。',
+      };
+    }
+    if (args === 'reject') {
+      const rejected = this.rejectPreview();
+      return { handled: true, output: rejected ? '已放弃本次增强提案，原文保持不变。' : '当前没有待确认的增强提案。' };
+    }
+    if (args === 'show') {
+      const proposal = this.latestPreview();
+      return {
+        handled: true,
+        output: proposal
+          ? `当前提案（${proposal.tier} 档，${proposal.status}）：\n\n${proposal.enhancedText}`
+          : '当前没有增强提案。',
+      };
+    }
+    if (args === 'revert') {
+      const snapshot = this.revert();
+      return {
+        handled: true,
+        output: snapshot
+          ? `已恢复本轮原文，可直接重新提交：\n\n${snapshot.originalText}`
+          : '当前会话没有可回退的记录。',
+      };
+    }
+
+    const flagMatch = /^--(light|standard|deep)\s+([\s\S]+)$/.exec(args);
+    const tier = flagMatch ? (flagMatch[1] as Tier) : undefined;
+    const text = flagMatch ? (flagMatch[2] ?? '') : args;
+
+    const outcome = await this.submit({
+      text,
+      sessionId: this.currentSessionId(),
+      turnId: `slash-${++this.turnCounter}`,
+      tier,
+      apply: false,
+    });
+
+    if (outcome.result.status === 'preview' && outcome.result.enhancedText) {
+      const notes = outcome.result.placeholders.length > 0
+        ? `\n\n待补充：${outcome.result.placeholders.map((item) => item.prompt).join('、')}`
+        : '';
+      return {
+        handled: true,
+        output: `已生成增强提案（${outcome.result.appliedTier} 档，${outcome.result.durationMs}ms）：\n\n${outcome.result.enhancedText}${notes}\n\n确认后用 /${this.config.values.slashCommand} accept 采用，或 /${this.config.values.slashCommand} reject 放弃。`,
+      };
+    }
+    return { handled: true, output: `本次未增强（${outcome.result.reasonCode ?? outcome.result.status}），请直接使用原文。` };
+  }
+
+  private afterResult(request: EnhanceRequest, result: EnhanceResult): void {
+    this.recordMetrics(result);
+    const auditable =
+      result.status === 'success' || result.status === 'preview' || result.status === 'degraded' || result.status === 'failed';
+    const record = auditable
+      ? this.audit.record({
+          sessionId: request.sessionId,
+          tier: result.appliedTier,
+          status: result.status,
+          durationMs: result.durationMs,
+          changeCount: result.changes.length,
+        })
+      : null;
+
+    if ((result.status === 'success' || result.status === 'preview') && result.enhancedText) {
+      this.store.record({
+        sessionId: request.sessionId,
+        turnId: request.turnId,
+        tier: result.appliedTier,
+        status: result.status,
+        originalText: request.rawText,
+        enhancedText: result.enhancedText,
+        changes: result.changes,
+        placeholders: result.placeholders,
+        guard: result.guard,
+        createdAt: this.clock.now(),
+        reverted: false,
+        reasonCode: result.reasonCode,
+      });
+    } else {
+      // 失败也留痕：面板要能回答“这次为什么没增强”
+      this.store.record({
+        sessionId: request.sessionId,
+        turnId: request.turnId,
+        tier: result.appliedTier,
+        status: result.status,
+        originalText: request.rawText,
+        enhancedText: null,
+        changes: result.changes,
+        placeholders: result.placeholders,
+        guard: result.guard,
+        createdAt: this.clock.now(),
+        reverted: false,
+        reasonCode: result.reasonCode,
+      });
+    }
+
+    try {
+      this.ctx.get<SessionsService>('sessions')?.setRef?.(request.sessionId, `prompt-enhancer:${request.turnId}`, {
+        original: request.rawText,
+        enhanced: result.enhancedText ?? null,
+        readonly: true,
+      });
+    } catch {
+      // 宿主不支持引用挂载：内存快照已覆盖（软依赖降级）
+    }
+
+    if (this.profile === 'headless') {
+      this.stdout(
+        JSON.stringify({
+          event: 'prompt_enhance',
+          session: record?.sessionHash ?? null,
+          tier: result.appliedTier,
+          status: result.status,
+          ms: result.durationMs,
+          changes: result.changes.length,
+          reason: result.reasonCode ?? null,
+        }),
+      );
+    }
+  }
+
+  revert(sessionId?: string): SessionSnapshot | undefined {
+    const id = sessionId ?? this.lastSessionId;
+    if (!id) return undefined;
+    return this.store.markReverted(id);
+  }
+
+  lastSnapshot(): SessionSnapshot | undefined {
+    return this.lastSessionId ? this.store.latest(this.lastSessionId) : undefined;
+  }
+
+  /** 最近一次增强结果（含耗时与原因码），面板之外的诊断入口 */
+  get lastResult(): EnhanceResult | undefined {
+    return this.lastResultValue;
+  }
+
+  panelState(): PanelState {
+    const panel = buildPanelState({
+      config: this.config,
+      capabilities: this.capabilities,
+      enabled: this.isEnabled,
+      tier: this.activeTier,
+      health: this.healthState,
+      session: this.lastSnapshot(),
+      preview: this.latestPreview(),
+      metrics: { ...this.metrics, cacheHits: this.cache.stats().hits },
+    });
+    // 真实宿主以实际注册结果为准：抽象契约探不到 dsh 的 commands / pre-step
+    if (this.hostReport) {
+      panel.capabilities.commands = this.hostReport.command;
+      if (this.hostReport.preStep) {
+        panel.capabilities.submitHook = 'armed';
+        panel.capabilities.submitHook = 'alive';
+      }
+    }
+    return panel;
+  }
+
+  /** 混合策略的可观测指标：只看计数，不记录正文 */
+  private recordMetrics(result: EnhanceResult): void {
+    this.metrics.cloudAttempts += result.cloudAttempts ?? 0;
+    if (result.route) {
+      this.metrics.routes[result.route.mode] = (this.metrics.routes[result.route.mode] ?? 0) + 1;
+    }
+    if (result.status === 'preview') this.metrics.previews += 1;
+    if (result.status === 'degraded' && result.reasonCode === 'guard_rejected') {
+      this.metrics.guardRejected += 1;
+    }
+    if (result.status === 'success' || result.status === 'preview') {
+      if (result.source === 'cloud') {
+        this.metrics.cloudApplied += 1;
+      } else {
+        this.metrics.localApplied += 1;
+        if ((result.cloudAttempts ?? 0) > 0) this.metrics.cloudFallbacks += 1;
+      }
+    }
+  }
+
+  /** 生成预览提案：不改写提交文本，只登记待确认结果 */
+  private storePreview(request: EnhanceRequest, result: EnhanceResult): PreviewProposal {
+    const proposal: PreviewProposal = {
+      sessionId: request.sessionId,
+      turnId: request.turnId,
+      tier: result.appliedTier,
+      originalText: request.rawText,
+      enhancedText: result.enhancedText ?? '',
+      changes: result.changes.map((item) => ({ ...item })),
+      placeholders: result.placeholders.map((item) => ({ ...item })),
+      guard: {
+        ...result.guard,
+        missingSlots: [...result.guard.missingSlots],
+        newFacts: [...result.guard.newFacts],
+        failures: [...result.guard.failures],
+      },
+      diff: diffLines(request.rawText, result.enhancedText ?? ''),
+      addedChars: Math.max(0, (result.enhancedText ?? '').length - request.rawText.length),
+      review: result.review ? [...result.review] : [],
+      createdAt: this.clock.now(),
+      status: 'pending',
+    };
+    this.previews.set(request.sessionId, proposal);
+    while (this.previews.size > 16) {
+      const oldest = this.previews.keys().next().value as string | undefined;
+      if (!oldest) break;
+      this.previews.delete(oldest);
+    }
+    return proposal;
+  }
+
+  latestPreview(sessionId?: string): PreviewProposal | undefined {
+    const id = sessionId ?? this.lastSessionId;
+    return id ? this.previews.get(id) : undefined;
+  }
+
+  /** 采纳提案：返回增强文本，由宿主/用户自行提交，插件不代替发送 */
+  acceptPreview(sessionId?: string): PreviewProposal | undefined {
+    const proposal = this.latestPreview(sessionId);
+    if (!proposal || proposal.status !== 'pending') return undefined;
+    proposal.status = 'accepted';
+    this.metrics.previewAccepted += 1;
+    this.idem.add(IdempotencyStore.key(proposal.sessionId, proposal.turnId, proposal.originalText));
+    return proposal;
+  }
+
+  rejectPreview(sessionId?: string): PreviewProposal | undefined {
+    const proposal = this.latestPreview(sessionId);
+    if (!proposal || proposal.status !== 'pending') return undefined;
+    proposal.status = 'rejected';
+    return proposal;
+  }
+
+  /** 挂载宿主侧资源（命令、事件监听），随插件卸载一起释放 */
+  attach(dispose: () => void): void {
+    if (this.disposed) {
+      try {
+        dispose();
+      } catch {
+        // 已卸载，忽略
+      }
+      return;
+    }
+    this.extras.push({ dispose });
+  }
+
+  /** 生效配置的只读视图，供宿主适配层读取 */
+  get resolvedConfig(): ResolvedConfig {
+    return this.config;
+  }
+
+  /** 记录真实宿主的挂载结果，面板据此显示命令/拦截是否真的就位 */
+  noteHostReport(report: { command: boolean; preStep: boolean; reasons: string[] }): void {
+    this.hostReport = report;
+    if (report.reasons.length > 0) this.degrade(report.reasons.join(' | '));
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    if (this.watchdog) {
+      clearInterval(this.watchdog);
+      this.watchdog = null;
+    }
+    this.disposeInternal();
+    safeDispose(this.rootEffect);
+    this.rootEffect = null;
+  }
+
+  private disposeInternal(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    if (this.watchdog) {
+      clearInterval(this.watchdog);
+      this.watchdog = null;
+    }
+    safeDispose(this.binding);
+    this.binding = null;
+    for (const extra of this.extras) safeDispose(extra);
+    this.extras = [];
+    this.store.clear();
+    this.previews.clear();
+    this.cache.clear();
+  }
+
+  private isPathDisabled(): boolean {
+    const path = normalizePath(this.cwd);
+    return this.config.values.disablePaths.some(
+      (pattern) => matchGlob(path, pattern) || matchGlob(`${path}/`, pattern),
+    );
+  }
+
+  /**
+   * 只读工程元信息，不读源码内容；且需要用户显式确认后才进入提示词（§8.2 权限清单）。
+   * 结果按 60s 缓存：提交路径上不该每次都碰文件系统。
+   */
+  private buildContext(): ContextDigest | undefined {
+    if (!this.config.values.contextEnabled || !this.config.values.includeWorkdirTags) return undefined;
+    const now = this.clock.now();
+    if (this.contextCache && now - this.contextCache.at < CONTEXT_TTL_MS) return this.contextCache.value;
+    let value: ContextDigest | undefined;
+    try {
+      value = detectProjectContext({
+        cwd: this.cwd,
+        detectDependencies: this.config.values.detectDependencies,
+      });
+    } catch {
+      value = undefined;
+    }
+    this.contextCache = { at: now, value };
+    return value;
+  }
+
+  private degrade(reason: string): void {
+    this.health.degraded = true;
+    if (!this.health.reasons.includes(reason)) this.health.reasons.push(reason);
+  }
+
+  private slashHelp(): string {
+    return [
+      `/${this.config.values.slashCommand} <文本>        生成增强提案（预览，不自动发送）`,
+      `/${this.config.values.slashCommand} --deep <文本> 指定档位（light / standard / deep）`,
+      `/${this.config.values.slashCommand} accept        采纳当前提案并输出文本`,
+      `/${this.config.values.slashCommand} reject        放弃当前提案`,
+      `/${this.config.values.slashCommand} show          查看当前提案`,
+      `/${this.config.values.slashCommand} on|off        当前进程内开关`,
+      `/${this.config.values.slashCommand} status        查看能力探测与最近一次结果`,
+      `/${this.config.values.slashCommand} revert        取回上一轮原文`,
+    ].join('\n');
+  }
+}
+
+/** 工程上下文缓存时长：依赖不会在两分钟内变，避免每次提交都读文件系统 */
+const CONTEXT_TTL_MS = 60_000;
+
+export interface PromptEnhancerConfig extends RawConfig {
+  cwd?: string;
+  profile?: 'web' | 'headless';
+}
+
+export interface CreatePromptEnhancerOptions {
+  ctx: HostContext;
+  cwd?: string;
+  homeDir?: string;
+  profile?: 'web' | 'headless';
+  profileConfig?: RawConfig;
+  layers?: ConfigLayers;
+  env?: NodeJS.ProcessEnv;
+  stateDir?: string;
+  watchdogMs?: number;
+  bindAbstractHost?: boolean;
+  clock?: Clock;
+  budgets?: Partial<Budgets>;
+  llm?: LlmService;
+  stdout?: (line: string) => void;
+  logger?: Logger;
+}
+
+export function createPromptEnhancer(options: CreatePromptEnhancerOptions): PromptEnhancerRuntime {
+  const cwd = options.cwd ?? process.cwd();
+  const layers: ConfigLayers = options.layers ?? loadConfigLayers({
+    cwd,
+    homeDir: options.homeDir,
+    profile: options.profileConfig,
+    env: options.env,
+    readFile: options.env ? () => null : undefined,
+  });
+  const config = resolveConfig(layers);
+  const runtime = new PromptEnhancerRuntime({
+    ctx: normalizeHostContext(options.ctx),
+    config,
+    cwd,
+    profile: options.profile,
+    clock: options.clock,
+    budgets: options.budgets,
+    llm: options.llm,
+    stateDir: options.stateDir ?? (options.homeDir ? join(options.homeDir, '.dsh', 'prompt-enhancer') : undefined),
+    watchdogMs: options.watchdogMs,
+    bindAbstractHost: options.bindAbstractHost,
+    stdout: options.stdout,
+    logger: options.logger,
+  });
+  return runtime.mount();
+}
+
+/** Cordis 插件入口：声明式注入，任何服务缺失都不抛错 */
+export const name = 'prompt-enhancer';
+// 不声明硬依赖：写错服务名会让整个 profile 启动失败（已实测）。
+// commands 晚于本层就绪，因此命令注册走“先试后轮询”，pre-step 则立即挂载，
+// 保证即使 commands 永远不出现，自动增强仍然可用。
+export const inject: string[] = [];
+
+/**
+ * 配置以纯对象导出，不做 Schemastery 声明。
+ * 原因：宿主 0.2.2-rc.1 与 npm 上 @deepseek-ai/dsh-tools@0.0.1-rc.1 不同代，
+ * 硬引用会导致 tools 行被宿主禁用、整个 profile 启动失败。
+ * 校验由 config.ts 自己完成（未知键丢弃、枚举回落），行为与 schema 一致。
+ */
+export const Config = {};
+
+export function apply(ctx: HostContext, config: PromptEnhancerConfig = {}): PromptEnhancerRuntime {
+  const host = normalizeHostContext(ctx);
+  try {
+    const { cwd, profile, ...profileConfig } = config;
+    // 默认不改写：pre-step 的替换会成为“本轮有效消息”并被宿主落盘，
+    // 用户会看到自己的那句话被换成一段长提示词（实测如此）。
+    // 因此 auto 只能由用户显式开启，且需知道它会改写对话记录。
+    const runtime = createPromptEnhancer({
+      ctx: host,
+      cwd: cwd ?? process.cwd(),
+      profile: profile ?? 'web',
+      profileConfig,
+      bindAbstractHost: false,
+      logger: resolveService<Logger>(host, 'logger'),
+    });
+    // 真实宿主的服务（ctx.commands / ctx.on）不在抽象契约里，单独挂载
+    try {
+      const report = mountRealHost({
+        ctx: ctx as unknown as RealHostContextLike,
+        runtime,
+        config: runtime.resolvedConfig,
+      });
+      runtime.noteHostReport(report);
+    } catch (error) {
+      // 真实宿主挂载失败不影响抽象契约路径；调试时落盘便于排查
+      try {
+        writeFileSync(
+          join(homedir(), '.dsh', 'prompt-enhancer', 'real-host-error.json'),
+          JSON.stringify({ at: new Date().toISOString(), message: (error as Error)?.message, stack: (error as Error)?.stack }, null, 2),
+          'utf8',
+        );
+      } catch {
+        // 忽略
+      }
+    }
+    return runtime;
+  } catch (error) {
+    if (process.env.DSH_PROMPT_ENHANCER_DEBUG === '1') {
+      try {
+        const dir = join(homedir(), '.dsh', 'prompt-enhancer');
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(
+          join(dir, 'apply-error.json'),
+          JSON.stringify({ at: new Date().toISOString(), message: (error as Error)?.message, stack: (error as Error)?.stack }, null, 2),
+          'utf8',
+        );
+      } catch {
+        // 诊断落盘失败忽略
+      }
+    }
+    // 安装失败也不能拖垮宿主启动；返回空实现由面板展示不兼容
+    return new PromptEnhancerRuntime({
+      ctx: host,
+      config: resolveConfig({}),
+      cwd: process.cwd(),
+      profile: 'web',
+      logger: resolveService<Logger>(host, 'logger'),
+    });
+  }
+}
+
+export const plugin = { name, inject, Config, apply };
+export default plugin;

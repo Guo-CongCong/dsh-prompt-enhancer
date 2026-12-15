@@ -1,0 +1,7 @@
+# dsh 组合包 patch：将这个包挂进 profile。
+# 行内 name 必须是包名（不是路径），否则 Node 模块解析不到已安装的代码。
+# config 会整行替换该插件的配置；这里留空表示全部使用插件默认值，
+# 需要改默认值请在自己的 profile patch 里按 id 覆盖，并重述所有需要的键。
+- insert:
+    - id: prompt-enhancer
+      name: dsh-prompt-enhancer

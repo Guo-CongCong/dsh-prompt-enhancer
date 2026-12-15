@@ -1,0 +1,86 @@
+# 安装说明（dsh-prompt-enhancer 0.53.34）
+
+本文与 `README.md` 的「三步安装」段一致；细节以此文为准，两处命令如无同步修改即视为 bug。
+
+> 非官方插件，与 DeepSeek 官方无关。
+
+## 0. 前置
+
+- DeepSeek Harness 桌面端，`package.json.engines.dsh` 要求 `>=0.2.0 <0.3.0`。
+- Node `^22.19 || >=24`。
+- profile 名固定为 `desktop`（CLI 对它有硬编码拦截，只能直接改 profile 清单）。
+- 宿主已自带 `@deepseek-ai/dsh-tools`、`@deepseek-ai/schemastery`；本包不声明 `peerDependencies`。
+- 纯本地模板不需要网络；只有配置 BYOK 才需要出网。
+
+## 1. 安装
+
+从 [Releases](https://github.com/1653880804-gif/dsh-prompt-enhancer/releases) 下载 `dsh-prompt-enhancer-0.53.34.tgz`，解包后运行安装脚本（脚本随包分发在 `scripts/`）：
+
+```bash
+tar -xzf dsh-prompt-enhancer-0.53.34.tgz
+node package/scripts/install-desktop.mjs dsh-prompt-enhancer-0.53.34.tgz
+```
+
+脚本做三件事：
+
+1. 备份 `~/.dsh/profiles/desktop/package.json`（`*.bak-install-<时间戳>`）；
+2. 把 tgz 复制到 `~/.dsh/profiles/desktop/vendor/`，依赖写成指向该副本的 `file:` 路径——**下载的 tgz 之后可以删，`pnpm install` 不会断链**；
+3. 在 profile 目录执行 `pnpm install`（依次尝试 `pnpm`、`corepack pnpm`、`npx pnpm@9`），并把插件加入 `dsh.profile.bundles`。
+
+退出码为 0 且输出「依赖已落地：entry.js 存在」才算装好。
+
+## 2. 首次启动
+
+**完全退出** DeepSeek Harness 再打开。profile 只在启动时组合，热加载无效。
+
+## 3. 自查
+
+- 输入框执行 `/enhance 你好`，结果状态行会带 `buildVersion`。
+- 或读宿主状态接口：
+
+  ```bash
+  # 端口是本机监听端口，用 Harness 进程 PID 对照
+  netstat -ano | findstr LISTENING
+  curl http://127.0.0.1:<port>/prompt-enhancer/state
+  ```
+
+  期望 `buildVersion` 为 `0.53.34+<构建 sha>`；`provider` 在未配 BYOK 时为本地模板，配置后为 `profile`。
+- 再核一次安装态：
+
+  ```bash
+  cat ~/.dsh/profiles/desktop/node_modules/dsh-prompt-enhancer/dist/build-info.json
+  cat ~/.dsh/profiles/desktop/node_modules/dsh-prompt-enhancer/package.json
+  ```
+
+  版本应为 `0.53.34`，`build-info.json` 的 `version`/`buildVersion`/`gitSha`/`dirty` 应与 Release 说明一致。
+
+## 4. BYOK（可选）
+
+1. 配置页选 **DeepSeek** 预设，地址保持 `https://api.deepseek.com`。
+2. 粘贴自己的 API key；key 只存本地 `~/.dsh/prompt-enhancer/providers.json`，不上传、不写日志。
+3. 保存后试一条 `/enhance`，`provider` 显示 `profile` 即为走通。
+
+## 5. 卸载
+
+```bash
+node package/scripts/install-desktop.mjs --uninstall
+cd ~/.dsh/profiles/desktop && pnpm install
+```
+
+然后重启 Harness。脚本会备份清单（`*.bak-uninstall-<时间戳>`）；`vendor/` 里的 tgz 副本不会自动删除，可手动清理。
+
+## 6. 从源码构建
+
+```bash
+npm ci
+npm run build
+npm test
+npm pack
+```
+
+## 7. 常见问题
+
+- **找不到 profile**：先启动一次 Harness，让它创建 `~/.dsh/profiles/desktop`。
+- **三种安装器都失败**：手动 `cd ~/.dsh/profiles/desktop && pnpm install`，再重启。
+- **版本没变**：确认是「完全退出」而不是关窗口；`/state.buildVersion` 仍是旧值说明宿主没重启。
+- **`pnpm install` 报找不到 tgz**：检查 `~/.dsh/profiles/desktop/vendor/` 下的副本是否被手动删除，重新执行安装脚本即可。

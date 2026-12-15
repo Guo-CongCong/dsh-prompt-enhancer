@@ -1,0 +1,37 @@
+{
+  "$comment": "A/B 评测基线配置：路由用 auto，模型锁死为同一个 DeepSeek ID。两者互不冲突——auto 只决定走哪条增强通道，不决定用哪个模型。cache/retry 必须关闭，否则第二个臂会命中缓存、或重试次数不同导致不可比。",
+  "enabled": true,
+  "defaultTier": "standard",
+  "style": "natural",
+  "interaction": { "mode": "preview" },
+  "cloud": {
+    "enabled": true,
+    "model": "deepseek-v4.1-flash",
+    "slotsModel": "deepseek-v4.1-flash",
+    "rewriteModel": "deepseek-v4.1-flash",
+    "mode": "auto",
+    "routing": {
+      "code_debug": "rewrite",
+      "code_change": "slots",
+      "writing": "slots",
+      "analysis": "slots",
+      "research": "slots",
+      "translation": "slots",
+      "general_qa": "local",
+      "chat": "local"
+    },
+    "retry": 0,
+    "cache": false,
+    "timeoutMs": 8000
+  },
+  "context": {
+    "enabled": false,
+    "includeWorkdirTags": false,
+    "detectDependencies": false
+  },
+  "subagent": { "enhance": false },
+  "telemetry": { "enabled": false },
+  "persistence": { "enabled": false },
+  "limits": { "maxInputChars": 8000, "maxOutputChars": 12000 },
+  "slash": { "enabled": false }
+}

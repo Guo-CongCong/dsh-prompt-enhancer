@@ -1,0 +1,398 @@
+/**
+ * 改写结果存储：只追加、只留结果正文，不保存输入原文与任何凭据。
+ *
+ * 文件是 `~/.dsh/prompt-enhancer/results.jsonl`，一行一条。读取时必须容忍
+ * 半行/坏行，避免一次磁盘异常让整个记录页空掉。条数超过上限时只裁剪最旧
+ * 的记录；裁剪发生在追加之后，正常路径仍是 append，不做“读整文件再写回”。
+ */
+
+import { appendFileSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+export const RESULTS_FILE = 'results.jsonl';
+export const RESULTS_LIMIT = 50;
+export const RESULT_TEXT_LIMIT = 16 * 1024;
+export const RESULT_LIST_LIMIT = 20;
+
+export type ResultStage = 'constraint' | 'expand';
+
+/** 0.39 T5：可选分段耗时；旧记录没有该字段，读取/展示照常。 */
+export interface ResultTimings {
+  queueMs?: number;
+  firstDeltaMs?: number;
+  totalMs?: number;
+  outChars?: number;
+  provider?: string;
+  model?: string;
+  /** 产生样本的插件版本；旧记录缺省，诊断窗口将其折叠为历史 */
+  version?: string;
+  /** 0.53.27：产生样本的构建指纹；旧记录缺省 */
+  buildVersion?: string;
+  /** 实际请求阶段：expand / refine / constraint；旧记录缺省 */
+  stage?: string;
+}
+
+/** 0.45 T5：结果页只存窄摘要，不存 prompt/正文/响应体 */
+export interface PoolAttemptSummary {
+  model: string;
+  code: string;
+  latencyMs?: number;
+  health?: 'quota' | 'rate' | 'error' | 'ok';
+  skipped?: boolean;
+  providerId?: string;
+  providerName?: string;
+  scope?: 'active' | 'global';
+  thinking?: 'disabled' | 'low' | 'off';
+  timeoutMs?: number;
+  thinkingFallback?: boolean;
+}
+
+export interface ResultRecord {
+  id: string;
+  at: string;
+  stage: ResultStage;
+  provider: string;
+  model: string;
+  durationMs: number;
+  chars: number;
+  text: string;
+  applied: boolean;
+  /** 本次候选尝试摘要；旧记录缺省 */
+  poolAttempts?: PoolAttemptSummary[];
+  /** 请求开始时间；旧记录没有该字段，排序时回退 at */
+  startedAt?: string;
+  /** 意图标识（如 code_change）；旧记录没有该字段，读出来是空串 */
+  intent?: string;
+  /** 正文超过 16KB 被截断时为 true；chars 仍记录截断前的字符数 */
+  truncated?: boolean;
+  /** 分段耗时；缺省时不生成该字段 */
+  timings?: ResultTimings;
+}
+
+export interface ResultSummary {
+  id: string;
+  at: string;
+  stage: ResultStage;
+  provider: string;
+  model: string;
+  durationMs: number;
+  chars: number;
+  applied: boolean;
+  intent: string;
+  truncated: boolean;
+  /** 候选尝试摘要，供结果卡展示“本次尝试 N 个候选” */
+  poolAttempts?: PoolAttemptSummary[];
+  /** 列表预览，不是完整正文；完整正文走单条详情。 */
+  preview: string;
+}
+
+export interface AppendResultInput {
+  id: string;
+  at?: string;
+  /** 请求开始时间；列表排序优先使用它，旧记录回退 at */
+  startedAt?: string;
+  stage: ResultStage;
+  provider?: string;
+  model?: string;
+  durationMs?: number;
+  text: string;
+  applied?: boolean;
+  intent?: string;
+  timings?: ResultTimings;
+  poolAttempts?: PoolAttemptSummary[];
+}
+
+/** 列表查询：只作用于摘要，不返回正文。 */
+export interface ResultQuery {
+  /** 正文字面子串，最短 2 字；不足 2 字由调用方忽略 */
+  q?: string;
+  stage?: ResultStage;
+  applied?: boolean;
+  /** ISO 时间，早于该时间的记录被排除 */
+  since?: string;
+  limit?: number;
+}
+
+export interface ResultQueryPage {
+  items: ResultSummary[];
+  /** 命中筛选的条数（可能大于 items.length） */
+  matched: number;
+  /** 文件内有效记录总数 */
+  total: number;
+}
+
+export interface StoreWriteResult {
+  ok: boolean;
+  record?: ResultRecord;
+  error?: string;
+}
+
+export interface StoreClearResult {
+  ok: boolean;
+  error?: string;
+}
+
+function resultsPath(dir: string): string {
+  return join(dir, RESULTS_FILE);
+}
+
+function bytesOf(value: string): number {
+  return Buffer.byteLength(value, 'utf8');
+}
+
+function finiteTiming(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.round(value) : undefined;
+}
+
+/** 只接受非负有限数；旧记录/坏字段不生成 timings，避免诊断页被 NaN 污染。 */
+function normalizeTimings(value: unknown): ResultTimings | undefined {
+  if (value === null || typeof value !== 'object') return undefined;
+  const item = value as Record<string, unknown>;
+  const timings: ResultTimings = {};
+  const queueMs = finiteTiming(item.queueMs);
+  const firstDeltaMs = finiteTiming(item.firstDeltaMs);
+  const totalMs = finiteTiming(item.totalMs);
+  const outChars = finiteTiming(item.outChars);
+  if (queueMs !== undefined) timings.queueMs = queueMs;
+  if (firstDeltaMs !== undefined) timings.firstDeltaMs = firstDeltaMs;
+  if (totalMs !== undefined) timings.totalMs = totalMs;
+  if (outChars !== undefined) timings.outChars = outChars;
+  if (typeof item.provider === 'string' && item.provider.length > 0) timings.provider = item.provider;
+  if (typeof item.model === 'string' && item.model.length > 0) timings.model = item.model;
+  if (typeof item.version === 'string' && item.version.length > 0) timings.version = item.version;
+  if (typeof item.buildVersion === 'string' && item.buildVersion.length > 0) timings.buildVersion = item.buildVersion;
+  if (typeof item.stage === 'string' && item.stage.length > 0) timings.stage = item.stage;
+  return Object.keys(timings).length > 0 ? timings : undefined;
+}
+
+/** 按 UTF-8 字节截断，避免切断多字节字符或代理对。 */
+export function truncateResultText(text: string): { text: string; truncated: boolean } {
+  if (bytesOf(text) <= RESULT_TEXT_LIMIT) return { text, truncated: false };
+  let bytes = 0;
+  let end = 0;
+  for (const char of text) {
+    const size = bytesOf(char);
+    if (bytes + size > RESULT_TEXT_LIMIT) break;
+    bytes += size;
+    end += char.length;
+  }
+  return { text: text.slice(0, end), truncated: true };
+}
+
+/** 只保留窄字段；任何 prompt/正文/响应体字段在读取和写入时都被丢弃 */
+export function normalizePoolAttempts(value: unknown): PoolAttemptSummary[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const out: PoolAttemptSummary[] = [];
+  for (const raw of value.slice(0, 8)) {
+    if (raw === null || typeof raw !== 'object') continue;
+    const item = raw as Record<string, unknown>;
+    const model = typeof item.model === 'string' ? item.model.trim().slice(0, 128) : '';
+    const code = typeof item.code === 'string' ? item.code.trim().slice(0, 64) : '';
+    if (model.length === 0 || code.length === 0) continue;
+    const health = item.health === 'quota' || item.health === 'rate' || item.health === 'error' || item.health === 'ok'
+      ? item.health
+      : undefined;
+    const scope = item.scope === 'active' || item.scope === 'global' ? item.scope : undefined;
+    const latency = Number(item.latencyMs);
+    const thinking = item.thinking === 'disabled' || item.thinking === 'low' || item.thinking === 'off' ? item.thinking : undefined;
+    const timeout = Number(item.timeoutMs);
+    out.push({
+      model,
+      code,
+      ...(Number.isFinite(latency) && latency >= 0 ? { latencyMs: Math.round(latency) } : {}),
+      ...(health ? { health } : {}),
+      ...(item.skipped === true ? { skipped: true } : {}),
+      ...(typeof item.providerId === 'string' && item.providerId.length > 0 ? { providerId: item.providerId.slice(0, 128) } : {}),
+      ...(typeof item.providerName === 'string' && item.providerName.length > 0 ? { providerName: item.providerName.slice(0, 128) } : {}),
+      ...(scope ? { scope } : {}),
+      ...(thinking ? { thinking } : {}),
+      ...(Number.isFinite(timeout) && timeout >= 0 ? { timeoutMs: Math.round(timeout) } : {}),
+      ...(item.thinkingFallback === true ? { thinkingFallback: true } : {}),
+    });
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+function normalizeRecord(value: unknown): ResultRecord | null {
+  if (value === null || typeof value !== 'object') return null;
+  const item = value as Record<string, unknown>;
+  if (typeof item.id !== 'string' || item.id.trim().length === 0) return null;
+  if (typeof item.text !== 'string') return null;
+  if (item.stage !== 'constraint' && item.stage !== 'expand') return null;
+  const chars = typeof item.chars === 'number' && Number.isFinite(item.chars) ? item.chars : item.text.length;
+  const timings = normalizeTimings(item.timings);
+  const poolAttempts = normalizePoolAttempts(item.poolAttempts);
+  return {
+    id: item.id,
+    at: typeof item.at === 'string' ? item.at : '',
+    stage: item.stage,
+    provider: typeof item.provider === 'string' ? item.provider : '',
+    model: typeof item.model === 'string' ? item.model : '',
+    durationMs: typeof item.durationMs === 'number' && Number.isFinite(item.durationMs) ? item.durationMs : 0,
+    chars: Math.max(0, chars),
+    text: item.text,
+    applied: item.applied === true,
+    ...(poolAttempts ? { poolAttempts } : {}),
+    ...(typeof item.startedAt === 'string' && item.startedAt.length > 0 ? { startedAt: item.startedAt } : {}),
+    ...(typeof item.intent === 'string' && item.intent.length > 0 ? { intent: item.intent } : {}),
+    ...(item.truncated === true ? { truncated: true } : {}),
+    ...(timings ? { timings } : {}),
+  };
+}
+
+/** 读取全部有效记录（旧到新）。坏行直接跳过；超过上限时只保留最新 50 条。 */
+export function readResultRecords(dir: string): ResultRecord[] {
+  let raw = '';
+  try {
+    raw = readFileSync(resultsPath(dir), 'utf8');
+  } catch {
+    return [];
+  }
+  const records: ResultRecord[] = [];
+  for (const line of raw.split(/\r?\n/)) {
+    if (line.trim().length === 0) continue;
+    try {
+      const parsed = normalizeRecord(JSON.parse(line));
+      if (parsed) records.push(parsed);
+    } catch {
+      // 半行 / 坏行不阻塞后面的记录
+    }
+  }
+  return records.length > RESULTS_LIMIT ? records.slice(-RESULTS_LIMIT) : records;
+}
+
+function toSummary(record: ResultRecord): ResultSummary {
+  return {
+    id: record.id,
+    at: record.at,
+    stage: record.stage,
+    provider: record.provider,
+    model: record.model,
+    durationMs: record.durationMs,
+    chars: record.chars,
+    applied: record.applied,
+    intent: record.intent ?? '',
+    truncated: record.truncated === true,
+    ...(record.poolAttempts ? { poolAttempts: record.poolAttempts } : {}),
+    preview: record.text.replace(/\s+/g, ' ').trim().slice(0, 160),
+  };
+}
+
+/**
+ * 列表查询：先按条件过滤，再按“开始时间”降序，最后截断 limit。
+ *
+ * 新记录带 startedAt；旧记录没有该字段时回退 at，不批量改写历史文件。
+ * 必须先排序再截断，否则 limit 会按文件顺序截到错误的一批。
+ * 搜索在正文上做（列表本身不带正文），因此必须在这里完成，前端过滤做不到。
+ * 任何非法参数都按“不过滤”处理，不让查询参数把记录页打成 500。
+ */
+function startTime(record: ResultRecord): number {
+  const parsed = Date.parse(record.startedAt && record.startedAt.length > 0 ? record.startedAt : record.at);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function compareByStartDesc(a: ResultRecord, b: ResultRecord): number {
+  const delta = startTime(b) - startTime(a);
+  if (delta !== 0) return delta;
+  // 同一毫秒内的记录按完成时间再排，保持稳定且不把新记录压到旧记录下面。
+  const atDelta = Date.parse(b.at) - Date.parse(a.at);
+  return Number.isFinite(atDelta) ? atDelta : 0;
+}
+
+export function queryResultSummaries(dir: string, query: ResultQuery = {}): ResultQueryPage {
+  const records = readResultRecords(dir);
+  const limit = Math.max(1, Math.min(RESULTS_LIMIT, Number.isFinite(query.limit as number) ? Math.floor(query.limit as number) : RESULT_LIST_LIMIT));
+  const q = (query.q ?? '').trim().toLowerCase();
+  const sinceMs = query.since ? Date.parse(query.since) : Number.NaN;
+  const hasSince = Number.isFinite(sinceMs);
+  const filtered = records.filter((record) => {
+    if (query.stage && record.stage !== query.stage) return false;
+    if (typeof query.applied === 'boolean' && record.applied !== query.applied) return false;
+    if (hasSince) {
+      const at = Date.parse(record.at);
+      if (!Number.isFinite(at) || at < sinceMs) return false;
+    }
+    if (q.length > 0 && !record.text.toLowerCase().includes(q)) return false;
+    return true;
+  });
+  return {
+    items: filtered.sort(compareByStartDesc).slice(0, limit).map(toSummary),
+    matched: filtered.length,
+    total: records.length,
+  };
+}
+
+export function listResultSummaries(dir: string, limit = RESULT_LIST_LIMIT): ResultSummary[] {
+  return queryResultSummaries(dir, { limit }).items;
+}
+
+export function getResultRecord(dir: string, id: string): ResultRecord | null {
+  const records = readResultRecords(dir);
+  for (let index = records.length - 1; index >= 0; index -= 1) {
+    if (records[index].id === id) return records[index];
+  }
+  return null;
+}
+
+/** 追加一条结果；任何磁盘错误都返回 ok:false，由调用方转成 warn，不影响生成。 */
+export function appendResult(dir: string, input: AppendResultInput): StoreWriteResult {
+  try {
+    mkdirSync(dir, { recursive: true });
+    const existing = readResultRecords(dir);
+    const duplicate = existing.find((record) => record.id === input.id);
+    if (duplicate) return { ok: true, record: duplicate };
+    const clipped = truncateResultText(input.text);
+    const timings = normalizeTimings(input.timings);
+    const poolAttempts = normalizePoolAttempts(input.poolAttempts);
+    const record: ResultRecord = {
+      id: input.id,
+      at: input.at ?? new Date().toISOString(),
+      stage: input.stage,
+      provider: input.provider ?? '',
+      model: input.model ?? '',
+      durationMs: Math.max(0, input.durationMs ?? 0),
+      chars: input.text.length,
+      text: clipped.text,
+      applied: input.applied === true,
+      ...(poolAttempts ? { poolAttempts } : {}),
+      ...(typeof input.startedAt === 'string' && input.startedAt.length > 0 ? { startedAt: input.startedAt } : {}),
+      ...(input.intent && input.intent.length > 0 ? { intent: input.intent } : {}),
+      ...(clipped.truncated ? { truncated: true } : {}),
+      ...(timings ? { timings } : {}),
+    };
+    appendFileSync(resultsPath(dir), `${JSON.stringify(record)}\n`, 'utf8');
+    if (existing.length + 1 > RESULTS_LIMIT) {
+      const kept = [...existing, record].slice(-RESULTS_LIMIT);
+      writeFileSync(resultsPath(dir), kept.map((item) => JSON.stringify(item)).join('\n') + '\n', 'utf8');
+    }
+    return { ok: true, record };
+  } catch (error) {
+    return { ok: false, error: (error as Error)?.message ?? 'results_write_failed' };
+  }
+}
+
+/** 标记“这一条结果是否写入过聊天框”。只改 applied，不碰正文。 */
+export function markResultApplied(dir: string, id: string, applied = true): StoreWriteResult {
+  try {
+    const records = readResultRecords(dir);
+    const index = records.findIndex((record) => record.id === id);
+    if (index < 0) return { ok: false, error: 'not_found' };
+    if (records[index].applied === applied) return { ok: true, record: records[index] };
+    const next = records.map((record, itemIndex) => (itemIndex === index ? { ...record, applied } : record));
+    writeFileSync(resultsPath(dir), next.map((item) => JSON.stringify(item)).join('\n') + '\n', 'utf8');
+    return { ok: true, record: next[index] };
+  } catch (error) {
+    return { ok: false, error: (error as Error)?.message ?? 'results_write_failed' };
+  }
+}
+
+/** 只删 results.jsonl；stats.json / providers.json 保持不动。 */
+export function clearResults(dir: string): StoreClearResult {
+  try {
+    unlinkSync(resultsPath(dir));
+    return { ok: true };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return { ok: true };
+    return { ok: false, error: (error as Error)?.message ?? 'results_clear_failed' };
+  }
+}

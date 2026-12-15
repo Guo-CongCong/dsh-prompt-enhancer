@@ -1,0 +1,12 @@
+node_modules/
+dist/
+.demo-state/
+.tmp-run/
+*.tsbuildinfo
+
+# 本地凭据
+.env
+
+# 本地发布产物
+*.tgz
+debug.log

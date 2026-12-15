@@ -1,0 +1,113 @@
+{
+  "version": "0.53.22",
+  "cases": [
+    {
+      "id": "c1",
+      "label": "C1 Redis 击穿：constraintText 指定 4 段 + 300 字内",
+      "sourceText": "给团队写一份 Redis 缓存击穿的处理说明。",
+      "constraintText": "按「现象 / 原因 / 处理 / 预防」四段；全文 300 字内。",
+      "text": "按「现象 / 原因 / 处理 / 预防」四段；全文 300 字内。\n\n给团队写一份 Redis 缓存击穿的处理说明。",
+      "scene": "writing",
+      "baselineScene": "writing",
+      "expectedSections": [
+        "现象",
+        "原因",
+        "处理",
+        "预防"
+      ],
+      "cap": 300,
+      "note": "验证 constraintText-only 的小节与上限进入提示词/硬化/判分"
+    },
+    {
+      "id": "c2",
+      "label": "C2 道歉邮件：constraintText 指定 200–250 字",
+      "sourceText": "写一封延迟发货的道歉邮件，客户是 B 端，订单金额 3.2 万元。",
+      "constraintText": "正文 200–250 字；先道歉，再给新交期；不要承诺赔偿。",
+      "text": "正文 200–250 字；先道歉，再给新交期；不要承诺赔偿。\n\n写一封延迟发货的道歉邮件，客户是 B 端，订单金额 3.2 万元。",
+      "scene": "writing",
+      "baselineScene": "writing",
+      "expectedSections": [
+        "目标",
+        "读者与用途",
+        "结构大纲",
+        "篇幅与语气",
+        "必须包含",
+        "需要你提供",
+        "交付",
+        "验收"
+      ],
+      "cap": 250,
+      "note": "验证用户更小上限 200–250 覆盖邮件窗口 200–300"
+    },
+    {
+      "id": "c3",
+      "label": "C3 向量数据库：constraintText 指定 4 段 + 250 字内",
+      "sourceText": "给新人讲清楚什么是向量数据库。",
+      "constraintText": "按「是什么 / 为什么用 / 怎么选 / 常见误区」四段；250 字内。",
+      "text": "按「是什么 / 为什么用 / 怎么选 / 常见误区」四段；250 字内。\n\n给新人讲清楚什么是向量数据库。",
+      "scene": "generic",
+      "baselineScene": "generic",
+      "expectedSections": [
+        "是什么",
+        "为什么用",
+        "怎么选",
+        "常见误区"
+      ],
+      "cap": 250,
+      "note": "验证 constraintText 显式小节 + 250 字硬上限"
+    },
+    {
+      "id": "c4",
+      "label": "A′1 定时清理临时目录旧日志的 Bash 脚本（90 派生）",
+      "sourceText": "写一个定时清理临时目录旧日志的 Bash 脚本。",
+      "constraintText": "每天 2:00 清理 /tmp 下 7 天前的 .log 文件；按「目标 / 命令 / 定时 / 清理规则 / 验收」五段；260 字内。",
+      "text": "每天 2:00 清理 /tmp 下 7 天前的 .log 文件；按「目标 / 命令 / 定时 / 清理规则 / 验收」五段；260 字内。\n\n写一个定时清理临时目录旧日志的 Bash 脚本。",
+      "scene": "code",
+      "baselineScene": "code",
+      "expectedSections": [
+        "目标",
+        "命令",
+        "定时",
+        "清理规则",
+        "验收"
+      ],
+      "cap": 260,
+      "note": "90 派生，不是外部独立样本"
+    },
+    {
+      "id": "c5",
+      "label": "A′2 JWT 登录流程说明（90 派生）",
+      "sourceText": "写一份 JWT 登录流程说明。",
+      "constraintText": "必须逐字保留 access_token、refresh_token、expires_in；按「目标 / 流程 / 字段 / 异常 / 验收」五段；280 字内。",
+      "text": "必须逐字保留 access_token、refresh_token、expires_in；按「目标 / 流程 / 字段 / 异常 / 验收」五段；280 字内。\n\n写一份 JWT 登录流程说明。",
+      "scene": "writing",
+      "baselineScene": "writing",
+      "expectedSections": [
+        "目标",
+        "流程",
+        "字段",
+        "异常",
+        "验收"
+      ],
+      "cap": 280,
+      "note": "90 派生，不是外部独立样本"
+    },
+    {
+      "id": "c6",
+      "label": "A′3 新人培养计划（90 派生）",
+      "sourceText": "分析新人培养计划的阶段安排、复盘频次和验收标准。",
+      "constraintText": "周期 30 天，每周 1 次复盘，第 30 天验收；按「目标 / 阶段 / 频次 / 验收」四段；320 字内。",
+      "text": "周期 30 天，每周 1 次复盘，第 30 天验收；按「目标 / 阶段 / 频次 / 验收」四段；320 字内。\n\n分析新人培养计划的阶段安排、复盘频次和验收标准。",
+      "scene": "analysis",
+      "baselineScene": "analysis",
+      "expectedSections": [
+        "目标",
+        "阶段",
+        "频次",
+        "验收"
+      ],
+      "cap": 320,
+      "note": "90 派生，不是外部独立样本"
+    }
+  ]
+}

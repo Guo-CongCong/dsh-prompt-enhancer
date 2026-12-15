@@ -1,0 +1,1304 @@
+/**
+ * 显式深度改写：把一句话需求扩写成可执行规格。
+ *
+ * 与 inject 的关系：这条路径**永远由用户显式点击触发**，不参与自动注入。
+ * 原因见 notice.ts：inject 必须同步，任何 await 都会让出时机；而改写要调模型。
+ *
+ * 两个 provider：
+ * - `host-llm`：宿主提供的 llm 服务（dsh-llm），能真正生成内容；
+ * - `local-template`：拿不到宿主模型时的兜底，按场景套标准清单 + 【待补充】占位。
+ *   它不是“假装生成”——所有未知项都留占位符，不编造业务规则。
+ */
+import type { IntentKind, Language } from '../types.js';
+import { detectSpecForm, schemaForScene, specFormLabel, specFormRule } from './spec-schema.js';
+import { explicitSectionList, specHeadingTitles } from './outline.js';
+
+export type RewriteProvider = 'profile' | 'host-llm' | 'deepseek-api' | 'local-template' | 'none';
+
+export interface RewriteOutcome {
+  text: string;
+  provider: RewriteProvider;
+  /** provider 为 profile 时，当前配置的展示名 */
+  profileName?: string;
+  /** 实际请求的模型名，用于界面标注来源 */
+  model?: string;
+  /** 主模型不可用后，本次实际改用的同配置候选模型 */
+  modelFallback?: {
+    from: string;
+    to: string;
+    /** 1-based：主模型是第 1 个候选 */
+    index: number;
+    poolSize: number;
+    reason: 'quota' | 'rate' | 'error';
+    /** 0.45：跨 provider 兜底时标注来源；同 provider 模型池不填，保持旧结构 */
+    scope?: 'provider';
+    fromProviderId?: string;
+    fromProviderName?: string;
+    toProviderId?: string;
+    toProviderName?: string;
+  };
+  /** provider 为 local-template 时说明为什么没走模型 */
+  fallbackReason?: string;
+  /** 流式已出字后中断：保留已出文本，明确告知不完整，不落盘 */
+  partial?: boolean;
+  /** 中断原因（机器码，如 HTTP_429） */
+  partialCode?: string;
+}
+
+const TODO = '【待补充：';
+
+/** 场景模板：给的是该场景的通用清单，具体业务值一律留占位 */
+interface Scene {
+  name: string;
+  match: RegExp;
+  build: (topic: string, language: Language) => string;
+}
+
+function zhBlock(title: string, lines: string[]): string {
+  return `${title}\n${lines.map((line) => `- ${line}`).join('\n')}`;
+}
+
+export type TaskScene =
+  | 'game'
+  | 'crud'
+  | 'crawler'
+  | 'analysis'
+  | 'writing'
+  | 'life'
+  | 'translation'
+  | 'research'
+  | 'generic';
+
+const SCENES: Scene[] = [
+  {
+    name: 'game',
+    match: /(贪吃蛇|俄罗斯方块|扫雷|2048|五子棋|井字棋|小游戏|游戏|game)/i,
+    build: (topic, language) =>
+      language === 'en'
+        ? [
+            `Build a runnable ${topic}.`,
+            zhBlock('Goal', ['Open it and it runs immediately, no extra setup beyond the stated stack']),
+            zhBlock('Features', [
+              'Start / pause / restart',
+              `Operating method: ${TODO}keyboard / mouse / touch]`,
+              'Scoring and progress feedback',
+              `End condition: ${TODO}collision / timeout / lives exhausted]`,
+              'Show the final result when the game ends',
+            ]),
+            zhBlock('UI', ['Clean layout, visible operating hints', 'Score and state always visible']),
+            zhBlock('Delivery', ['Readable structure, split by concern', 'Explain how to run it and the key design choices']),
+            zhBlock('Acceptance', [`${TODO}what counts as done, e.g. 5 successful rounds without restarting]`]),
+          ].join('\n\n')
+        : [
+            `请实现一个可运行的「${topic}」。`,
+            zhBlock('目标', ['打开即可运行，除声明的技术栈外不依赖额外环境']),
+            zhBlock('功能', [
+              '开始 / 暂停 / 重新开始',
+              `操作方式：${TODO}键盘方向键 / 鼠标 / 触屏]`,
+              '得分与进度反馈',
+              `结束条件：${TODO}碰撞 / 超时 / 生命耗尽]`,
+              '结束时展示最终结果',
+            ]),
+            zhBlock('界面与体验', ['界面简洁，操作提示明确', '分数与当前状态始终可见']),
+            zhBlock('交付', ['结构清晰，按职责拆分', '说明运行方式与关键实现思路']),
+            zhBlock('验收', [`${TODO}怎样算完成，例如连续完成 5 轮不中断]`]),
+          ].join('\n\n'),
+  },
+  {
+    name: 'crud',
+    match: /(增删改查|CRUD|管理后台|后台管理|管理系统|台账|后台)/i,
+    build: (topic, language) =>
+      language === 'en'
+        ? [
+            `Build a ${topic}.`,
+            zhBlock('Goal', ['Support the full create / read / update / delete loop for the target entity']),
+            zhBlock('Features', [
+              `Entity and fields: ${TODO}entity name and its fields]`,
+              'List view with pagination or filtering',
+              'Create / edit with validation and clear error messages',
+              'Delete with confirmation',
+              `Permission model: ${TODO}who can do what]`,
+            ]),
+            zhBlock('UI', ['Table or list first, forms in a drawer or separate page', 'Empty state and loading state handled']),
+            zhBlock('Delivery', ['Separate routing, validation and data access', 'Provide seed data or a way to reproduce locally']),
+            zhBlock('Acceptance', [`${TODO}what counts as done, e.g. full loop works and invalid input is rejected]`]),
+          ].join('\n\n')
+        : [
+            `请实现一个「${topic}」。`,
+            zhBlock('目标', ['覆盖目标实体的新增 / 查询 / 修改 / 删除完整闭环']),
+            zhBlock('功能', [
+              `实体与字段：${TODO}实体名及其字段]`,
+              '列表查询，支持分页或筛选',
+              '新增与编辑，带校验和明确的错误提示',
+              '删除需二次确认',
+              `权限模型：${TODO}谁能做什么]`,
+            ]),
+            zhBlock('界面与体验', ['列表优先，表单用抽屉或独立页', '空状态与加载状态都要处理']),
+            zhBlock('交付', ['路由、校验、数据访问分层', '提供种子数据或本地复现方式']),
+            zhBlock('验收', [`${TODO}怎样算完成，例如完整闭环可用、非法输入被拦截]`]),
+          ].join('\n\n'),
+  },
+  {
+    name: 'crawler',
+    match: /(爬虫|抓取|采集|爬取|crawler|scrape)/i,
+    build: (topic, language) =>
+      language === 'en'
+        ? [
+            `Build a ${topic}.`,
+            zhBlock('Goal', ['Reliably collect the target fields and persist them']),
+            zhBlock('Features', [
+              `Target and fields: ${TODO}site and fields to extract]`,
+              'Request rate control and retry with backoff',
+              'Deduplicate by stable key',
+              `Storage: ${TODO}file / database / table schema]`,
+              'Resume from a checkpoint after interruption',
+            ]),
+            zhBlock('Compliance', ['Respect robots.txt and site terms', 'Do not bypass access controls']),
+            zhBlock('Delivery', ['Separate fetching, parsing and persistence', 'Log per-run counts: fetched / parsed / stored / failed']),
+            zhBlock('Acceptance', [`${TODO}what counts as done, e.g. 100 records stored with 0 duplicates]`]),
+          ].join('\n\n')
+        : [
+            `请实现一个「${topic}」。`,
+            zhBlock('目标', ['稳定采集目标字段并落库，可重复运行']),
+            zhBlock('功能', [
+              `目标与字段：${TODO}站点及要提取的字段]`,
+              '请求频率控制与失败重试（指数退避）',
+              '按稳定键去重',
+              `存储方式：${TODO}文件 / 数据库 / 表结构]`,
+              '中断后可从中断点续跑',
+            ]),
+            zhBlock('合规', ['遵守 robots.txt 与站点条款', '不绕过访问控制']),
+            zhBlock('交付', ['抓取、解析、落库三层分离', '每次运行输出计数：抓取 / 解析 / 入库 / 失败']),
+            zhBlock('验收', [`${TODO}怎样算完成，例如 100 条入库且无重复]`]),
+          ].join('\n\n'),
+  },
+  {
+    name: 'analysis',
+    match: /(分析|报表|洞察|趋势|统计|核对|比对|校验|筛查|找出.{0,8}(误差|异常|不一致))/,
+    build: (topic, language) =>
+      language === 'en'
+        ? [
+            `Analyse the following: ${topic}.`,
+            zhBlock('Goal', ['Answer one explicit question with data, not a list of metrics']),
+            zhBlock('Data scope', [`${TODO}time range, metric definitions, sample size]`]),
+            zhBlock('Dimensions', [`${TODO}split by channel / category / month]`]),
+            zhBlock('Output', ['Conclusion first, then supporting numbers', 'State the definition behind every key figure', `${TODO}delivery form: table / chart / one-line answer]`]),
+            zhBlock('Acceptance', [`${TODO}what counts as a complete analysis]`]),
+          ].join('\n\n')
+        : [
+            `请完成「${topic}」的分析。`,
+            zhBlock('目标', ['用一个明确结论回答一个问题，而不是罗列指标']),
+            zhBlock('数据范围', [`${TODO}时间区间、口径定义、样本量]`]),
+            zhBlock('分析维度', [`${TODO}按什么拆（渠道 / 品类 / 客户 / 月度）]`]),
+            zhBlock('输出', ['结论先行，再给支撑数据', '关键数字标注口径', `${TODO}交付形式：表格 / 图表 / 一句话结论]`]),
+            zhBlock('验收', [`${TODO}怎样算分析到位]`]),
+          ].join('\n\n'),
+  },
+  {
+    name: 'writing',
+    // 裸“写/方案”会把“写回复客户投诉”“设计工具房方案”带进写作场景；
+    // 这里只认“写 + 写作产物”和“写/汇报/总结 + 方案”，行业方案留给 research。
+    match: /(写|撰写|起草)(一封|一份|个|条)?\s*(邮件|通知|说明|话术)|(写|撰写|起草).{0,12}(邮件|通知|说明|公告)|(写|撰写|汇报|总结|评审).{0,8}方案|周报|日报|月报|文案|稿子|提纲|讲稿|报告|总结|汇报|release note|changelog|postmortem|rfc|design doc|(写|撰写|起草)[^，。；\n]{0,20}(?:指南|手册|教程|操作指南)/i,
+    build: (topic, language) =>
+      language === 'en'
+        ? [
+            `Write ${topic}.`,
+            zhBlock('Reader', [`${TODO}who reads it and what they care about]`]),
+            zhBlock('Structure', ['Conclusion first, then supporting points', 'One point per paragraph']),
+            zhBlock('Must include', [`${TODO}facts, numbers or sections that cannot be omitted]`]),
+            zhBlock('Length', [`${TODO}target length, e.g. one page / 800 words]`]),
+            zhBlock('Tone', ['Concrete, no filler adjectives']),
+          ].join('\n\n')
+        : [
+            `请撰写「${topic}」。`,
+            zhBlock('读者', [`${TODO}写给谁看、他最关心什么]`]),
+            zhBlock('结构', ['结论先行，再展开支撑点', '每段只讲一件事']),
+            zhBlock('必须包含', [`${TODO}不能省略的事实、数字或章节]`]),
+            zhBlock('篇幅', [`${TODO}目标篇幅，如一页 / 800 字]`]),
+            zhBlock('语气', ['具体、克制，不用空洞形容词']),
+          ].join('\n\n'),
+  },
+  {
+    name: 'life',
+    match: /(发货|退款|退货|退换|快递|物流|报销|请假|发票|催一下|催单|客服|投诉|售后|配件|缺件|少发|漏发|补发|订单(状态|号))/,
+    build: (topic, language) =>
+      language === 'en'
+        ? [
+            `Handle the following: ${topic}.`,
+            zhBlock('Goal', ['State exactly what the other side should do, and the next step']),
+            zhBlock('Provide', [`${TODO}order id or item reference]`, `${TODO}deadline]`]),
+            zhBlock('Message', ['Facts first: order time and current status', 'Then the request: ship / refund / resend', `${TODO}channel: chat / phone / email]`]),
+            zhBlock('Acceptance', ['The other side gives a clear outcome and a time']),
+          ].join('\n\n')
+        : [
+            `请处理「${topic}」。`,
+            zhBlock('目标', ['说清楚要对方做什么，以及下一步是什么']),
+            zhBlock('需要提供', [`${TODO}订单号或对象]`, `${TODO}期望时间]`]),
+            zhBlock('沟通要点', ['先陈述事实：下单时间、当前状态', '再说明诉求：发货 / 退款 / 补发', `${TODO}渠道：在线客服 / 电话 / 邮件]`]),
+            zhBlock('验收', ['对方给出明确处理结论与时间点']),
+          ].join('\n\n'),
+  },
+];
+
+/** 没命中任何场景时的通用骨架 */
+function genericBuild(topic: string, language: Language): string {
+  if (language === 'en') {
+    return [
+      `Do the following: ${topic}.`,
+      zhBlock('Goal', ['State the outcome in one sentence after finishing']),
+      zhBlock('Requirements', [`${TODO}core requirements, one per line]`, `Edge cases: ${TODO}what happens on invalid input or failure]`]),
+      zhBlock('Delivery', ['Explain how to run or verify it', `Stack: ${TODO}if not specified]`]),
+      zhBlock('Acceptance', [`${TODO}what counts as done]`]),
+    ].join('\n\n');
+  }
+  return [
+    `请完成：${topic}。`,
+    zhBlock('目标', ['完成后用一句话说明达到的效果']),
+    zhBlock('要求', [`${TODO}核心要求，逐条列出]`, `边界与异常：${TODO}非法输入或失败时如何处理]`]),
+    zhBlock('交付', ['说明如何运行或验证', `技术栈：${TODO}未指定时补充]`]),
+    zhBlock('验收', [`${TODO}怎样算完成]`]),
+  ].join('\n\n');
+}
+
+/**
+ * 是否是“文档形态”的写作：邮件/信函/模板/报告，或“一封……说明”这类明确
+ * 以文档为交付物的说法。普通的“帮我写回复，说明补发时间”仍是沟通任务。
+ */
+function isDocumentForm(rawText: string): boolean {
+  return (
+    /(邮件|书信|信件|信函|函件|模板|文案|报告|方案|文章|稿件|草稿)/.test(rawText) ||
+    /(?:一封|一份|拟一份|写一份)[^，。；,.;！？!?]{0,16}(?:说明|公告)/.test(rawText)
+  );
+}
+
+/**
+ * 场景识别：建议槽位与改写模板共用。
+ *
+ * 顺序即优先级——「写个爬虫」必须先命中爬虫，而不是被「写」字带到写作场景。
+ * 这是实测出来的：classifyIntent('写个爬虫') 返回 writing，单靠 intent 会给出「读者/篇幅」建议。
+ */
+export function detectScene(rawText: string, intent?: IntentKind): TaskScene {
+  // 翻译/调研是“任务方式”，不能被正文里的“发货”“对比”带到生活或分析场景。
+  if (intent === 'translation') return 'translation';
+  if (intent === 'research') return 'research';
+  // 文档形态优先于售后话术：即使“买家”出现在“退款”之后，写模板/信函仍是写作。
+  if (
+    intent === 'writing' &&
+    isDocumentForm(rawText) &&
+    /(退款|退货|售后|补发|漏发|缺件|配件)/.test(rawText)
+  ) {
+    return 'writing';
+  }
+  if (intent === 'writing' && /(客户|买家).{0,12}(退款|退货|少发|漏发|缺件|配件|售后)|(补发|漏发|缺件)/.test(rawText)) {
+    // 退款/补件是事实，但“写邮件/信/模板/说明”是文档形态：此时要的是写作
+    // 骨架，而不是售后沟通话术。仅在没有文档形态时才落 life。
+    return isDocumentForm(rawText) ? 'writing' : 'life';
+  }
+  // 0.53.24：SQL 查询是代码交付物，不是分析报告；必须在 analysis 的「统计」场景之前拦下。
+  // 只有查询/语句语境才算，避免「介绍一下 SQL 查询原理」这类问答被套上 code 骨架。
+  if (
+    (intent === 'code_change' || intent === 'writing') &&
+    /\bSQL\b/i.test(rawText) &&
+    /(?:查询|语句|统计|汇总|select|query)/i.test(rawText)
+  ) {
+    return 'generic';
+  }
+  for (const scene of SCENES) {
+    // 代码任务里的“退款/订单”是业务对象，不是售后沟通；life 模板会给出错误的沟通骨架。
+    if (scene.name === 'life' && (intent === 'code_debug' || intent === 'code_change')) continue;
+    if (scene.match.test(rawText)) return scene.name as TaskScene;
+  }
+  if (intent === 'analysis') return 'analysis';
+  if (intent === 'writing') return 'writing';
+  return 'generic';
+}
+
+/** 从原文里取出“做什么”，去掉客套与标点尾巴 */
+function topicOf(rawText: string): string {
+  return rawText
+    .replace(/\s+/g, ' ')
+    .replace(/^(帮我|请|麻烦|帮忙|给我)\s*/u, '')
+    .replace(/[。！!？?]+$/u, '')
+    .trim()
+    .slice(0, 60);
+}
+
+export function localRewrite(rawText: string, intent: IntentKind, language: Language): RewriteOutcome {
+  const topic = topicOf(rawText);
+  const scene =
+    SCENES.find((item) => item.match.test(rawText)) ??
+    (intent === 'writing' ? SCENES.find((item) => item.name === 'writing') : undefined);
+  const text = scene ? scene.build(topic, language) : genericBuild(topic, language);
+  // 模板历史里用的是 ASCII `]` 收尾；统一成中文 `】`，否则前端无法识别占位符
+  return { text: text.replace(/【待补充：([^\]\n]*)\]/g, '【待补充：$1】'), provider: 'local-template' };
+}
+
+/** 补充要求里的字数上限：中文「300 字」/ 英文「300 characters」；无有效值返回 0 */
+export function parseCharCap(text: string): number {
+  const normalized = String(text ?? '').replace(/[０-９]/g, (digit) => String.fromCharCode(digit.charCodeAt(0) - 0xfee0));
+  const match = normalized.match(/(\d{2,4})\s*(?:个?字|characters?|chars?)/i);
+  const value = match ? Number(match[1]) : 0;
+  return Number.isFinite(value) && value >= 20 && value <= 5000 ? value : 0;
+}
+
+/** 中文「300 字」按汉字计，英文 characters 才按 JS 字符计 */
+export function countHanzi(text: string): number {
+  return (String(text ?? '').match(/[\u3400-\u9fff]/g) ?? []).length;
+}
+
+export function measureSpecLength(text: string, language: Language): number {
+  const raw = String(text ?? '');
+  return language === 'en' ? raw.length : countHanzi(raw);
+}
+
+/** expand 交付形态：窗口只由形态决定，不在产品里按 baseline id 写死。 */
+export type DeliverableKind = 'email' | 'weekly' | 'life' | 'oral' | 'jd' | 'notice' | 'generic';
+
+export function detectDeliverableKind(text: string): DeliverableKind {
+  const raw = String(text ?? '');
+  // 口播优先于生活话术：直播话术既像「话术」又像「口播」，应按口播窗口。
+  if (/口播|短视频|直播话术/u.test(raw)) return 'oral';
+  // 0.53.24：单独的「5 秒超时」是接口/命令约束，不是口播；数字秒必须同时出现口播语境。
+  if (/\d{2,3}\s*秒.{0,8}(?:口播|视频|话术)/u.test(raw)) return 'oral';
+  if (/邮件|e-?mail/i.test(raw)) return 'email';
+  if (/周报|日报|月报|汇报/u.test(raw)) return 'weekly';
+  if (/(?:招聘|职位描述|\bJD\b)/iu.test(raw)) return 'jd';
+  if (/通知|公告|家长/u.test(raw)) return 'notice';
+  if (/朋友圈|文案|话术|道歉|祝福/u.test(raw)) return 'life';
+  return 'generic';
+}
+
+export function deliverableWindow(kind: DeliverableKind): [number, number] {
+  switch (kind) {
+    case 'email':
+      return [200, 300];
+    case 'weekly':
+      return [200, 600];
+    case 'life':
+      return [150, 200];
+    case 'oral':
+      return [180, 220];
+    case 'jd':
+      return [200, 600];
+    case 'notice':
+      return [200, 600];
+    default:
+      return [200, 600];
+  }
+}
+
+/** expand 的用户上限：与 parseCharCap 同源，单独导出便于判分与产品共用。 */
+export function parseExpandCharCap(text: string): number {
+  return parseCharCap(text);
+}
+
+/**
+ * expand 硬上限：用户更小的上限优先；否则按形态窗口，且不超过产品总预算 600。
+ * 用户要 800 字时仍按形态窗口交付，这是产品预算，不是用户上限。
+ */
+export function expandHardCap(sourceText: string, constraintText: string, _language: Language = 'zh'): number {
+  const requested = parseExpandCharCap(`${sourceText}\n${constraintText}`);
+  const [, formMax] = deliverableWindow(detectDeliverableKind(sourceText));
+  const productMax = Math.min(formMax, 600);
+  return requested > 0 ? Math.min(requested, productMax) : productMax;
+}
+
+/**
+ * 压缩模型偶尔会在每个小节重抄“交付形态”。这不是新约束，只是重复：
+ * 只保留第一次出现的完全相同的那一行，其余逐字删掉，正文其他内容不动。
+ */
+export function dedupeDeliveryFormLines(text: string): string {
+  const lines = String(text ?? '').split(/\r?\n/);
+  const formLine = /^\s*(交付形态|Delivery form)\s*[：:]\s*(.*?)\s*$/i;
+  const out: string[] = [];
+  let firstKey: string | undefined;
+  for (const line of lines) {
+    const match = formLine.exec(line);
+    if (match) {
+      const key = `${match[1].toLowerCase()}|${match[2].trim().toLowerCase()}`;
+      if (firstKey === undefined) {
+        firstKey = key;
+        out.push(line);
+        continue;
+      }
+      if (key === firstKey) continue;
+    }
+    out.push(line);
+  }
+  return out.join('\n');
+}
+
+function trimKey(value: string): string {
+  return String(value ?? '').toLowerCase().replace(/\s+/g, '');
+}
+
+interface TrimClause {
+  text: string;
+  start: number;
+  end: number;
+}
+
+/** 保序切出逗号/顿号/分号级从句；分隔符留在前一个从句里，删除时不丢句子结构。 */
+function splitClausesForTrim(line: string): TrimClause[] {
+  const clauses: TrimClause[] = [];
+  const pattern = /([^，,、；;。！？!?]+)([，,、；;。！？!?]?)/g;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(line)) !== null) {
+    const text = String(match[0] ?? '');
+    if (text.trim().length === 0) continue;
+    clauses.push({ text, start: match.index, end: match.index + text.length });
+  }
+  return clauses;
+}
+
+/** 删掉一个区间后清理悬空逗号/重复标点，并保留原来的句末标点。 */
+function cleanupTrimmedLine(line: string, finalPunctuation: string): string {
+  let out = line
+    .replace(/[ \t]+/g, ' ')
+    .replace(/([，,、；;])\s*(?=[，,、；;])/g, '')
+    .replace(/[，,、；;]\s*([。！？!?])/g, '$1')
+    .replace(/^\s*[，,、；;]+/g, '')
+    .trim();
+  if (finalPunctuation.length > 0) {
+    out = out.replace(/[，,、；;]+$/g, '');
+    if (!/[。！？!?]$/.test(out)) out += finalPunctuation;
+  } else {
+    out = out.replace(/[，,、；;]+$/g, '');
+  }
+  // 0.49 T3：整句被删空后只剩标点时不留下「。」这种空行，避免 trim 产出
+  // 「目标\n。」的垃圾小节；返回空串由调用方保留为段落分隔。
+  if (!/[^\s，,、；;。！？!?]/.test(out)) return '';
+  return out;
+}
+
+function removeTrimSpan(line: string, start: number, end: number, finalPunctuation: string): string {
+  return cleanupTrimmedLine(`${line.slice(0, start)}${line.slice(end)}`, finalPunctuation);
+}
+
+function anchorKeyList(values: string[]): string[] {
+  return [...new Set(values.map((value) => String(value ?? '').trim()).filter((value) => value.length > 0))].map(trimKey);
+}
+
+/** 小节标题整词锚点：压缩后不接受「界面与体验 → 界面」这类简写。 */
+export function sectionTitleAnchors(titles: string[]): string[] {
+  return [
+    ...new Set(
+      titles
+        .map((title) => String(title ?? '').replace(/^#{1,6}\s+/, '').replace(/[：:]\s*$/, '').replace(/\*\*/g, '').trim())
+        .filter((title) => title.length >= 2),
+    ),
+  ];
+}
+
+function expandTitleLabel(label: string, titles: string[]): string | null {
+  const normalized = label.replace(/\s+/g, '').trim();
+  if (normalized.length < 2) return null;
+  // 已经是完整标题就不再扩展：否则「交付」会被「交付形态」前缀匹配改名，
+  // 把 schema 里的独立小节 交付 误并成交付形态。
+  if (titles.some((title) => title.replace(/\s+/g, '') === normalized)) return null;
+  const candidates = titles.filter((title) => title !== normalized && title.startsWith(normalized));
+  return candidates.length === 1 ? candidates[0] : null;
+}
+
+/**
+ * 0.46 T2：把压缩/精修后的小节标题简写还原成基线整词。
+ * 只改标题标签（`界面：` → `界面与体验：`），不动正文，不新增小节。
+ */
+export function restoreWholeWordTitles(spec: string, titles: string[]): string {
+  const anchors = sectionTitleAnchors(titles);
+  const source = String(spec ?? '');
+  if (anchors.length === 0 || source.trim().length === 0) return source;
+
+  return source
+    .split(/\r?\n/)
+    .map((line) => {
+      if (line.trim().length === 0) return line;
+
+      // `## 界面` / `**界面**`：整行都是标题（句子行不算，避免误改正文）
+      const heading = /^(\s*(?:#{1,6}\s+)?(?:\*\*)?)([^：:\n*]{1,24}?)((?:\*\*)?\s*)$/.exec(line);
+      if (heading && heading[2].trim().length > 0 && !/[。！？!?，,；;]/.test(heading[2])) {
+        const full = expandTitleLabel(heading[2], anchors);
+        if (full) return `${heading[1]}${full}${heading[3]}`;
+      }
+
+      // `界面：正文` / `- **界面**：正文`
+      const inline = /^(\s*(?:[-*•·+]\s+)?(?:\*\*)?)([^：:\n*]{1,24}?)((?:\*\*)?\s*[：:]\s*)([\s\S]*)$/.exec(line);
+      if (inline) {
+        const full = expandTitleLabel(inline[2], anchors);
+        if (full) return `${inline[1]}${full}${inline[3]}${inline[4]}`;
+      }
+      return line;
+    })
+    .join('\n');
+}
+
+/** 整词锚点缺失：标题被简写或整节丢失时返回缺失的整词。 */
+export function missingSectionTitleAnchors(spec: string, titles: string[]): string[] {
+  const anchors = sectionTitleAnchors(titles);
+  if (anchors.length === 0) return [];
+  const normalized = String(spec ?? '').replace(/[ \t]+/g, '');
+  return anchors.filter((anchor) => !normalized.includes(anchor.replace(/\s+/g, '')));
+}
+
+function anchorHits(text: string, anchors: string[]): number {
+  const key = trimKey(text);
+  return anchors.reduce((count, anchor) => count + (key.includes(anchor) ? 1 : 0), 0);
+}
+
+function anchorOccurrences(text: string, anchor: string): number {
+  const key = trimKey(text);
+  if (anchor.length === 0) return 0;
+  let count = 0;
+  let from = 0;
+  while (from <= key.length - anchor.length) {
+    const at = key.indexOf(anchor, from);
+    if (at < 0) break;
+    count += 1;
+    from = at + anchor.length;
+  }
+  return count;
+}
+
+/**
+ * 低上限压缩的确定性兜底：先删不含锚点的整句，再删不含锚点的从句；
+ * 仍然超限时，才允许牺牲最多 20% 的锚点（保持覆盖率 ≥0.8），
+ * 标题与「交付形态」行永远保留；删到只剩标题仍超限时返回 null，交由
+ * 调用方显式标 cap_failed，绝不静默截断。
+ */
+export function trimSpecToCap(
+  spec: string,
+  capChars: number,
+  language: Language,
+  criticalAnchors: string[] = [],
+  headings: string[] = [],
+  minChars = 0,
+  anchorFloor = 0.8,
+): { text: string; removedSentences: number } | null {
+  const cap = Math.max(1, Math.floor(capChars));
+  let text = String(spec ?? '');
+  if (measureSpecLength(text, language) <= cap) return { text, removedSentences: 0 };
+
+  const headingSet = new Set(
+    headings
+      .map((heading) => heading.replace(/^#{1,6}\s+/, '').replace(/[：:]\s*$/, '').trim())
+      .filter((heading) => heading.length > 0),
+  );
+  const headingOfLine = (line: string): string | null => {
+    const trimmed = line.trim();
+    if (trimmed.length === 0) return null;
+    if (/^#{1,6}\s+/.test(trimmed)) {
+      return trimmed.replace(/^#{1,6}\s+/, '').replace(/[：:]\s*$/, '').trim();
+    }
+    const normalized = trimmed.replace(/[：:]\s*$/, '').trim();
+    const base = normalized.replace(/[（(].*$/, '').trim();
+    if (headingSet.has(normalized)) return normalized;
+    if (base.length > 0 && headingSet.has(base)) return base;
+    return null;
+  };
+  /**
+   * 行内式标题（`目标：竞品爬虫…`）的标签前缀长度。
+   * 0.49 T3：这类行不能整行删（会丢小节），但标签后的正文可以删；
+   * 删除区间不允许越过这个前缀。
+   */
+  const inlineHeadingPrefix = (line: string): number => {
+    const match = /^(\s*)([^：:\n]{1,24}[：:])\s*/.exec(line);
+    if (!match) return 0;
+    const label = match[2].replace(/[：:]\s*$/, '').trim();
+    const base = label.replace(/[（(].*$/, '').trim();
+    if (headingSet.has(label) || (base.length > 0 && headingSet.has(base))) return match[0].length;
+    return 0;
+  };
+  const isProtected = (line: string): boolean => {
+    const trimmed = line.trim();
+    if (trimmed.length === 0) return true;
+    if (/^#{1,6}\s+/.test(trimmed)) return true;
+    if (/^(交付形态|Delivery form)\s*[：:]/i.test(trimmed)) return true;
+    return headingOfLine(line) !== null;
+  };
+  const anchors = anchorKeyList(criticalAnchors);
+  // 0.53.22：expand 硬化要求锚点 100%（anchorFloor=1.0）；refine 旧调用仍为 80%。
+  // 起始文本锚点已经低于下限时，不允许把下限抬到起始命中数以上，否则任何删除都会被拒。
+  const initialHits = anchorHits(text, anchors);
+  const floor = Math.max(0, Math.min(1, anchorFloor));
+  const minAnchorHits = Math.min(Math.ceil(anchors.length * floor), initialHits);
+  const minLength = Math.max(0, Math.floor(minChars));
+  const containsAnchor = (unit: string): boolean => anchorHits(unit, anchors) > 0;
+
+  const lines = text.split(/\r?\n/);
+  let removedSentences = 0;
+
+  // 0.49 T3：按小节权重删句。先删正文多的小节，避免「目标/功能被删空、数据与接口
+  // 还留着长句」的畸形结果；多小节时某节删完至少保留 10 个汉字，单小节不设下限
+  // （否则「整句 vs 从句」的选择会被权重带偏，反而留下更长的句子）。
+  const sectionStarts = new Set<number>();
+  for (let index = 0; index < lines.length; index += 1) {
+    if (headingOfLine(lines[index] ?? '') !== null) sectionStarts.add(index);
+  }
+  const MIN_SECTION_KEEP = sectionStarts.size >= 2 ? 10 : 1;
+  const sectionStart: number[] = [];
+  let currentSection = -1;
+  for (let index = 0; index < lines.length; index += 1) {
+    if (headingOfLine(lines[index] ?? '') !== null) currentSection = index;
+    sectionStart[index] = currentSection;
+  }
+  const sectionBodyLength = (start: number): number => {
+    if (start < 0) return Number.MAX_SAFE_INTEGER;
+    let total = 0;
+    for (let index = start + 1; index < lines.length; index += 1) {
+      if (sectionStart[index] !== start) continue;
+      total += measureSpecLength(lines[index] ?? '', language);
+    }
+    return total;
+  };
+
+  const tryRemove = (lineIndex: number, start: number, end: number, finalPunctuation: string): boolean => {
+    const line = lines[lineIndex] ?? '';
+    const next = removeTrimSpan(line, start, end, finalPunctuation);
+    if (next === line) return false;
+    const candidate = [...lines];
+    candidate[lineIndex] = next;
+    const candidateText = candidate.join('\n');
+    // expand 硬化传 minChars：裁剪不能把正文压到形态下限以下；压不下去就由调用方标 trimFailed/underMin。
+    if (minLength > 0 && measureSpecLength(candidateText, language) < minLength) return false;
+    if (anchorHits(candidateText, anchors) < minAnchorHits) return false;
+    lines[lineIndex] = next;
+    text = candidateText;
+    removedSentences += 1;
+    return true;
+  };
+
+  const sentenceSpans = (line: string): Array<{ start: number; end: number; text: string }> => {
+    const clauses = splitClausesForTrim(line);
+    const spans: Array<{ start: number; end: number; text: string }> = [];
+    let start = -1;
+    let end = -1;
+    let body = '';
+    for (const clause of clauses) {
+      if (start < 0) start = clause.start;
+      end = clause.end;
+      body += clause.text;
+      if (/[。！？!?；;]$/.test(clause.text.trim())) {
+        spans.push({ start, end, text: body });
+        start = -1;
+        end = -1;
+        body = '';
+      }
+    }
+    if (start >= 0 && body.trim().length > 0) spans.push({ start, end, text: body });
+    return spans;
+  };
+
+  type SpanCandidate = {
+    line: number;
+    start: number;
+    end: number;
+    length: number;
+    remaining: number;
+    final: string;
+  };
+  const prefersCandidate = (current: SpanCandidate | null, candidate: SpanCandidate): boolean => {
+    if (!current) return true;
+    const currentKeeps = current.remaining >= MIN_SECTION_KEEP;
+    const candidateKeeps = candidate.remaining >= MIN_SECTION_KEEP;
+    if (currentKeeps !== candidateKeeps) return candidateKeeps;
+    return candidate.length > current.length;
+  };
+
+  while (measureSpecLength(text, language) > cap) {
+    let changed = false;
+
+    // 第一遍：整句不含锚点
+    let bestSentence: SpanCandidate | null = null;
+    for (let index = 0; index < lines.length; index += 1) {
+      const line = lines[index] ?? '';
+      if (line.trim().length === 0 || isProtected(line)) continue;
+      const final = (line.match(/[。！？!?]\s*$/)?.[0] ?? '').trim();
+      const prefix = inlineHeadingPrefix(line);
+      for (const span of sentenceSpans(line)) {
+        if (span.start < prefix) continue;
+        if (containsAnchor(span.text)) continue;
+        const length = measureSpecLength(span.text, language);
+        const remaining = sectionBodyLength(sectionStart[index] ?? -1) - length;
+        const candidate: SpanCandidate = { line: index, start: span.start, end: span.end, length, remaining, final };
+        if (prefix > 0 && remaining < 1) continue;
+        if (prefersCandidate(bestSentence, candidate)) bestSentence = candidate;
+      }
+    }
+    if (bestSentence) changed = tryRemove(bestSentence.line, bestSentence.start, bestSentence.end, bestSentence.final);
+
+    // 第二遍：从句不含锚点
+    if (!changed) {
+      let bestClause: SpanCandidate | null = null;
+      for (let index = 0; index < lines.length; index += 1) {
+        const line = lines[index] ?? '';
+        if (line.trim().length === 0 || isProtected(line)) continue;
+        const final = (line.match(/[。！？!?]\s*$/)?.[0] ?? '').trim();
+        const prefix = inlineHeadingPrefix(line);
+        for (const clause of splitClausesForTrim(line)) {
+          if (clause.start < prefix) continue;
+          if (containsAnchor(clause.text)) continue;
+          const length = measureSpecLength(clause.text, language);
+          if (length <= 0) continue;
+          const remaining = sectionBodyLength(sectionStart[index] ?? -1) - length;
+          const candidate: SpanCandidate = { line: index, start: clause.start, end: clause.end, length, remaining, final };
+          if (prefix > 0 && remaining < 1) continue;
+          if (prefersCandidate(bestClause, candidate)) bestClause = candidate;
+        }
+      }
+      if (bestClause) changed = tryRemove(bestClause.line, bestClause.start, bestClause.end, bestClause.final);
+    }
+
+    // 第三遍：牺牲锚点，但始终保留 ≥80%；优先重复锚点、短从句、括号/引号补充
+    if (!changed) {
+      type Sacrifice = SpanCandidate & { lost: number };
+      let best: Sacrifice | null = null;
+      for (let index = 0; index < lines.length; index += 1) {
+        const line = lines[index] ?? '';
+        if (line.trim().length === 0 || isProtected(line)) continue;
+        const final = (line.match(/[。！？!?]\s*$/)?.[0] ?? '').trim();
+        const prefix = inlineHeadingPrefix(line);
+        for (const clause of splitClausesForTrim(line)) {
+          if (clause.start < prefix) continue;
+          if (!containsAnchor(clause.text)) continue;
+          const without = removeTrimSpan(line, clause.start, clause.end, final);
+          if (without === line) continue;
+          const candidateText = [...lines.slice(0, index), without, ...lines.slice(index + 1)].join('\n');
+          if (anchorHits(candidateText, anchors) < minAnchorHits) continue;
+          const lost = anchors.filter(
+            (anchor) => anchorOccurrences(line, anchor) > 0 && anchorOccurrences(without, anchor) === 0,
+          ).length;
+          const length = measureSpecLength(clause.text, language);
+          const remaining = sectionBodyLength(sectionStart[index] ?? -1) - length;
+          const candidate: Sacrifice = { line: index, start: clause.start, end: clause.end, length, remaining, lost, final };
+          if (
+            !best ||
+            candidate.lost < best.lost ||
+            (candidate.lost === best.lost && candidate.remaining >= MIN_SECTION_KEEP && best.remaining < MIN_SECTION_KEEP) ||
+            (candidate.lost === best.lost &&
+              (candidate.remaining >= MIN_SECTION_KEEP) === (best.remaining >= MIN_SECTION_KEEP) &&
+              candidate.length > best.length)
+          ) {
+            best = candidate;
+          }
+        }
+      }
+      if (best) changed = tryRemove(best.line, best.start, best.end, best.final);
+    }
+
+    if (!changed) break;
+  }
+  if (measureSpecLength(text, language) > cap) return null;
+  // 删空的行会留下连续空行；只压缩空行，不影响汉字数。
+  return { text: text.replace(/\n{3,}/g, '\n\n').replace(/[ \t]+$/gm, ''), removedSentences };
+}
+
+/**
+ * 二次压缩专用提示词：只减措辞，不动结构、数字、字段名与约束。
+ * 独立于 refine 主提示词，避免「保留全部约束」与「压到上限」在同一段里互相拉扯。
+ */
+export function buildCompressMessages(
+  currentSpec: string,
+  capChars: number,
+  language: Language,
+  sectionCount = 0,
+  anchors: string[] = [],
+  capFirst = false,
+  hardCapChars = 0,
+  options: {
+    mustKeepAnchors?: string[];
+    optionalAnchors?: string[];
+    anchorHints?: Array<{ section: string; anchors: string[] }>;
+  } = {},
+): { system: string; user: string } {
+  // 0.46 T2：capChars 是软目标（300 字档取 292），hardCapChars 才是绝对上限；
+  // 不传 hardCap 时保持 0.45 语义（cap 即硬上限，目标 = 96% cap）。
+  const cap = Math.max(20, Math.floor(capChars));
+  const hardCap =
+    Number.isFinite(hardCapChars) && hardCapChars > cap ? Math.floor(hardCapChars) : cap;
+  const target = hardCap > cap ? cap : Math.max(20, Math.floor(cap * 0.96));
+  const sections = Math.max(1, Math.floor(sectionCount));
+  const bodyBudget = Math.max(8, Math.floor((target - 24) / sections));
+  const anchorList = [...new Set(anchors.map((item) => String(item ?? '').trim()).filter((item) => item.length > 0))];
+  // 0.49 T3：低上限把锚点拆成 mustKeep / optional，明确「只允许从 optional 里省」，
+  // 避免模型为了凑 120 字先删数字和字段名。
+  const mustAnchors = [...new Set((options.mustKeepAnchors ?? []).map((item) => String(item ?? '').trim()).filter((item) => item.length > 0))];
+  const optionalAnchors = [...new Set((options.optionalAnchors ?? []).map((item) => String(item ?? '').trim()).filter((item) => item.length > 0))];
+  // 0.50 T1：锚点→小节映射；模型不用猜「这个字段该放哪一节」。
+  const anchorHints = (options.anchorHints ?? [])
+    .map((hint) => ({
+      section: String(hint?.section ?? '').trim(),
+      anchors: [...new Set((hint?.anchors ?? []).map((item) => String(item ?? '').trim()).filter((item) => item.length > 0))],
+    }))
+    .filter((hint) => hint.section.length > 0 && hint.anchors.length > 0);
+  const hintRule = (zh: boolean): string[] =>
+    anchorHints.length === 0
+      ? []
+      : [
+          zh
+            ? `0h2. 按小节补回锚点（放在基线所属小节里，可原样粘贴）：${anchorHints
+                .map((hint) => `${hint.section}：${hint.anchors.join('、')}`)
+                .join('；')}。`
+            : `0h2. Put each anchor back into its baseline section (paste verbatim if needed): ${anchorHints
+                .map((hint) => `${hint.section}: ${hint.anchors.join(', ')}`)
+                .join('; ')}.`,
+        ];
+  const anchorRule = (zh: boolean): string[] => {
+    if (anchorList.length === 0) return [];
+    const must = mustAnchors.length > 0 ? mustAnchors : anchorList;
+    const lines = [
+      zh
+        ? `0h. 以下锚点来自基线，必须逐字出现（英文标识符、数字、单位、引号短语不计汉字）：${must.join('、')}。`
+        : `0h. These baseline anchors must appear verbatim (identifiers, numbers, units, quoted phrases cost no characters): ${must.join(', ')}.`,
+    ];
+    lines.push(...hintRule(zh));
+    if (mustAnchors.length > 0 && optionalAnchors.length > 0) {
+      lines.push(
+        zh
+          ? `0i. 压不下时可省略的低优先词（只允许从这里省）：${optionalAnchors.join('、')}。`
+          : `0i. Low-priority anchors that may be omitted only when necessary (never drop anything outside this list): ${optionalAnchors.join(', ')}.`,
+      );
+      lines.push(
+        zh
+          ? '0j. 只删解释句、重复描述与举例；数字、单位、字段名、命令、【待补充】项一律不删，也不改默认值。'
+          : '0j. Delete only explanatory clauses, repetition, and examples; never delete numbers, units, field names, commands, or "[to be provided]" items, and never change defaults.',
+      );
+    }
+    return lines;
+  };
+  if (language === 'en') {
+    return {
+      system: [
+        'You are a lossless compressor for an existing executable spec.',
+        'Rules:',
+        '0. This is a compression pass, not a rewrite. Output the complete spec, not a patch or commentary.',
+        '0a. Never add, remove, merge, split, or reorder sections. The "Delivery form" line appears once at the top; never repeat it in every section. Headings stay verbatim.',
+        '0b. Never change numbers, units, field names, identifiers, URLs, conditions, defaults, or acceptance criteria. Do not move content between sections.',
+        '0c. Delete sentences, not words inside identifiers. Prefer keeping one factual clause per section; drop repetition, pleasantries, explanations, examples, parentheticals, and optional implementation choices.',
+        `0d. For ${sections} sections, each body must be one line of at most ${bodyBudget} characters; headings stay on their own lines. Check each section separately; never omit a section to meet the total.`,
+        `0e. Target at most ${target} characters (hard cap ${hardCap}). This is a hard gate, not advice: count lines before output; if over target, keep deleting clauses until <= target. Never return an over-limit version unchanged.`,
+        capFirst
+          ? `0f. This is a low-cap second pass: satisfy the hard cap ${hardCap} first, then keep the anchors from 0h (numbers and identifiers). Delete explanation clauses before touching headings, numbers, or field names.`
+          : '0f. If the hard cap cannot be met without breaking 0a-0b, stop at the shortest compliant version.',
+        ...anchorRule(false),
+        '0g. No preamble, no explanation, no markdown fences.',
+      ].join('\n'),
+      user: `Current spec:\n${String(currentSpec ?? '').trim()}\n\nLength hard cap: ${hardCap} characters (target <= ${target}; per-section body <= ${bodyBudget}).${anchorList.length ? `\nAnchors to keep verbatim: ${anchorList.join(', ')}` : ''}`,
+    };
+  }
+  return {
+    system: [
+      '你是现有可执行规格的「无损压缩器」，只做压缩，不做重写。',
+      '规则：',
+      '0. 输出完整规格，不是增量补丁，也不要解释改了什么。',
+      '0a. 不得新增、删除、合并、拆分或调整小节；「交付形态」只在文档首行保留一次，禁止每个小节重复；标题与顺序不变。',
+      '0b. 不得改动数字、单位、字段名、英文标识符、URL、条件、默认值与验收标准；不得把内容从一个小节搬到另一个小节。',
+      '0c. 删整句，不要删标识符里的字。每节优先只留一个事实从句；重复、客套、解释、举例、括号补充和可选技术选型全部删。',
+      `0d. 全文 ${sections} 节时，每节正文只能一行、最多 ${bodyBudget} 个汉字（英文标识符、数字、标点不计）；标题单独一行。逐节检查，某节超了就删该节整句，绝不允许靠删小节来达标。`,
+      `0e. 目标不超过 ${target} 个汉字（绝对上限 ${hardCap} 个汉字，英文标识符、数字、标点不计）。这是硬门禁，不是建议：输出前逐行数一遍，超过就继续删从句，直到 ≤ ${target} 个汉字再输出；绝不原样返回超限版本。`,
+      capFirst
+        ? `0f. 这是低上限二次压缩：先保证全文 ≤ ${hardCap} 个汉字，再保留 0h 的数字与字段名；宁可删解释句，也不删标题、数字和字段名。`
+        : '0f. 若在不违反 0a–0b 的前提下压不到硬上限，就输出最短的合规版本。',
+      ...anchorRule(true),
+      '0g. 不要开场白、不要解释、不要代码围栏。',
+    ].join('\n'),
+    user: `当前规格：\n${String(currentSpec ?? '').trim()}\n\n汉字硬上限：${hardCap} 个汉字（目标 ≤ ${target} 个汉字；每节正文 ≤ ${bodyBudget} 个汉字；英文标识符、数字、标点不计）。${anchorList.length ? `\n必须逐字保留的锚点：${anchorList.join('、')}` : ''}`,
+  };
+}
+
+/** 删除类补充要求：只有目标命中真实小节标题时才追加定向规则，避免误伤「不要用数据库」 */
+const DELETE_WORD_RE = /(去掉|删除|移除|删掉|不要|remove|delete|drop)/i;
+
+function sectionTitlesFromSpec(spec: string, language: Language): string[] {
+  const titles: string[] = [];
+  for (const line of spec.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    const heading = /^#{1,6}\s+(.+?)\s*$/.exec(trimmed);
+    if (heading) {
+      const title = heading[1].replace(/^\*\*|\*\*$/g, '').trim();
+      if (title.length > 0) titles.push(title);
+      continue;
+    }
+    const bold = /^\*\*([^*]{1,30})\*\*\s*$/.exec(trimmed);
+    if (bold) titles.push(bold[1].trim());
+  }
+  const known = language === 'en'
+    ? ['Goal', 'Scope', 'Features', 'UI & UX', 'Data & Interfaces', 'Edge Cases', 'Delivery', 'Acceptance', 'Requirements', 'Reader & Purpose', 'Structure', 'Length & Tone', 'Must Include', 'What You Need to Provide']
+    : ['目标', '范围', '功能', '界面与体验', '数据与接口', '异常与边界', '交付', '验收', '需求', '读者与用途', '结构大纲', '篇幅与语气', '必须包含', '需要你提供'];
+  for (const title of known) if (spec.includes(title)) titles.push(title);
+  return [...new Set(titles.map((title) => title.replace(/[：:]\s*$/, '').trim()).filter((title) => title.length >= 2))];
+}
+
+function normalizeSectionText(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[「」“”"'`《》\s]/g, '')
+    .replace(/(这一节|小节|部分|section|part)$/i, '')
+    .trim();
+}
+
+function deletionTarget(rawText: string, constraintText: string, language: Language): string | undefined {
+  if (!DELETE_WORD_RE.test(rawText)) return undefined;
+  const titles = sectionTitlesFromSpec(constraintText, language);
+  if (titles.length === 0) return undefined;
+  const rawNorm = normalizeSectionText(rawText);
+  const byLength = [...titles].sort((a, b) => b.length - a.length);
+  for (const title of byLength) {
+    if (rawNorm.includes(normalizeSectionText(title))) return title;
+  }
+
+  const chunks: string[] = [];
+  const after = /(?:去掉|删除|移除|删掉|不要|remove|delete|drop)([^，。；,.;!?！？\n]{1,30})/gi;
+  for (const match of rawText.matchAll(after)) chunks.push(match[1]);
+  const before = /([^，。；,.;!?！？\n]{1,30})(?:这一节|小节|部分)?\s*(?:去掉|删除|移除|删掉|不要|remove|delete|drop)/gi;
+  for (const match of rawText.matchAll(before)) chunks.push(match[1]);
+
+  for (const chunk of chunks) {
+    const candidate = normalizeSectionText(chunk)
+      .replace(/^(?:把|将|请|帮我|帮忙)/, '')
+      .replace(/(?:这一节|小节|部分|section|part).*$/i, '');
+    if (candidate.length < 2) continue;
+    const hit = titles.find((title) => normalizeSectionText(title).includes(candidate) || candidate.includes(normalizeSectionText(title)));
+    if (hit) return hit;
+  }
+  return undefined;
+}
+
+function deletionRule(rawText: string, constraintText: string, language: Language): string {
+  if (constraintText.trim().length === 0) return '';
+  const title = deletionTarget(rawText, constraintText, language);
+  if (!title) return '';
+  return language === 'en'
+    ? `This additional requirement is a deletion: delete only the "${title}" section (heading and all content); keep every other section verbatim, do not expand, restructure, or add. The total length after deletion must be shorter than the current spec.`
+    : `本次补充要求是删除操作：只删除「${title}」小节（含标题和全部内容），其他小节逐字保留，不扩写、不重组、不新增。删除后总字数必须低于当前规格。`;
+}
+
+function appendRules(system: string, ...rules: string[]): string {
+  return rules.filter((rule) => rule.length > 0).reduce((out, rule) => `${out}\n${rule}`, system);
+}
+
+/** 增项只允许出现一次；否则模型会在目标/交付/验收各写一遍，轻松越过 10% 涨幅 */
+function additionRule(rawText: string, language: Language): string {
+  if (DELETE_WORD_RE.test(rawText)) return '';
+  if (!/(新增|加入|补充|加一条|必须包含|add|include)/i.test(rawText)) return '';
+  const tail = rawText.split(/[：:]/).pop() ?? rawText;
+  const item = tail
+    .replace(/^(必须包含|新增|加入|补充|加一条|add|include)\s*/i, '')
+    .replace(/[。；;].*$/, '')
+    .trim()
+    .slice(0, 80);
+  if (item.length === 0) return '';
+  return language === 'en'
+    ? `This additional requirement is an addition: add "${item}" exactly once in the most relevant section; keep every other section verbatim, do not expand, restructure, or repeat it. Apart from that item, total growth must stay within 10% of the current spec. Do not repeat it in Goal, Delivery, or Acceptance.`
+    : `本次补充要求是增项：只把「${item}」加入一次，放在最相关的一个小节；其他小节逐字保留，不扩写、不重组、不重复。除该条目外，总字数涨幅不得超过当前规格的 10%。不要在目标、交付、验收重复。`;
+}
+
+/**
+ * 0.53.28：expand 的数字/频次锚点逐字保留规则。
+ * b30 把「每周 1 次」等价改写成「4 次」导致 anchorCoverage=0.5；这条只约束改写方式，
+ * 不新增交付物、不改骨架、不改判分门槛。
+ */
+const EXPAND_ANCHOR_RULE_ZH =
+  '0f. 输入中的数字+单位、频次、日期、字段名必须逐字保留；不得用等价改写替代（例如“每周 1 次”不得写成“4 次”）。';
+const EXPAND_ANCHOR_RULE_EN =
+  '0f. Keep every number+unit, frequency, date, and field name from the input verbatim; never replace it with an equivalent rewrite (for example, "once a week" must not become "4 times").';
+
+/** 给宿主模型的消息：只补常识，不编业务，未知留占位 */
+export function buildRewriteMessages(
+  rawText: string,
+  language: Language,
+  stage: 'raw' | 'expand' | 'refine' = 'raw',
+  sourceText = rawText,
+  constraintText = '',
+  scene?: TaskScene,
+): { system: string; user: string } {
+  const refine = stage === 'refine';
+  const expand = stage === 'expand';
+  // refine 的小节必须来自当前规格本身：场景骨架只服务 expand/raw。
+  // 规则 6 一旦列出 generic 七小节，模型就会按清单重写，规则 0d 的「逐字保留」被覆盖。
+  const refineTitles = refine ? specHeadingTitles(constraintText) : [];
+  const refineSectionRuleZh =
+    refineTitles.length > 0
+      ? `6. 输出纯文本，小节标题与顺序逐字沿用当前规格：${refineTitles.join(' / ')}；不得改用其他骨架，不得新增或省略小节。`
+      : '6. 输出纯文本，小节标题与顺序逐字沿用当前规格；不得改用其他骨架，不得新增或省略小节。';
+  const refineSectionRuleEn =
+    refineTitles.length > 0
+      ? `6. Output plain text with the section headings and order of the current spec verbatim: ${refineTitles.join(' / ')}; do not switch to another skeleton, add, or omit a section.`
+      : '6. Output plain text with the section headings and order of the current spec verbatim; do not switch to another skeleton, add, or omit a section.';
+  // 补充要求里的字数上限是硬约束（中文「300 字」/ 英文「300 characters」）
+  const refineCap = refine ? parseCharCap(rawText) : 0;
+  const deleteRule = refine ? deletionRule(rawText, constraintText, language) : '';
+  const addRule = refine && deleteRule.length === 0 ? additionRule(rawText, language) : '';
+  // 只有总上限不够：模型会把每节写成一长句，总量照样超。按「上限 ÷ 小节数」
+  // 给每节一个字数预算，0.36 基线里 300 字上限被写成 543 字就是缺这一层。
+  const refineSectionChars = refineCap === 0 ? 0 : Math.max(20, Math.min(60, Math.floor(refineCap / 9)));
+  const requirementLabel = language === 'en' ? 'Additional requirement' : '补充要求';
+  const user = refine
+    ? [
+        `${language === 'en' ? 'Original request' : '原文'}：${sourceText.trim()}`,
+        `${language === 'en' ? 'Current spec' : '当前规格'}：${constraintText.trim()}`,
+        `${requirementLabel}：${rawText.trim()}`,
+      ].join('\n\n')
+    : expand && constraintText.trim().length > 0 && !rawText.includes(constraintText.trim())
+      ? `${sourceText.trim()}\n\n${constraintText.trim()}`
+      : rawText;
+
+  // 重要：调用方不传 scene 时保持 0.27.0 的逐字输出，避免旧调用者和旧测试被
+  // 新骨架意外改写。/rewrite 的实际入口始终传入 detectScene 的结果，包括 generic。
+  const refinePreserveRule = refine && refineCap >= 120
+    ? language === 'en'
+      ? 'Preserve every section heading of the current spec verbatim and in order, including "What you need to provide"; never omit, merge, or rename a heading. Before output, scan every English identifier, field name, URL, number+unit, and quoted phrase in the current spec: if any is missing, put it back and delete explanatory text in the same section instead. Do not replace identifiers with Chinese paraphrases.'
+      : '必须逐字保留当前规格的全部小节标题与顺序，包括「需要你提供」；不得省略、合并或改名。输出前逐项扫描当前规格中的英文标识符、字段名、URL、数字+单位和引号短语：缺一项就补回，并删同节的解释性文字腾字数；不得用中文同义描述替代英文标识符。'
+    : '';
+  if (scene === undefined) {
+    if (language === 'en') {
+      return {
+        system: [
+          refine
+            ? 'You rewrite an existing spec according to an additional requirement.'
+            : expand
+              ? 'You expand an already-constrained request into an executable spec.'
+              : 'You turn a one-line request into an executable spec.',
+          'Rules:',
+          ...(refine
+            ? [
+                '0. Preserve every constraint and section of the current spec. Do not delete, weaken, or replace a constraint unless the additional requirement explicitly asks to remove it. Keep numbers+units, field names, English identifiers, code commands, and quoted phrases verbatim; never translate them into prose.',
+                '0a. Output a complete replacement spec, not an incremental patch. Never write "changed/added" notes, and never return only the modified part.',
+                '0b. The additional requirement wins on length, detail, and wording. If it asks to shorten, cut repetition instead of dropping constraints.',
+                '0h. When the additional requirement adds an item, add only that item and leave every other section untouched—do not reword, expand, or restructure it. Keep total growth within 10% of the current spec unless the requirement explicitly sets another size.',
+              ]
+            : expand
+              ? [
+                  '0. The input already contains the original task plus its boundaries, constraints, and output spec. Preserve every constraint: do not delete, weaken, or replace them. If the expanded content conflicts with a constraint, the constraint wins.',
+                  '0a. Expand only the content requirements of the original task. Do not add features, scope, or deliverables that were not requested.',
+                  EXPAND_ANCHOR_RULE_EN,
+                ]
+              : []),
+          '1. Only add what is common knowledge for that kind of task (e.g. a game needs start/pause/end conditions). Never invent business rules, data, or stack choices the user did not mention.',
+          '2. For anything you cannot infer, write [TODO: what is missing] instead of guessing.',
+          '3. Keep at most 5 TODO items. Only ask what blocks execution or acceptance; use a stated default for anything safely defaultable.',
+          '4. One TODO per decision, never repeat or split the same question. Give 1-3 short candidate values, never put another question inside a candidate, and do not use "other" as a value.',
+          '5. Do not ask about features already specified in the spec.',
+          refine
+            ? refineSectionRuleEn
+            : expand
+              ? '6. Output plain text with sections: Goal / Scope / Features / UI & UX / Data & Interfaces / Edge Cases / Delivery / Acceptance.'
+              : '6. Output plain text with sections: Goal / Requirements / UI & UX / Delivery / Acceptance.',
+          '7. No preamble, no explanation, no markdown fences.',
+          ...(refinePreserveRule ? [refinePreserveRule] : []),
+        ].join('\n'),
+        user,
+      };
+    }
+    return {
+      system: [
+        refine
+          ? '你在现有规格的基础上，按补充要求重写一版完整规格。'
+          : expand
+            ? '你把一条已经带有边界与约束的需求，扩写成可直接执行的完整规格。'
+            : '你把用户的一句话需求扩写成可直接执行的规格说明。',
+        '规则：',
+        ...(refine
+          ? [
+              '0. 保留当前规格的全部约束与小节；除补充要求明确要求删除外，不得删减、放宽或替换任何约束。数字+单位、字段名、英文标识符、代码命令与引号短语必须逐字保留，不得改成同义中文。',
+              '0a. 输出完整替换版，不是增量补丁；不要写“已修改 / 新增”说明，也不要只返回改动部分。',
+              '0b. 补充要求优先决定篇幅、详略与措辞；要求更简洁时，删重复与解释，不删约束。',
+              '0h. 补充要求是增项（新增 / 加入 / 补充）时，只加指定条目，其余小节原文不动——不要改写、扩写或重组；除补充要求明确指定外，总字数涨幅控制在当前规格的 10% 以内。',
+            ]
+          : expand
+            ? [
+                '0. 输入已经包含「原任务 + 执行边界 / 约束 / 输出规范」。必须保留全部约束：不得删减、放宽或替换；扩写内容与约束冲突时，以约束为准。',
+                '0a. 只扩写原任务的内容需求，不扩展未要求的功能、范围或交付物。',
+                EXPAND_ANCHOR_RULE_ZH,
+              ]
+            : []),
+        '1. 只补充该类任务的常识性要求（例如游戏需要开始/暂停/结束条件），不要编造业务规则、数据或用户没提的技术选型。',
+        '2. 无法推断的信息写成【待补充：缺什么】，不要猜。',
+        '3. 待确认项最多 5 个，只保留不补就无法执行或无法验收的项；可合理默认的写进正文，不要问。',
+        '4. 一项只问一个决策，禁止重复、禁止把同一个问题拆成多条；候选值给 1–3 个短值，候选里不能再是另一个问题，不要用「其他」当候选。',
+        '5. 不要在待确认里重复正文已经写明的功能。',
+        refine
+          ? refineSectionRuleZh
+          : expand
+            ? '6. 输出纯文本，按「目标 / 范围 / 功能 / 界面与体验 / 数据与接口 / 异常与边界 / 交付 / 验收」分段。'
+            : '6. 输出纯文本，按「目标 / 功能 / 界面与体验 / 交付 / 验收」分段。',
+        '7. 不要开场白、不要解释、不要代码围栏。',
+        ...(refinePreserveRule ? [refinePreserveRule] : []),
+      ].join('\n'),
+      user,
+    };
+  }
+
+  const schema = schemaForScene(scene, language);
+  const form = detectSpecForm(sourceText, scene);
+  const templateRule = scene === 'writing' && form === 'template'
+    ? language === 'en'
+      ? 'When executing a template, use at most 5 [TODO] placeholders in total (including the "What you need to provide" list); if over, merge progress / risk / next-week / support into one summary instead of per-item placeholders.'
+      : '模板执行时全文【待补充】占位总数最多 5 个（含「需要你提供」清单）；若超出，把「本周进展 / 风险 / 下周计划 / 需要支持」合并为一条概述，不得逐项留空。'
+    : '';
+  const formLabel = specFormLabel(form, language);
+  const formRule = specFormRule(form, language);
+  const formPrefix = language === 'en' ? 'Delivery form' : '交付形态';
+  const explicitSource = expand ? explicitSectionList(sourceText) : [];
+  const explicitConstraint = expand && explicitSource.length === 0 ? explicitSectionList(constraintText) : [];
+  const expandSections = explicitSource.length > 0 ? explicitSource : explicitConstraint;
+  const hasExplicitSections = expandSections.length > 0;
+  const sectionsForForm = expand && hasExplicitSections ? expandSections : schema.sections;
+  const formSections = sectionsForForm.join(' / ');
+  const deliverableKind = expand ? detectDeliverableKind(sourceText) : 'generic';
+  const formWindow = expand ? deliverableWindow(deliverableKind) : ([0, 0] as [number, number]);
+  const expandCap = expand ? expandHardCap(sourceText, constraintText, language) : 0;
+  const expandMinChars = expand ? Math.min(formWindow[0], expandCap) : 0;
+  const expandMaxChars = expandCap;
+  // 邮件默认窗口是 200–300；输入给出更小上限时，邮件区间必须让本次上限优先。
+  const emailMinChars = deliverableKind === 'email' ? expandMinChars : 200;
+  const emailMaxChars = deliverableKind === 'email' ? expandMaxChars : 300;
+  // 2c 拆成「结构段 + 占位段」：有显式小节时结构段不生效，避免周报 5 段覆盖用户指定的小节。
+  const templateStructure = expand && hasExplicitSections
+    ? ''
+    : language === 'en'
+      ? `2c. Template form: state the executed output as 3-6 fixed fields in the Delivery section, one placeholder per field; never split every progress item or risk into its own placeholder. Body cap: weekly report 400-600 chars, email ${emailMinChars}-${emailMaxChars}, life message 150-200, 60-second oral 180-220; write a fixed number, not a [TODO], for the length.`
+      : `2c. 模板形态：规格必须有「交付」段，只描述一份产出——周报是 5 段式正文（400–600 字）；邮件只给邮件正文（${emailMinChars}–${emailMaxChars} 字）；生活沟通只给一段话术（150–200 字）；60 秒口播只给一段口播稿（180–220 字）。缺项一律写【待补充：缺什么】，不得写成 {字段}、[字段]、【订单号】这类占位；不得编造订单号、金额、日期或人名。规格自身【待补充】总数≤5 且只放在「交付」段，验收段不再重复占位。`;
+  const formCapRule = expand
+    ? language === 'en'
+      ? `2g. Hard length: email ≤${emailMaxChars}, weekly ≤600, life ≤200, oral ≤220, default ≤600; never below 200 (life 150, oral 180).`
+      : `2g. 篇幅硬约束：邮件≤${emailMaxChars}，周报≤600，生活话术≤200，口播≤220，默认≤600；不得低于 200（生活 150，口播 180）。`
+    : '';
+  if (language === 'en') {
+    return {
+      system: appendRules([
+        refine
+          ? 'You rewrite an existing spec according to an additional requirement.'
+          : expand
+            ? 'You expand an already-constrained request into an executable spec.'
+            : 'You turn a one-line request into an executable spec.',
+        `Deliverable: ${schema.deliverable}.`,
+        refine
+          ? `Sections: ${refineTitles.length > 0 ? refineTitles.join(' / ') : "the current spec's sections (keep them verbatim)"}.`
+          : `Sections: ${formSections}.`,
+        `Delivery form: ${formLabel}. ${formRule}`,
+        `First line must be exactly "${formPrefix}: ${formLabel}", then write the body. The form is decided by the input materials and must not be changed.`,
+        'Rules:',
+        ...(refine
+          ? [
+              '0. Preserve every constraint and section of the current spec. Do not delete, weaken, or replace a constraint unless the additional requirement explicitly asks to remove it. Keep numbers+units, field names, English identifiers, code commands, and quoted phrases verbatim; never translate them into prose.',
+              '0a. Output a complete replacement spec, not an incremental patch. Never write "changed/added" notes, and never return only the modified part.',
+              '0b. The additional requirement wins on length, detail, and wording. If it asks to shorten, cut repetition, pleasantries, and explanation; merge synonymous constraints into one sentence, but never lose a constraint.',
+              ...(refineCap
+                ? [
+                    `0c. The additional requirement sets a cap of ${refineCap} characters and it outranks everything else—going over counts as failure. When it conflicts with "preserve every constraint", keep 1-2 key facts per section; field names, English identifiers, commands, URLs, and numbers+units must stay verbatim and must not be replaced by prose.`,
+                    `0e. Any length figure in the current spec (e.g. 400-600 characters) that conflicts with ${refineCap} must be replaced by ${refineCap}; never keep two length limits.`,
+                    `0f. One line per section, at most ${refineSectionChars} characters. Add the line lengths: if the total exceeds ${refineCap}, delete one clause per section (start with whatever follows "including" / "e.g.") and count again until it is ≤ ${refineCap}. Do not trim only the last section, and never reach the cap by deleting sections.`,
+                    `0g. Keep the first "Delivery form" line of the current spec verbatim; never switch it.`,
+                    `0i. Shorter is not better: aim for ${Math.round(refineCap * 0.85)}-${refineCap} characters, never below ${Math.round(refineCap * 0.7)}. Before output, check every number, field name, English identifier, and URL from the current spec is still present; if one is missing, put it back and delete explanation in the same section.`,
+                  ]
+                : []),
+              '0d. Keep every section heading of the current spec verbatim and in the same order; compress only the content under each heading, never merge or omit a section.',
+              '0h. When the additional requirement adds an item, add only that item and leave every other section untouched—do not reword, expand, or restructure it. Keep total growth within 10% of the current spec unless the requirement explicitly sets another size.',
+            ]
+          : expand
+            ? [
+                '0. The input already contains the original task plus its boundaries, constraints, and output spec. Preserve every constraint: do not delete, weaken, or replace them. If the expanded content conflicts with a constraint, the constraint wins.',
+                '0a. Expand only the content requirements of the original task. Do not add features, scope, or deliverables that were not requested.',
+                '0c. Put every section heading on its own line: plain text, never "Heading: content", never bold, numbered, or at the start of a sentence; write the body on the next line.',
+                `0d. Keep the body within ${expandMinChars}-${expandMaxChars} Chinese characters (headings included); if the input states a smaller cap, obey the smaller cap; do not mechanically expand to 2-3x the input.`,
+                ...(hasExplicitSections
+                  ? [
+                      `0e. The input explicitly specifies sections "${expandSections.join(' / ')}"; use these headings and order verbatim. Do not switch to the scene skeleton; the skeleton is only for inputs without explicit sections.`,
+                    ]
+                  : []),
+                EXPAND_ANCHOR_RULE_EN,
+              ]
+            : []),
+        '1. Only add what is common knowledge for that kind of task (e.g. a report needs its reader, length and structure; software needs run and acceptance conditions). Never invent business rules, data, or stack choices the user did not mention.',
+        `1a. The user wants ${schema.deliverable}; unless the task is itself software development, do not output UI, buttons, databases, deployment, or software specs.`,
+        refine
+          ? '1b. Follow the additional requirement for length and detail. If it gives a shorter length, obey it; do not pad back to a multiple of the input.'
+          : expand
+            ? `1b. First make every section complete, then add execution and acceptance details; keep at least ${expandMinChars} and at most ${expandMaxChars} Chinese characters. For short requests, structure completeness comes first.`
+            : '1b. Keep the total length to 2-3x the input text (including constraints); below 2x means the deliverable is incomplete, so add executable verification details. Never exceed 4x: trim repeated lists first and keep necessary constraints. Write only execution and acceptance essentials: no background, examples, or repeated explanations; 1-3 short items per section.',
+        '1c. Start with the conclusion or the deliverable decision. Do not open by repeating the user request, and do not restate the input after a heading.',
+        '1d. Mention each missing fact once. Do not repeat a placeholder in the final question list, and do not repeat a [TODO] template in the delivery or acceptance section; at most 5 items in "What you need to provide".',
+        '2. For anything you cannot infer, write [TODO: what is missing] instead of guessing.',
+        '2a. At most 6 [TODO] placeholders in the whole body. Do not leave a placeholder in every field; move missing fields to "What you need to provide".',
+        '2b. Never output a list where every item carries a placeholder. If a section is entirely unknown, state once what is missing instead of repeating the template.',
+        templateStructure,
+        '2d. Needs-source form: keep the spec sections target language / glossary / style / format / acceptance and at least 200 characters; the executed output must be ≤150 words, listing only source text / use / glossary, and must not ask again for target language or style.',
+        '3. Keep at most 5 TODO items. Only ask what blocks execution or acceptance; use a stated default for anything safely defaultable.',
+        '4. One TODO per decision, never repeat or split the same question. Give 1-3 short candidate values, never put another question inside a candidate, and do not use "other" as a value.',
+        '5. Do not ask about features already specified in the spec.',
+        refine ? refineSectionRuleEn : `6. Output plain text with sections: ${formSections}.`,
+        '7. No preamble, no explanation, no markdown fences.',
+      ].join('\n'), addRule, deleteRule, templateRule, templateStructure, formCapRule, refinePreserveRule),
+      user,
+    };
+  }
+  return {
+    system: appendRules([
+      refine
+        ? '你在现有规格的基础上，按补充要求重写一版完整规格。'
+        : expand
+          ? '你把一条已经带有边界与约束的需求，扩写成可直接执行的完整规格。'
+          : '你把用户的一句话需求扩写成可直接执行的规格说明。',
+      `交付物：${schema.deliverable}。`,
+      refine
+        ? `分段：${refineTitles.length > 0 ? refineTitles.join(' / ') : '沿用当前规格的小节（逐字保留）'}。`
+        : `分段：${formSections}。`,
+      `交付形态：${formLabel}。${formRule}`,
+      `首行固定输出「${formPrefix}：${formLabel}」，再写正文；形态由输入素材量决定，不得自行改选。`,
+      '规则：',
+      ...(refine
+        ? [
+            '0. 保留当前规格的全部约束与小节；除补充要求明确要求删除外，不得删减、放宽或替换任何约束。数字+单位、字段名、英文标识符、代码命令与引号短语必须逐字保留，不得改成同义中文。',
+            '0a. 输出完整替换版，不是增量补丁；不要写“已修改 / 新增”说明，也不要只返回改动部分。',
+            '0b. 补充要求优先决定篇幅、详略与措辞；要求更简洁时，删重复、客套与解释，允许把同义约束合并成一句，但不得丢失约束含义。',
+              ...(refineCap
+                ? [
+                    `0c. 补充要求给出字数上限 ${refineCap} 个汉字（英文标识符、数字、标点不计），这是本次最高优先级，超过即失败：与「保留全部约束」冲突时，每节保留 1–2 个最关键事实；字段名、英文标识符、命令、URL、数字+单位必须逐字保留，不能被中文同义描述替代。`,
+                    `0e. 当前规格里所有篇幅数字（如 400–600 字）与 ${refineCap} 字冲突时，一律改成 ${refineCap} 字以内；不得同时保留两个篇幅口径。`,
+                    `0f. 每节只写一行、不超过 ${refineSectionChars} 字；写完把各行字数相加，超过 ${refineCap} 字就每节再删一个从句（先删「包括 / 例如 / 如」后面的内容），直到 ≤ ${refineCap} 字再输出。不要只删最后一节，也不要靠删小节达标。`,
+                    `0g. 首行「交付形态」逐字沿用当前规格，不得改选。`,
+                    `0i. 目标不是越短越好：正文尽量落在 ${Math.round(refineCap * 0.85)}–${refineCap} 个汉字，不得低于 ${Math.round(refineCap * 0.7)} 个汉字。这里的字数按汉字计，英文标识符、数字和标点不计入；不要按总字符数把正文压到 200 个汉字以下。输出前逐项核对当前规格的数字、字段名、英文标识符、URL 是否还在，缺一项就补回并删同节的解释。`,
+                  ]
+                : []),
+            '0d. 原规格的每个小节标题必须逐字保留、顺序不变；只压缩标题下的内容，不得合并或省略小节。',
+            '0h. 补充要求是增项（新增 / 加入 / 补充）时，只加指定条目，其余小节原文不动——不要改写、扩写或重组；除补充要求明确指定外，总字数涨幅控制在当前规格的 10% 以内。',
+          ]
+        : expand
+          ? [
+              '0. 输入已经包含「原任务 + 执行边界 / 约束 / 输出规范」。必须保留全部约束：不得删减、放宽或替换；扩写内容与约束冲突时，以约束为准。',
+              '0a. 只扩写原任务的内容需求，不扩展未要求的功能、范围或交付物。',
+              '0c. 每个小节标题必须独占一行：纯文本标题，不得写成「标题：内容」，不得加粗、编号或放在句首；标题后换行再写正文。',
+              `0d. 正文控制在 ${expandMinChars}–${expandMaxChars} 个汉字（标题计入）；输入明确给出更小上限时以更小上限为准；不要按输入 2–3 倍机械放大。`,
+              ...(hasExplicitSections
+                ? [
+                    `0e. 输入已用「${expandSections.join(' / ')}」明确指定小节时，必须逐字使用这些标题和顺序，不得改用场景骨架；场景骨架只用于输入没有指定小节的情况。`,
+                  ]
+                : []),
+              EXPAND_ANCHOR_RULE_ZH,
+            ]
+          : []),
+      '1. 只补充该类任务的常识性要求（例如周报需要读者、篇幅和结构，软件需要运行与验收条件），不要编造业务规则、数据或用户没提的技术选型。',
+      `1a. 用户要的是${schema.deliverable}；除非任务本身就是开发软件，否则不要输出界面、按钮、数据库、部署这类软件规格。`,
+      refine
+        ? '1b. 篇幅与详略按补充要求执行；补充要求给了更短字数就照做，不要按输入倍数补回。'
+        : expand
+          ? `1b. 先保证小节齐全，再补执行与验收细节；不少于 ${expandMinChars} 个汉字，不超过 ${expandMaxChars} 个汉字；短需求也以结构完整为优先。`
+          : '1b. 总长度优先控制在输入文本（含约束）的 2–3 倍；少于 2 倍说明交付物不完整，必须补足可执行的验收 / 验证细节；最多不超过 4 倍，超出时只压缩重复清单，不删必要约束。只写执行与验收必需的信息，不写背景、示例或重复解释；每节 1–3 条，每条一句话。',
+      '1c. 首句直接给结论或交付物判断；不要以用户原句开头，也不要在标题后复述输入。',
+      '1d. 同一缺失信息只出现一次；正文已用【待补充】的地方不要再次罗列。「需要你提供」最多 5 项；交付 / 验收段不要重复【待补充】模板。',
+      '2. 无法推断的信息写成【待补充：缺什么】，不要猜。',
+      '2a. 正文【待补充】总数最多 6 个；不要把每个字段都留空，缺失字段集中到「需要你提供」段。',
+      '2b. 不得出现「每条都带占位」的列表；某一节全部未知时，用一句话说明缺什么，不要复制模板。',
+      templateStructure,
+      '2d. 待素材形态：规格保留目标语言 / 术语 / 风格 / 格式 / 验收五段且不少于 200 字；「交付」段第一句写明当前只输出≤150字待素材说明，只列原文 / 用途 / 术语三项，不解释无法翻译、不反问目标语言或风格、不编造译文；第二句才写收到原文后怎么做。',
+      '2e. 所有形态的「交付」段只写产出结构与长度（如“5 段、每段 2–3 句、400–600 字、5 个占位”），不要预写整段成品、邮件全文或话术全文，避免执行者照抄短样例。',
+      '2f. 模板执行时按声明篇幅写足可沿用的段落内容，靠补充填写说明与判断标准达到字数，不用空洞套话凑字；写超上限时删客套与解释，不删除必填信息。占位只保留在真正缺的事实处。',
+      '3. 待确认项最多 5 个，只保留不补就无法执行或无法验收的项；可合理默认的写进正文，不要问。',
+      '4. 一项只问一个决策，禁止重复、禁止把同一个问题拆成多条；候选值给 1–3 个短值，候选里不能再是另一个问题，不要用「其他」当候选。',
+      '5. 不要在待确认里重复正文已经写明的功能。',
+      refine ? refineSectionRuleZh : `6. 输出纯文本，按「${formSections}」分段。`,
+      '7. 不要开场白、不要解释、不要代码围栏。',
+    ].join('\n'), addRule, deleteRule, templateRule, templateStructure, formCapRule, refinePreserveRule),
+    user,
+  };
+}

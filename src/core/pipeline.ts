@@ -1,0 +1,334 @@
+import {
+  DEFAULT_BUDGETS,
+  type Budgets,
+  type ChangeItem,
+  type EnhanceRequest,
+  type EnhanceResult,
+  type EngineSource,
+  type GuardReport,
+  type Placeholder,
+  type ReasonCode,
+  type RouteDecision,
+} from '../types.js';
+import type { ResolvedConfig } from '../types.js';
+import type { ClassifyResult } from './classify.js';
+import { selectTier } from './classify.js';
+import { guardPrompt, type GuardInput } from './guard.js';
+import { preprocess, type PreprocessResult } from './preprocess.js';
+import { modelForRoute, resolveRoute } from './route.js';
+import type { RenderOutput } from './render.js';
+import { sha256 } from './text.js';
+import { systemClock, withTimeout, type Clock } from './timeouts.js';
+
+export interface EngineInput {
+  request: EnhanceRequest;
+  preprocessed: PreprocessResult;
+  classification: ClassifyResult;
+  /** 本轮路由；引擎据此选模式与模型，自定义引擎可忽略 */
+  route?: RouteDecision;
+}
+
+export interface LocalDraft extends RenderOutput {
+  source: EngineSource;
+}
+
+export interface EngineStats {
+  calls: number;
+  parseErrors: number;
+}
+
+export interface EnhanceEngine {
+  local(input: EngineInput): LocalDraft;
+  cloud?(input: EngineInput, local: LocalDraft, signal: AbortSignal, attempt?: number): Promise<LocalDraft>;
+  stats?(): EngineStats;
+}
+
+/** 只缓存在守卫通过后的云端结果，避免把失败结果反复喂回重试 */
+export interface DraftCache {
+  get(key: string): LocalDraft | undefined;
+  set(key: string, draft: LocalDraft): void;
+}
+
+export interface PipelineDeps {
+  config: ResolvedConfig;
+  engine: EnhanceEngine;
+  clock?: Clock;
+  budgets?: Partial<Budgets>;
+  guard?: (input: GuardInput) => GuardReport;
+  cache?: DraftCache;
+  /** 深度档依赖 systemPrompt 注入；宿主不支持时为 false（§3.1） */
+  deepAvailable?: boolean;
+}
+
+export const EMPTY_GUARD: GuardReport = {
+  intentCoverage: 1,
+  missingSlots: [],
+  newFacts: [],
+  lengthRatio: 1,
+  pasteSafe: true,
+  passed: true,
+  failures: [],
+  softFindings: [],
+};
+
+function result(
+  status: EnhanceResult['status'],
+  appliedTier: EnhanceResult['appliedTier'],
+  durationMs: number,
+  guard: GuardReport,
+  extra: Partial<EnhanceResult> = {},
+): EnhanceResult {
+  return {
+    status,
+    appliedTier,
+    changes: extra.changes ?? [],
+    placeholders: extra.placeholders ?? [],
+    guard,
+    source: extra.source ?? 'none',
+    durationMs: Math.max(0, Math.round(durationMs)),
+    ...extra,
+  };
+}
+
+/** 缓存键覆盖原文、档位、风格、实际路由与模型；路由变了结果必须失效 */
+function cacheKey(request: EnhanceRequest, config: ResolvedConfig, route: RouteDecision): string {
+  const tags = request.contextApproved ? JSON.stringify(request.context ?? {}) : '';
+  return sha256(
+    [
+      route.mode,
+      modelForRoute(route.mode, config),
+      config.values.style,
+      config.values.maxOutputChars,
+      request.tier,
+      request.rawText,
+      tags,
+    ].join('\u0000'),
+  );
+}
+
+/**
+ * 一次增强的七步时序（§3.5）。函数不抛错：所有异常在边界内转换为结果对象（I2）。
+ * 第 5 步守卫是安全阀，第 6 步由调用方执行（这里是纯计算，便于测试与回滚）。
+ */
+export async function runPipeline(request: EnhanceRequest, deps: PipelineDeps): Promise<EnhanceResult> {
+  const clock = deps.clock ?? systemClock;
+  const budgets: Budgets = { ...DEFAULT_BUDGETS, ...deps.budgets };
+  const guardFn = deps.guard ?? guardPrompt;
+  const started = clock.now();
+
+  const elapsed = (): number => clock.now() - started;
+
+  try {
+    // 1. 策略与空输入：不进入增强
+    if (!deps.config.values.enabled || request.policy.projectDisabled) {
+      return result('skipped', request.tier, elapsed(), EMPTY_GUARD, { reasonCode: 'disabled' });
+    }
+    if (request.rawText.trim().length === 0) {
+      return result('skipped', request.tier, elapsed(), EMPTY_GUARD, { reasonCode: 'empty_input' });
+    }
+
+    // 2. 预处理（预算 30ms）
+    const pre = preprocess(request.rawText, deps.config.values.maxInputChars);
+    if (pre.isEmpty) {
+      return result('skipped', request.tier, elapsed(), EMPTY_GUARD, { reasonCode: 'empty_input' });
+    }
+    if (pre.tooLong) {
+      // 超过长度阈值：不改写正文，按原文放行并给出原因（§6.2 超长）
+      return result('skipped', request.tier, elapsed(), EMPTY_GUARD, { reasonCode: 'too_long' });
+    }
+    if (elapsed() > budgets.interceptMs) {
+      return result('degraded', request.tier, elapsed(), EMPTY_GUARD, { reasonCode: 'timeout' });
+    }
+
+    const sensitiveHit = pre.sensitiveHits.length > 0 || request.policy.sensitiveHit;
+
+    // 3. 分类与选档
+    const classification = selectTier({
+      text: pre.text,
+      requestedTier: request.tier,
+      defaultTier: deps.config.values.defaultTier,
+      alreadyStructured: pre.alreadyStructured,
+      longMode: pre.longMode,
+      deepAvailable: Boolean(deps.deepAvailable && deps.config.values.systemPromptEnabled),
+    });
+
+    if (classification.skip) {
+      return result('skipped', classification.tier, elapsed(), EMPTY_GUARD, {
+        reasonCode: classification.skipReason,
+        route: resolveRoute(classification.intent, deps.config, classification.tier),
+      });
+    }
+
+    // 4. 本地增强（预算 300ms）。引擎异常不抛出，按原文放行；本地结果同时是云端兜底。
+    let draft: LocalDraft;
+    try {
+      draft = deps.engine.local({ request, preprocessed: pre, classification });
+    } catch {
+      return result('degraded', classification.tier, elapsed(), EMPTY_GUARD, {
+        reasonCode: 'engine_unavailable',
+      });
+    }
+    if (elapsed() > budgets.interceptMs + budgets.localMs) {
+      return result('degraded', classification.tier, elapsed(), EMPTY_GUARD, { reasonCode: 'timeout' });
+    }
+
+    // 4.5 路由：按意图决定 rewrite / slots / local（评测结论的落地位置）
+    const route = resolveRoute(classification.intent, deps.config, classification.tier);
+    const slotsMode = route.mode === 'slots';
+    const cache = deps.config.values.cloudCache ? deps.cache : undefined;
+    const cloudGuardInput = (candidate: LocalDraft): GuardInput => ({
+      original: pre.text,
+      enhanced: candidate.text,
+      skeleton: candidate.skeleton,
+      tier: classification.tier,
+      language: classification.language,
+      maxOutputChars: deps.config.values.maxOutputChars,
+      // 两种云模式都只拦数字/版本类事实：槽位里的“SQL/Node”是框架措辞，不是事实
+      factMode: 'numeric',
+      minIntentCoverage: slotsMode ? 0.95 : 0.3,
+      requireKeyAnchors: true,
+      // 云改写常带完整代码块；只要成对就允许，本地路径仍要求围栏数量不变
+      allowFences: true,
+    });
+
+    // 5. 混合路由：本地基线 → 缓存 → 云端（可重试）→ 失败保留本地
+    let cloudAttempts = 0;
+    let cloudFailure: string[] | undefined;
+    const cloudAllowed =
+      route.mode !== 'local' &&
+      deps.config.values.cloudEnabled &&
+      request.policy.cloudAllowed &&
+      !sensitiveHit &&
+      typeof deps.engine.cloud === 'function';
+
+    if (cloudAllowed) {
+      const key = cache ? cacheKey(request, deps.config, route) : '';
+      const cached = key ? cache?.get(key) : undefined;
+      if (cached && guardFn(cloudGuardInput(cached)).passed) {
+        draft = { ...cached, source: 'cloud' };
+      }
+
+      if (draft.source !== 'cloud') {
+        const maxAttempts = 1 + Math.max(0, deps.config.values.cloudRetry);
+        for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+          const remaining = budgets.totalMs - elapsed();
+          const cloudBudget = Math.min(budgets.cloudMs, remaining - budgets.guardMs);
+          if (cloudBudget < 50) {
+            cloudFailure = ['budget_exhausted'];
+            break;
+          }
+
+          cloudAttempts += 1;
+          const controller = new AbortController();
+          try {
+            const cloud = await withTimeout(
+              deps.engine.cloud!(
+                { request, preprocessed: pre, classification, route },
+                draft,
+                controller.signal,
+                attempt,
+              ),
+              cloudBudget,
+              () => null,
+            );
+            if (cloud.timedOut) {
+              controller.abort();
+              cloudFailure = ['timeout'];
+              break;
+            }
+            if (!cloud.value) {
+              cloudFailure = ['empty_cloud_result'];
+              continue;
+            }
+            const cloudReport = guardFn(cloudGuardInput(cloud.value));
+            if (cloudReport.passed) {
+              draft = { ...cloud.value, source: 'cloud' };
+              if (key) cache?.set(key, draft);
+              break;
+            }
+            cloudFailure = [...cloudReport.failures];
+          } catch {
+            // 本次云端失败，允许重试；重试仍失败则保留本地结果
+            cloudFailure = ['engine_error'];
+          }
+        }
+      }
+    }
+
+    /** 需要用户确认的项：缺失信息、模型给的默认假设、新增场景词 */
+    function reviewOf(guard: GuardReport): string[] {
+      const items = [
+        ...draft.placeholders.map((item) => `待补充：${item.prompt}`),
+        ...draft.changes.filter((item) => item.kind === 'assumption').map((item) => `默认假设：${item.after}`),
+        ...guard.softFindings.map((term) => `新增场景词：${term}`),
+      ];
+      return [...new Set(items)].slice(0, 6);
+    }
+
+    function finishWithGuard(): EnhanceResult {
+      // 6. 守卫（预算 50ms）
+      const guardStarted = clock.now();
+      const guard = guardFn({
+        original: pre.text,
+        enhanced: draft.text,
+        skeleton: draft.skeleton,
+        tier: classification.tier,
+        language: classification.language,
+        maxOutputChars: deps.config.values.maxOutputChars,
+        ...(draft.source === 'cloud' ? cloudGuardInput(draft) : {}),
+      });
+      if (clock.now() - guardStarted > budgets.guardMs) {
+        return result('degraded', classification.tier, elapsed(), guard, {
+          reasonCode: 'timeout',
+          changes: draft.changes,
+          placeholders: draft.placeholders,
+          source: draft.source,
+          cloudAttempts,
+          cloudFailure,
+          route,
+          review: reviewOf(guard),
+        });
+      }
+      if (!guard.passed) {
+        return result('degraded', classification.tier, elapsed(), guard, {
+          reasonCode: 'guard_rejected',
+          source: draft.source,
+          cloudAttempts,
+          cloudFailure,
+          route,
+        });
+      }
+
+      // 7. 总预算硬截断
+      if (elapsed() > budgets.totalMs) {
+        return result('degraded', classification.tier, elapsed(), guard, {
+          reasonCode: 'timeout',
+          cloudAttempts,
+          cloudFailure,
+          route,
+        });
+      }
+
+      const review = reviewOf(guard);
+      return result('success', classification.tier, elapsed(), guard, {
+        enhancedText: draft.text,
+        changes: draft.changes as ChangeItem[],
+        placeholders: draft.placeholders as Placeholder[],
+        source: draft.source,
+        cloudAttempts,
+        cloudFailure,
+        route,
+        review,
+        needsReview: review.length > 0,
+      });
+    }
+
+    return finishWithGuard();
+  } catch {
+    return result('failed', request.tier, elapsed(), EMPTY_GUARD, { reasonCode: 'internal_error' });
+  }
+}
+
+export function policyDeniedResult(request: EnhanceRequest, reason: ReasonCode = 'policy_denied'): EnhanceResult {
+  return result('skipped', request.tier, 0, EMPTY_GUARD, { reasonCode: reason });
+}
