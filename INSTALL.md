@@ -1,4 +1,4 @@
-# 安装说明（dsh-prompt-enhancer 0.53.34）
+# 安装说明（dsh-prompt-enhancer 0.53.35）
 
 本文与 `README.md` 的「三步安装」段一致；细节以此文为准，两处命令如无同步修改即视为 bug。
 
@@ -14,11 +14,11 @@
 
 ## 1. 安装
 
-从 [Releases](https://github.com/1653880804-gif/dsh-prompt-enhancer/releases) 下载 `dsh-prompt-enhancer-0.53.34.tgz`，解包后运行安装脚本（脚本随包分发在 `scripts/`）：
+从 [Releases](https://github.com/1653880804-gif/dsh-prompt-enhancer/releases) 下载 `dsh-prompt-enhancer-0.53.35.tgz`，解包后运行安装脚本（脚本随包分发在 `scripts/`）：
 
 ```bash
-tar -xzf dsh-prompt-enhancer-0.53.34.tgz
-node package/scripts/install-desktop.mjs dsh-prompt-enhancer-0.53.34.tgz
+tar -xzf dsh-prompt-enhancer-0.53.35.tgz
+node package/scripts/install-desktop.mjs dsh-prompt-enhancer-0.53.35.tgz
 ```
 
 脚本做三件事：
@@ -44,7 +44,7 @@ node package/scripts/install-desktop.mjs dsh-prompt-enhancer-0.53.34.tgz
   curl http://127.0.0.1:<port>/prompt-enhancer/state
   ```
 
-  期望 `buildVersion` 为 `0.53.34+<构建 sha>`；`provider` 在未配 BYOK 时为本地模板，配置后为 `profile`。
+  期望 `buildVersion` 为 `0.53.35+<构建 sha>`；`provider` 在未配 BYOK 时为本地模板，配置后为 `profile`。
 - 再核一次安装态：
 
   ```bash
@@ -52,7 +52,7 @@ node package/scripts/install-desktop.mjs dsh-prompt-enhancer-0.53.34.tgz
   cat ~/.dsh/profiles/desktop/node_modules/dsh-prompt-enhancer/package.json
   ```
 
-  版本应为 `0.53.34`，`build-info.json` 的 `version`/`buildVersion`/`gitSha`/`dirty` 应与 Release 说明一致。
+  版本应为 `0.53.35`，`build-info.json` 的 `version`/`buildVersion`/`gitSha`/`dirty` 应与 Release 说明一致。
 
 ## 4. BYOK（可选）
 

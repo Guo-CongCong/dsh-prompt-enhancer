@@ -1,6 +1,6 @@
 {
   "name": "dsh-prompt-enhancer",
-  "version": "0.53.34",
+  "version": "0.53.35",
   "description": "DeepSeek Harness 提示词增强插件：提交前把一句话扩成可执行任务书（本地规则 + BYOK 云端增强）",
   "type": "module",
   "license": "MIT",
