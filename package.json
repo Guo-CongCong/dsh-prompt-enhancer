@@ -1,16 +1,16 @@
 {
   "name": "dsh-prompt-enhancer",
-  "version": "0.53.35",
+  "version": "0.53.36",
   "description": "DeepSeek Harness 提示词增强插件：提交前把一句话扩成可执行任务书（本地规则 + BYOK 云端增强）",
   "type": "module",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/1653880804-gif/dsh-prompt-enhancer.git"
+    "url": "git+https://github.com/Guo-CongCong/dsh-prompt-enhancer.git"
   },
-  "homepage": "https://github.com/1653880804-gif/dsh-prompt-enhancer#readme",
+  "homepage": "https://github.com/Guo-CongCong/dsh-prompt-enhancer#readme",
   "bugs": {
-    "url": "https://github.com/1653880804-gif/dsh-prompt-enhancer/issues"
+    "url": "https://github.com/Guo-CongCong/dsh-prompt-enhancer/issues"
   },
   "engines": {
     "node": "^22.19.0 || >=24.0.0",

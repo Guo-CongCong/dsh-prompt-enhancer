@@ -97,10 +97,10 @@ function mockFetch(content: string) {
   };
 }
 
-test('版本一致：package.json、src/version.ts 与构建产物都写 0.53.35', () => {
+test('版本一致：package.json、src/version.ts 与构建产物都写 0.53.36', () => {
   const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')) as { version: string };
-  assert.equal(pkg.version, '0.53.35');
-  assert.equal(VERSION, '0.53.35');
+  assert.equal(pkg.version, '0.53.36');
+  assert.equal(VERSION, '0.53.36');
   assert.equal(pkg.version, VERSION);
 });
 
@@ -110,7 +110,7 @@ test('构建指纹：dist/build-info.json 存在且字段自洽，buildVersion �
   const raw = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
   assert.equal(raw.schemaVersion, 1);
   assert.equal(raw.version, VERSION);
-  assert.match(String(raw.buildVersion), /^0\.53\.35\+[0-9a-f]{7}(-dirty)?$/);
+  assert.match(String(raw.buildVersion), /^0\.53\.36\+[0-9a-f]{7}(-dirty)?$/);
   assert.match(String(raw.gitSha), /^[0-9a-f]{7}$/);
   assert.equal(typeof raw.dirty, 'boolean');
   assert.equal(typeof raw.builtAt, 'string');

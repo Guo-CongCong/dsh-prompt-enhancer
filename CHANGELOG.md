@@ -2,6 +2,14 @@
 
 > 0.53.0 及更早的版本日志，2026-12-15 自 README.md 整体迁入（内容未删改，仅首行标题调整）。
 
+## 0.53.36（2026-12-16）
+
+docs-only：仓库与链接迁移到 `Guo-CongCong`，无产品改动，产品行为与 0.53.35 相同；未重跑 90，继承 0.53.30 的 90 条验收。
+
+- `README.md`：3 个界面预览图片 raw URL 改为 `https://raw.githubusercontent.com/Guo-CongCong/dsh-prompt-enhancer/v0.53.36/docs/shots/…`，Releases 链接改为 `https://github.com/Guo-CongCong/dsh-prompt-enhancer/releases`；当前版本串全部升为 0.53.36。
+- `INSTALL.md`：Releases 链接、标题、两行安装命令、`buildVersion`、「版本应为」升为 0.53.36，与 README 逐字一致。
+- `package.json`：`repository`/`homepage`/`bugs` 改为 `Guo-CongCong/dsh-prompt-enhancer`；版本号对齐：`package.json`、`package-lock.json`、`src/version.ts`、`test/build-info.test.ts`、`test/docs-version.test.ts` 统一为 0.53.36。
+
 ## 0.53.35（2026-12-16）
 
 docs-only：只新增展示素材与升版本号，无产品改动，产品行为与 0.53.34 相同；未新增 90，继承 0.53.30 的 90 条验收。
