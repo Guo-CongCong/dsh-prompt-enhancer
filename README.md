@@ -80,7 +80,7 @@ scripts/         install-desktop、write-build-info、secret-scan
 test/            node:test 离线测试（含 fixtures）
 bin/             demo 脚本
 docs/shots/      README 用的真实界面截图与录屏 GIF（不进 npm 包）
-docs/icon.png    README 顶部展示的项目图标（不进 npm 包）
+docs/icon.png    README 顶部与插件面板/底部入口展示的项目图标（不进 npm 包）
 cordis.patch.yml host 侧挂载声明
 ```
 
@@ -101,7 +101,7 @@ node package/scripts/install-desktop.mjs --uninstall
 
 ## 版本
 
-- **0.53.37**（2026-12-21）：新增项目图标并在 README 顶部展示；仅文档与版本号，产品行为与 0.53.36 相同；继承 0.53.30 的 90 条验收。
+- **0.53.37**（2026-12-21）：新增项目图标并在 README 顶部与插件面板/底部入口展示；仅图标与版本号，产品行为与 0.53.36 相同；继承 0.53.30 的 90 条验收。
 - **0.53.36**（2026-12-16）：仓库迁移到 Guo-CongCong，更新文档与包内链接；仅文档与版本号，产品行为与 0.53.35 相同；继承 0.53.30 的 90 条验收。
 - **0.53.35**（2026-12-16）：新增真实界面截图与录屏 GIF（仅文档与版本号，产品行为与 0.53.34 相同）；继承 0.53.30 的 90 条验收。
 - **0.53.34**（2026-12-15）：首个公开发布；包内去掉 `dist/test`，安装改为从 Releases 下载，补齐仓库元数据。产品逻辑继承 0.53.30。

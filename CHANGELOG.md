@@ -4,10 +4,11 @@
 
 ## 0.53.37（2026-12-21）
 
-docs-only：新增项目图标并在 README 顶部展示，无产品改动，产品行为与 0.53.36 相同；未重跑 90，继承 0.53.30 的 90 条验收。
+项目图标落地：新增项目图标并在 README 顶部、插件面板标题与底部入口展示；无产品逻辑改动，产品行为与 0.53.36 相同；未重跑 90，继承 0.53.30 的 90 条验收。
 
 - 新增 `docs/icon.png`：用户选定的极简黑线图标（对话气泡 + 中央四角星 + 右上小星芒），原样复制（1536×1536 PNG、751,125 B、SHA256 `459968110661444DECCBA45BC6DE29320D0158771EB2C12721DFA18ABDFF3467`，未改像素/裁切/重绘）；`docs/icon.png` 不进 npm 包 `files`。
 - `README.md`：一级标题前插入居中图标（`v0.53.37` 绝对 raw URL，96×96）；`## 界面预览` 3 个 raw URL tag 升为 `v0.53.37`；`## 项目结构` 补 `docs/icon.png`；当前版本串全部升为 0.53.37。
+- `client/index.js`：由 `docs/icon.png` 等比缩放生成 64×64 PNG，内嵌为 base64 data URL 常量 `LOGO_DATA_URL`；面板标题前的 `pe-logo` 由 `/` 文本替换为 `<img>`（18×18、`object-fit: contain`，去掉旧反白方块边框）；底部 `pe-dock-main` 在状态点前新增同一小图标（`pe-logo pe-logo-sm`，14×14），原状态点、交互与文案不变。
 - `INSTALL.md`：标题、两行安装命令、`buildVersion`、「版本应为」升为 0.53.37，与 README 逐字一致。
 - 版本号对齐：`package.json`、`package-lock.json`、`src/version.ts`、`test/build-info.test.ts`、`test/docs-version.test.ts` 统一为 0.53.37。
 
