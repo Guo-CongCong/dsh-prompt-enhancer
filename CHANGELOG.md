@@ -2,6 +2,15 @@
 
 > 0.53.0 及更早的版本日志，2026-12-15 自 README.md 整体迁入（内容未删改，仅首行标题调整）。
 
+## 0.53.37（2026-12-21）
+
+docs-only：新增项目图标并在 README 顶部展示，无产品改动，产品行为与 0.53.36 相同；未重跑 90，继承 0.53.30 的 90 条验收。
+
+- 新增 `docs/icon.png`：用户选定的极简黑线图标（对话气泡 + 中央四角星 + 右上小星芒），原样复制（1536×1536 PNG、751,125 B、SHA256 `459968110661444DECCBA45BC6DE29320D0158771EB2C12721DFA18ABDFF3467`，未改像素/裁切/重绘）；`docs/icon.png` 不进 npm 包 `files`。
+- `README.md`：一级标题前插入居中图标（`v0.53.37` 绝对 raw URL，96×96）；`## 界面预览` 3 个 raw URL tag 升为 `v0.53.37`；`## 项目结构` 补 `docs/icon.png`；当前版本串全部升为 0.53.37。
+- `INSTALL.md`：标题、两行安装命令、`buildVersion`、「版本应为」升为 0.53.37，与 README 逐字一致。
+- 版本号对齐：`package.json`、`package-lock.json`、`src/version.ts`、`test/build-info.test.ts`、`test/docs-version.test.ts` 统一为 0.53.37。
+
 ## 0.53.36（2026-12-16）
 
 docs-only：仓库与链接迁移到 `Guo-CongCong`，无产品改动，产品行为与 0.53.35 相同；未重跑 90，继承 0.53.30 的 90 条验收。

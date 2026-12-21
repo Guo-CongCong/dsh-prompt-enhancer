@@ -136,7 +136,7 @@ test('README/INSTALL 除历史行外不含 0.53.31/0.53.32 旧版本串', () => 
 test('反向验证：安装命令版本改回 0.53.33 时必须报错（临时文件，不动工作树）', () => {
   const version = expectedVersion();
   const original = read('README.md');
-  const tampered = original.replace(/dsh-prompt-enhancer-0\.53\.36\.tgz/g, 'dsh-prompt-enhancer-0.53.33.tgz');
+  const tampered = original.replace(/dsh-prompt-enhancer-0\.53\.37\.tgz/g, 'dsh-prompt-enhancer-0.53.33.tgz');
   assert.notEqual(tampered, original, '反向验证没生效：README 里没找到待篡改的安装命令');
 
   const dir = mkdtempSync(join(tmpdir(), 'pe-docs-version-'));
