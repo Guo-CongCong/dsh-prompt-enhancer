@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -17,8 +18,40 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const STAGE_A = join(ROOT, 'test', 'stage-a');
 const EVIDENCE = join(STAGE_A, 'evidence');
 
-function sha256Upper(file: string): string {
-  return createHash('sha256').update(readFileSync(file)).digest('hex').toUpperCase();
+function normalizeLf(text: string): string {
+  return text.replace(/\r\n/g, '\n');
+}
+
+function utf8Size(text: string): number {
+  return Buffer.byteLength(text, 'utf8');
+}
+
+function sha256Upper(text: string): string {
+  return createHash('sha256').update(Buffer.from(text, 'utf8')).digest('hex').toUpperCase();
+}
+
+/**
+ * 锁文件内容校验：先把实际文本归一为 LF 再计算 size/SHA256。
+ * A01 基线记录不可改；其中 package.json 记录为 LF 形式，package-lock.json 记录为
+ * Windows 检出时的 CRLF 形式（1627 B / 8EFA…）。因此允许记录匹配归一 LF 或其 CRLF
+ * 等价形式，但内容任一字节目变化都会导致两种摘要同时变化而失败。
+ */
+function assertLockfileMatches(
+  record: { size: number; sha256: string },
+  textLf: string,
+  label: string,
+): void {
+  const lfSize = utf8Size(textLf);
+  const lfSha = sha256Upper(textLf);
+  const crlf = textLf.replace(/\n/g, '\r\n');
+  const crlfSize = utf8Size(crlf);
+  const crlfSha = sha256Upper(crlf);
+  const matchesLf = record.size === lfSize && record.sha256 === lfSha;
+  const matchesCrlf = record.size === crlfSize && record.sha256 === crlfSha;
+  assert.ok(
+    matchesLf || matchesCrlf,
+    `${label} 锁文件内容与 A01 基线不一致：记录 ${record.size}/${record.sha256}，归一 LF ${lfSize}/${lfSha}，CRLF 等价 ${crlfSize}/${crlfSha}`,
+  );
 }
 
 interface A01Record {
@@ -101,13 +134,13 @@ test('A01 留证：基线与现场实测记录自洽，且包摘要与仓库锁�
   assert.equal(record.resealedSameVersionNotice.currentTgz.size, 451618);
   assert.equal(record.resealedSameVersionNotice.currentTgz.sha256, record.artifact.sha256);
 
-  // 锁文件摘要与仓库实际文件一致（这两个文件本轮不得改动）
+  // 锁文件摘要与仓库实际文件一致（这两个文件本轮不得改动）；先归一 CRLF→LF，避免 Windows 检出误报
   const pkgPath = join(ROOT, 'package.json');
   const lockPath = join(ROOT, 'package-lock.json');
-  assert.equal(record.lockfile.packageJson.size, statSync(pkgPath).size);
-  assert.equal(record.lockfile.packageJson.sha256, sha256Upper(pkgPath));
-  assert.equal(record.lockfile.packageLock.size, statSync(lockPath).size);
-  assert.equal(record.lockfile.packageLock.sha256, sha256Upper(lockPath));
+  const pkgNormalized = normalizeLf(readFileSync(pkgPath, 'utf8'));
+  const lockNormalized = normalizeLf(readFileSync(lockPath, 'utf8'));
+  assertLockfileMatches(record.lockfile.packageJson, pkgNormalized, 'package.json');
+  assertLockfileMatches(record.lockfile.packageLock, lockNormalized, 'package-lock.json');
   assert.equal(record.lockfile.packageJson.version, '0.53.37');
 
   // 制品与构建指纹
@@ -142,6 +175,34 @@ test('A01 留证：基线与现场实测记录自洽，且包摘要与仓库锁�
 
   assert.ok(record.residueCleanup.finding.includes('149'), '残留 package/ 应记录 149 文件');
   assert.ok(record.residueCleanup.action.length > 0);
+});
+
+test('A01 锁文件校验：CRLF 归一后尺寸与 SHA256 一致，单字节改动仍导致摘要不同', () => {
+  const tempDir = mkdtempSync(join(tmpdir(), 'pe-stage-a-crlf-'));
+  try {
+    const contentLf = '{\n  "version": "0.53.37"\n}\n';
+    const lfFile = join(tempDir, 'lock-lf.json');
+    const crlfFile = join(tempDir, 'lock-crlf.json');
+    writeFileSync(lfFile, contentLf, 'utf8');
+    writeFileSync(crlfFile, contentLf.replace(/\n/g, '\r\n'), 'utf8');
+
+    const lfNormalized = normalizeLf(readFileSync(lfFile, 'utf8'));
+    const crlfNormalized = normalizeLf(readFileSync(crlfFile, 'utf8'));
+    assert.equal(utf8Size(crlfNormalized), utf8Size(lfNormalized), '归一后尺寸应一致');
+    assert.equal(sha256Upper(crlfNormalized), sha256Upper(lfNormalized), '归一后 SHA256 应一致');
+    assert.notEqual(readFileSync(crlfFile).length, readFileSync(lfFile).length, '原始文件的换行字节应不同');
+
+    const mutatedFile = join(tempDir, 'lock-lf-mutated.json');
+    const mutatedBytes = Buffer.from(readFileSync(lfFile));
+    const digitIndex = mutatedBytes.indexOf('0'.charCodeAt(0));
+    assert.ok(digitIndex >= 0);
+    mutatedBytes[digitIndex] = '1'.charCodeAt(0);
+    writeFileSync(mutatedFile, mutatedBytes);
+    const mutatedNormalized = normalizeLf(readFileSync(mutatedFile, 'utf8'));
+    assert.notEqual(sha256Upper(mutatedNormalized), sha256Upper(lfNormalized), '单字节内容改动必须导致 SHA256 不同');
+  } finally {
+    rmSync(tempDir, { recursive: true, force: true });
+  }
 });
 
 test('A02 留证：legit 0 外连 / 替身 4 次，attack 8 类全拦且外连记账 8 次，leak 非零退出', () => {
