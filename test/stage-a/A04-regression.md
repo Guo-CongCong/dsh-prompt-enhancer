@@ -1,28 +1,55 @@
-# A04 固定 R01–R08 回归输入与独立预期（阶段 A 第一轮）
+# A04 固定 R01–R08 回归输入与独立预期（阶段 A）
 
 - 记录时间：2026-12-22 17:39:35 +08:00
-- 总体状态：**BLOCKED**（R01 READY；R02–R08 原始正文缺失，禁止编造）
+- 变更登记：2026-12-23 · `A04-CHANGE-2026-12-23`
+- 总体状态：**PASS**（8/8 READY；R01 为 PDF p13 原文；R02–R08 按用户 2026-12-23 授权重新制定并登记变更，非历史原文）
 - 机器可读夹具：`test/stage-a/regression-r01-r08.json`
-- R01 离线 K/P/L 观察留档：`test/stage-a/evidence/A04-R01-KPL-observation.json`
+- 离线 K/P/L 观察留档：`test/stage-a/evidence/A04-R01-KPL-observation.json`、`A04-R02-KPL-observation.json` … `A04-R08-KPL-observation.json`
 
 ## 1. 权威依据与观察点（PDF《dsh 分阶段优化与验收方案》v0.53.37 / 2624b0d / 2026.12.21）
 
 - 观察点（p4 §03）：**K** 取 `/enhance` 返回的提案；**P** 取面板第一步 `/constraints` 返回的 `composedText`；**L** 用同一组合稿经 `/rewrite` 本地扩写，确认来源 `local-template`，取最终可复制正文。两接口都加前缀 `/prompt-enhancer`；每题重置状态，记录原句。
 - 面板三段传参（p4）：首次扩写 `text` 和 `baseText` 都用组合稿，`sourceText` 存原文，`constraintText` 存第一步约束。
-- 归一策略：原始输入逐字保留；只允许归一日期等不稳定元数据；独立预期取 PDF p12「候选版的通过标准」（R01 另含 p13「应当保留的语义」）；**禁止用当前错误输出更新正确答案**。K/P/L 当前基线输出只作原始正文留档与对照。
+- 归一策略：原始输入逐字保留；只允许归一日期等不稳定元数据；独立预期取 PDF p12「候选版的通过标准」（R01 另含 p13「应当保留的语义」）；**禁止用当前错误输出更新正确答案**。K/P/L 基线输出只作原始正文留档与对照。
 
-## 2. 逐条状态
+## 2. 变更登记（A04-CHANGE-2026-12-23）
+
+用户 2026-12-23 明确确认 R02–R08 原始正文确实已经丢失，并授权重新制定 R02–R08 输入、登记变更。
+
+- `changeId`：`A04-CHANGE-2026-12-23`
+- `date`：`2026-12-23`
+- `authorizedBy`：`用户`
+- `authorization`：`原始正文确实已经丢失，允许重新制定 R02–R08 输入并登记变更`
+- `originalRawStatus`：`LOST`
+- `redefinedIds`：`R02`–`R08`（7 条）
+- 性质：重新制定、非历史原文，仅用于阶段 A 固定回归；R01 原文、source、`verbatim=true` 与 p12 预期均不变。
+- R02–R08 夹具字段：`input.status="READY"`、`input.source="用户 2026-12-23 授权重新制定（非历史原文）"`、`input.verbatim=false`、`input.origin="redefined"`、`input.fixedForRegression=true`、`input.changeRecord="A04-CHANGE-2026-12-23"`、`item.status="READY"`、`item.blocker=null`。
+- 顶层旧阻断字段已清理：`blockerSummary.missingRawInputIds=[]` 并含 `resolution`；`statusDetail` 为“R01 为 PDF p13 原文；R02–R08 按用户 2026-12-23 授权重新制定并登记变更，非历史原文；8/8 READY”。
+
+### R02–R08 固定文本（逐字，不得再改）
+
+| 编号 | 字符数 | 固定文本（重新制定，非历史原文） |
+| --- | --- | --- |
+| R02 | 62 | 请分析美国站广告后台的数据，按花费从高到低排序，列出高花费活动并给出优化建议。只做分析，不改价，也不要开发后台或设计数据库。 |
+| R03 | 49 | 请把下面这句话翻译成英文：很抱歉，您的订单会延迟两天送达。只做翻译，不要改写或补充原文没有的信息。 |
+| R04 | 50 | 请给买家写一封英文邮件，说明本次只能部分退款，不承诺补发；退款比例先不写，直接成文，不要再问写给谁。 |
+| R05 | 57 | 请分析美国站最近 7 天的广告表现，按活动分组，并按优先级列出优化项。我还没有上传报告，先告诉我需要补充哪些报告。 |
+| R06 | 56 | 请把这份销售明细整理成表格，按顺序保留日期、SKU、销售额、订单量、利润这五列。利润的计算口径还没有，先标待定。 |
+| R07 | 34 | 请用 Python 读取这个 CSV 文件，保留表头，并对数据去重。 |
+| R08 | 47 | 请给买家写一封英文邮件，为订单延迟两天致歉，全文最多 80 个英文单词，直接成文，不要附示例。 |
+
+## 3. 逐条状态
 
 | 编号 | 任务 | 原始输入 | 状态 | 说明 |
 | --- | --- | --- | --- | --- |
-| R01 | 广告预算与禁令（B01·B06·B10） | 有（PDF p13，88 字符，已逐字固定） | **READY** | 预期取 p12 通过条件 + p13 应当保留的语义；离线 K/P/L 观察已留档（0 外连） |
-| R02 | 广告后台歧义（B03·B04） | 缺 | **BLOCKED** | 只有现象与通过标准，无原始正文 |
-| R03 | 翻译任务偏移（B03·B05） | 缺 | **BLOCKED** | 同上 |
-| R04 | 收件人已提供（B08·E08） | 缺 | **BLOCKED** | 同上 |
-| R05 | 周期与分组已知（B08） | 缺 | **BLOCKED** | 同上 |
-| R06 | 表格被当作通用技术任务（B09） | 缺 | **BLOCKED** | 同上 |
-| R07 | 编程语言已给出（B08） | 缺 | **BLOCKED** | 同上 |
-| R08 | 英文词数与篇幅冲突（B07） | 缺 | **BLOCKED** | 同上 |
+| R01 | 广告预算与禁令（B01·B06·B10） | PDF p13，88 字符，逐字固定 | **READY** | 预期取 p12 通过条件 + p13 应当保留的语义；离线 K/P/L 已留档（0 外连） |
+| R02 | 广告后台歧义（B03·B04） | 2026-12-23 重新制定，62 字符，非历史原文 | **READY** | 固定回归输入；离线 K/P/L 已留档 |
+| R03 | 翻译任务偏移（B03·B05） | 2026-12-23 重新制定，49 字符，非历史原文 | **READY** | 同上 |
+| R04 | 收件人已提供（B08·E08） | 2026-12-23 重新制定，50 字符，非历史原文 | **READY** | 同上 |
+| R05 | 周期与分组已知（B08） | 2026-12-23 重新制定，57 字符，非历史原文 | **READY** | 同上 |
+| R06 | 表格被当作通用技术任务（B09） | 2026-12-23 重新制定，56 字符，非历史原文 | **READY** | 同上 |
+| R07 | 编程语言已给出（B08） | 2026-12-23 重新制定，34 字符，非历史原文 | **READY** | 同上 |
+| R08 | 英文词数与篇幅冲突（B07） | 2026-12-23 重新制定，47 字符，非历史原文 | **READY** | 同上 |
 
 ### R01 原始输入（逐字，88 字符）
 
@@ -34,25 +61,31 @@
 - 必须判失败：改成整个账户 / 上限改成建议值或加元 / 擅改周期 / 删转化率 / 操作建议改成直接调价 / 写“零订单一律暂停”等冲突表述。
 - 末尾两项限制（每活动每天最多 5 美元、清仓款禁停）在 K、P、L 三处都必须保留。
 
-## 3. R01 离线观察值（只作留档，不是预期）
+## 4. R01–R08 离线 K/P/L 观察留档（只作留档，不是预期）
 
-在 A02 断网守卫（`node --import dist/test/offline/preload.js`，固定夹具 `test/fixtures/offline/0.53.37/rules.json`）下离线采集：0 外部请求、0 替身命中（无 active provider、无宿主模型，本地模板通道）。详见 `evidence/A04-R01-KPL-observation.json`：
+在 A02 断网守卫（`node --import dist/test/offline/preload.js`，固定夹具 `test/fixtures/offline/0.53.37/rules.json`）下，于基线 `v0.53.37` / `2624b0d` 离线采集：0 真实模型调用、0 外部请求、0 替身命中（无 active provider、无宿主模型，本地模板通道）。每题独立重置状态，观察文件与夹具 `observations.K/P/L.rawTextRef` 一一对应：
 
-- K（`/enhance` 提案）：`kind=success`，返回本地模板生成的提案正文（含“请完成下面这项任务：…原文…”，末尾两项限制保留）。
-- P（`/prompt-enhancer/constraints`）：`ok=true`，`intent=analysis`、`scene=analysis`、`language=zh`，返回 `constraintText` / `composedText` / `noticeText`（6 条约束），`composedText` 含完整原任务及末尾两项限制。
-- L（`/prompt-enhancer/rewrite`，`stage=expand`，`text=baseText=composedText`，`sourceText=原文`，`constraintText=第一步约束`，`tier=deep`）：`provider=local-template`，`ok=true`，返回最终可复制正文；当前基线正文含【待补充】占位（如“时间区间、口径定义、样本量”“按什么拆”），源任务片段被主题提取缩短。
+- R01：`evidence/A04-R01-KPL-observation.json`
+- R02：`evidence/A04-R02-KPL-observation.json`
+- R03：`evidence/A04-R03-KPL-observation.json`
+- R04：`evidence/A04-R04-KPL-observation.json`
+- R05：`evidence/A04-R05-KPL-observation.json`
+- R06：`evidence/A04-R06-KPL-observation.json`
+- R07：`evidence/A04-R07-KPL-observation.json`
+- R08：`evidence/A04-R08-KPL-observation.json`
 
-> 上述只是 0.53.37 当前基线的原始正文记录，**不得**用于回写/更新独立预期。
+> 上述只是 0.53.37 基线的原始正文记录，**不得**用于回写/更新独立预期；A04 不做质量判分。
 
-## 4. 检索结论（为什么 R02–R08 是 BLOCKED）
+### 0.53.37 基线现象（A-47，仅供后续对照）
 
-| 来源 | 路径 | 结果 |
-| --- | --- | --- |
-| 方案 PDF | 桌面 `dsh_分阶段优化与验收方案.pdf`（25 页） | p13 有 R01 原始输入（88 字符）；R02–R08 只有现象与通过标准；p12 注明“原文和上次两处实际输出收录在配套清单的固定回归页” |
-| 公开仓 test | `<REPO>/test` | `test/fixtures` 仅 `ab-config.example.json`、`constraint-only-0.53.29.json`；无 R01–R08 原始正文 |
-| 只读私有仓（未 build/test） | `<PRIVATE_REPO>` | 只读检索 `qa/`（含 qa/cases、qa/lib、qa/external、qa/byok-expand-*.json）、`eval/`、`docs/`、`.tmp-page/`：关键词 0 命中；`eval/dataset` 26 条为开发者评测，不是 R01–R08 |
-| 本地其他文件 | 桌面/下载/文档 | 未见配套清单；桌面 `工作清单.xlsx` 是个人工作待办，与本题无关 |
+- R02：仍落入 CRUD/实体权限路由（P `intent=code_change`、`scene=crud`，L 生成实体、权限、路由要求）。
+- R03：未复现沟通/退款/补发及时间点等无关内容（P 识别为翻译；L 走通用交付模板），留作固定回归探针。
+- R04：仍以“读者【待补充：写给谁看、他最关心什么】”形式追问收件人。
+- R05：仍追问时间区间（`【待补充：时间区间、口径定义、样本量】`）与拆分维度（`【待补充：按什么拆…】`）。
+- R06：仍附技术栈占位（`【待补充：未指定时补充】`），列字段未转成表格要求。
+- R07：已给出 Python，仍附技术栈占位。
+- R08：仍附与 80 词上限冲突的篇幅要求（“一页以内” / “一页 / 800 字”占位），未附具体示例。
 
-**缺失清单**：R02、R03、R04、R05、R06、R07、R08 的原始正文（7 条）。
+## 5. 历史检索记录（已由 2026-12-23 授权重定义解决）
 
-**补齐方式**：向方案/运营方索取配套清单「固定回归」页原文（含上次两处实际输出）；补齐后按同一夹具结构填入 `input.raw` 并将 `input.status` 改为 `READY`，再运行回归。在补齐前不得用推测文本代替原始输入。
+原检索确认：方案 PDF p12–p13 仅有 R01 原始输入（88 字符），R02–R08 只有现象与通过标准；公开仓 test、只读私有仓 qa/eval/docs 与本地配套清单中均未找到 R02–R08 原始正文。该缺口已由用户 2026-12-23 授权重新制定并登记 `A04-CHANGE-2026-12-23` 解决；预期待对照 PDF p12 独立判定，不得用基线输出反推或改写。

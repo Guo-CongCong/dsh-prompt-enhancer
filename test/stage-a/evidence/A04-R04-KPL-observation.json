@@ -1,0 +1,88 @@
+{
+  "schemaVersion": 1,
+  "recordId": "A04-R04-KPL-observation",
+  "capturedAt": "2026-12-23T09:43:32.343Z",
+  "version": "0.53.37",
+  "baseCommit": "2624b0d048a0b938750ff68bbd3efac08bd23a8d",
+  "note": "当前基线在断网守卫下的离线实测观察值（无 active provider、无宿主模型，本地模板通道）；只作原始正文留档与对照，不是独立预期，不得用于更新正确答案。",
+  "input": "请给买家写一封英文邮件，说明本次只能部分退款，不承诺补发；退款比例先不写，直接成文，不要再问写给谁。",
+  "K": {
+    "point": "K",
+    "endpoint": "/enhance (slash command)",
+    "mountReport": {
+      "command": true,
+      "preStep": true,
+      "previewMounted": false,
+      "previewReason": "webServer 不可用",
+      "lastPreviewFailure": "webServer 不可用",
+      "previewWaitMs": 0,
+      "previewTries": 1,
+      "reasons": []
+    },
+    "result": {
+      "kind": "success",
+      "text": "你是一名研发团队的技术负责人。请完成下面这项任务：\n\n请给买家写一封英文邮件，说明本次只能部分退款，不承诺补发；退款比例先不写，直接成文，不要再问写给谁。\n\n请结论先行，量化产出与影响，避免流水账；把已完成、风险与下一步分开。\n不要使用空洞的形容词，每段只讲一件事。\n信息不足时，先用已知事实把结构搭起来，只把真正缺失的字段标为【待补充：缺什么】；不要把整段写成待填。\n\n如果没有明确说明，篇幅按“一页以内”处理。\n\n需要确认：默认假设：如果没有明确说明，篇幅按“一页以内”处理。"
+    }
+  },
+  "PL": {
+    "mountReport": {
+      "mounted": true
+    },
+    "P": {
+      "point": "P",
+      "endpoint": "/prompt-enhancer/constraints",
+      "ok": true,
+      "provider": "local-template",
+      "intent": "writing",
+      "scene": "writing",
+      "language": "zh",
+      "sourceText": "请给买家写一封英文邮件，说明本次只能部分退款，不承诺补发；退款比例先不写，直接成文，不要再问写给谁。",
+      "constraintText": "【执行边界】\n- 只处理下面的原任务，不扩展未要求的功能、范围或交付物。\n- 不编造原文未提供的业务事实、数据、接口、依赖或技术选型；缺失项先列出再执行。\n\n【约束】\n- 研发团队的技术负责人\n- 信息不足时，先用已知事实把结构搭起来，只把真正缺失的字段标为【待补充：缺什么】；不要把整段写成待填。\n\n【输出规范】\n- 先给结论，再展开；结构清晰，避免空话。\n- 完成时说明可执行的验证方式，不要只描述“应该能工作”。",
+      "composedText": "【执行边界】\n- 只处理下面的原任务，不扩展未要求的功能、范围或交付物。\n- 不编造原文未提供的业务事实、数据、接口、依赖或技术选型；缺失项先列出再执行。\n\n【约束】\n- 研发团队的技术负责人\n- 信息不足时，先用已知事实把结构搭起来，只把真正缺失的字段标为【待补充：缺什么】；不要把整段写成待填。\n\n【输出规范】\n- 先给结论，再展开；结构清晰，避免空话。\n- 完成时说明可执行的验证方式，不要只描述“应该能工作”。\n\n【原任务】\n请给买家写一封英文邮件，说明本次只能部分退款，不承诺补发；退款比例先不写，直接成文，不要再问写给谁。",
+      "noticeText": "提示词增强：追加 6 条边界与约束\n- 边界：只处理下面的原任务，不扩展未要求的功能、范围或交付物。\n- 边界：不编造原文未提供的业务事实、数据、接口、依赖或技术选型；缺失项先列出再执行。\n- 约束：研发团队的技术负责人\n- 待补充：信息不足时，先用已知事实把结构搭起来，只把真正缺失的字段标为【待补充：缺什么】；不要把整段写成待填。\n- 规范：先给结论，再展开；结构清晰，避免空话。\n- 规范：完成时说明可执行的验证方式，不要只描述“应该能工作”。",
+      "itemsCount": 6
+    },
+    "L": {
+      "point": "L",
+      "endpoint": "/prompt-enhancer/rewrite (stage=expand, text=baseText=composedText, sourceText=原文, constraintText=第一步约束, tier=deep)",
+      "ok": true,
+      "provider": "local-template",
+      "model": null,
+      "text": "【执行边界】\n- 只处理下面的原任务，不扩展未要求的功能、范围或交付物。\n- 不编造原文未提供的业务事实、数据、接口、依赖或技术选型；缺失项先列出再执行。\n\n【约束】\n- 研发团队的技术负责人\n- 信息不足时，先用已知事实把结构搭起来，只把真正缺失的字段标为【待补充：缺什么】；不要把整段写成待填。\n\n【输出规范】\n- 先给结论，再展开；结构清晰，避免空话。\n- 完成时说明可执行的验证方式，不要只描述“应该能工作”。\n\n请撰写「给买家写一封英文邮件，说明本次只能部分退款，不承诺补发；退款比例先不写，直接成文，不要再问写给谁」。\n\n读者\n- 【待补充：写给谁看、他最关心什么】\n\n结构\n- 结论先行，再展开支撑点\n- 每段只讲一件事\n\n必须包含\n- 【待补充：不能省略的事实、数字或章节】\n\n篇幅\n- 【待补充：目标篇幅，如一页 / 800 字】\n\n语气\n- 具体、克制，不用空洞形容词",
+      "partial": false,
+      "failurePrimary": "no_config",
+      "error": null,
+      "expandHardening": {
+        "sections": [
+          "目标",
+          "读者与用途",
+          "结构大纲",
+          "篇幅与语气",
+          "必须包含",
+          "需要你提供",
+          "交付",
+          "验收"
+        ],
+        "kind": "email",
+        "cap": 300,
+        "minChars": 200,
+        "before": 283,
+        "after": 283,
+        "normalized": false,
+        "trimmed": false,
+        "trimFailed": true,
+        "underMin": false
+      }
+    }
+  },
+  "guard": {
+    "summary": {
+      "rules": 3,
+      "stubCalls": 0,
+      "stubCallsByRule": {},
+      "outboundAttempts": 0,
+      "outboundByApi": {}
+    },
+    "outboundAttempts": []
+  }
+}

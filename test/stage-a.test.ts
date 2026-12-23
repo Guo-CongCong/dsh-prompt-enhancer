@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
  * 阶段 A 第一轮（0.53.37）证据夹具的自动化校验：
  * - A01：封存基线记录与环境事实（源提交、锁文件摘要、tgz 摘要、OS/Node、宿主版本、源码构建 vs 发行安装分开、同号重发声明）；
  * - A02：断网留证的计数（legit 0 外连 / 替身 4 次；attack 8 次被拦并记账；leak 非零退出）；
- * - A04：R01–R08 夹具结构（R01 READY 且原始正文 88 字符逐字固定；R02–R08 BLOCKED、raw=null、不得编造）。
+ * - A04：R01–R08 夹具结构（R01 保持 PDF p13 原文 88 字符；R02–R08 按用户 2026-12-23 授权重新制定并登记变更，8/8 READY；K/P/L 离线观察留档齐全）。
  *
  * 注意：这些断言只校验已提交的留证与夹具（不依赖本机 tgz / 桌面 profile / git 状态，CI 环境也能跑）。
  */
@@ -103,6 +103,9 @@ interface A04Item {
     charCount: number | null;
     source: string | null;
     verbatim: boolean;
+    origin?: string;
+    fixedForRegression?: boolean;
+    changeRecord?: string;
     missing?: string;
   };
   passCriteria: string;
@@ -111,8 +114,86 @@ interface A04Item {
   blocker: string | null;
 }
 
+interface A04ChangeRecord {
+  changeId: string;
+  date: string;
+  authorizedBy: string;
+  authorization: string;
+  originalRawStatus: string;
+  redefinedIds: string[];
+  note: string;
+}
+
+interface A04Observation {
+  schemaVersion: number;
+  recordId: string;
+  capturedAt: string;
+  version: string;
+  baseCommit: string;
+  note: string;
+  input: string;
+  K: { result: { kind: string; text: string } };
+  PL: {
+    P: { ok: boolean; provider: string; sourceText: string; composedText: string };
+    L: { ok: boolean; provider: string; text: string };
+  };
+  guard: {
+    summary: { outboundAttempts: number; stubCalls: number };
+    outboundAttempts: unknown[];
+  };
+}
+
 const R01_RAW =
   '请分析美国站近30天的亚马逊广告报表，按活动分组，列出 CPC、CTR、ACOS 和转化率，找出高花费无订单的关键词并给出操作建议。每个活动日预算不超过5美元，不得暂停清仓款。';
+
+const R02_R08_FIXED: Record<string, { raw: string; charCount: number }> = {
+  R02: {
+    raw: '请分析美国站广告后台的数据，按花费从高到低排序，列出高花费活动并给出优化建议。只做分析，不改价，也不要开发后台或设计数据库。',
+    charCount: 62,
+  },
+  R03: {
+    raw: '请把下面这句话翻译成英文：很抱歉，您的订单会延迟两天送达。只做翻译，不要改写或补充原文没有的信息。',
+    charCount: 49,
+  },
+  R04: {
+    raw: '请给买家写一封英文邮件，说明本次只能部分退款，不承诺补发；退款比例先不写，直接成文，不要再问写给谁。',
+    charCount: 50,
+  },
+  R05: {
+    raw: '请分析美国站最近 7 天的广告表现，按活动分组，并按优先级列出优化项。我还没有上传报告，先告诉我需要补充哪些报告。',
+    charCount: 57,
+  },
+  R06: {
+    raw: '请把这份销售明细整理成表格，按顺序保留日期、SKU、销售额、订单量、利润这五列。利润的计算口径还没有，先标待定。',
+    charCount: 56,
+  },
+  R07: {
+    raw: '请用 Python 读取这个 CSV 文件，保留表头，并对数据去重。',
+    charCount: 34,
+  },
+  R08: {
+    raw: '请给买家写一封英文邮件，为订单延迟两天致歉，全文最多 80 个英文单词，直接成文，不要附示例。',
+    charCount: 47,
+  },
+};
+
+function resolveObservationRef(ref: string): unknown {
+  const hashIndex = ref.indexOf('#');
+  assert.ok(hashIndex > 0, `留档引用缺少 JSON 路径：#${ref}`);
+  const file = ref.slice(0, hashIndex);
+  const pointer = ref.slice(hashIndex + 1);
+  assert.ok(existsSync(join(EVIDENCE, file)), `留档文件不存在：${file}`);
+  const parsed: unknown = JSON.parse(readFileSync(join(EVIDENCE, file), 'utf8'));
+  let current: unknown = parsed;
+  for (const segment of pointer.split('.')) {
+    assert.ok(
+      current !== null && typeof current === 'object' && segment in current,
+      `留档引用路径不存在：${ref}`,
+    );
+    current = (current as Record<string, unknown>)[segment];
+  }
+  return current;
+}
 
 test('A01 留证：基线与现场实测记录自洽，且包摘要与仓库锁文件一致', () => {
   const record = JSON.parse(readFileSync(join(STAGE_A, 'A01-baseline.json'), 'utf8')) as A01Record;
@@ -260,18 +341,29 @@ test('A02 留证：legit 0 外连 / 替身 4 次，attack 8 类全拦且外连�
   assert.ok(leak.includes('offline guard blocked fetch'));
 });
 
-test('A04 夹具：R01 原始输入逐字固定（88 字符），独立预期完整；K/P/L 离线观察留档', () => {
+test('A04 夹具：R01 原文不变，R02–R08 重新制定登记并留档 8 题 K/P/L 离线观察', () => {
   const record = JSON.parse(readFileSync(join(STAGE_A, 'regression-r01-r08.json'), 'utf8')) as {
     schemaVersion: number;
     recordId: string;
     status: string;
+    statusDetail: string;
     baseline: { version: string; commit: string };
-    blockerSummary: { missingRawInputIds: string[] };
+    blockerSummary: {
+      missingRawInputIds: string[];
+      neededFrom?: string;
+      rule?: string;
+      resolution?: string;
+    };
+    changeRecord: A04ChangeRecord;
     items: A04Item[];
   };
   assert.equal(record.schemaVersion, 1);
   assert.equal(record.recordId, 'A04');
-  assert.equal(record.status, 'BLOCKED');
+  assert.equal(record.status, 'PASS');
+  assert.equal(
+    record.statusDetail,
+    'R01 为 PDF p13 原文；R02–R08 按用户 2026-12-23 授权重新制定并登记变更，非历史原文；8/8 READY',
+  );
   assert.equal(record.baseline.version, '0.53.37');
   assert.equal(record.baseline.commit, '2624b0d048a0b938750ff68bbd3efac08bd23a8d');
 
@@ -279,6 +371,29 @@ test('A04 夹具：R01 原始输入逐字固定（88 字符），独立预期完
     record.items.map((item) => item.id),
     ['R01', 'R02', 'R03', 'R04', 'R05', 'R06', 'R07', 'R08'],
   );
+
+  // 顶层旧阻断口径已清理，并登记 A04 授权重定义变更
+  assert.deepEqual(record.blockerSummary.missingRawInputIds, []);
+  assert.ok(record.blockerSummary.resolution, 'blockerSummary 应包含 resolution 说明');
+  assert.ok(record.blockerSummary.resolution!.includes('2026-12-23'));
+  assert.ok(record.blockerSummary.resolution!.includes('A04-CHANGE-2026-12-23'));
+  assert.ok(!/缺失|禁止编造/.test(record.statusDetail), 'statusDetail 不应保留旧阻断口径');
+  assert.ok(
+    !/缺失|禁止编造/.test(JSON.stringify(record.blockerSummary)),
+    'blockerSummary 不应保留旧阻断口径',
+  );
+
+  const change = record.changeRecord;
+  assert.equal(change.changeId, 'A04-CHANGE-2026-12-23');
+  assert.equal(change.date, '2026-12-23');
+  assert.equal(change.authorizedBy, '用户');
+  assert.equal(change.authorization, '原始正文确实已经丢失，允许重新制定 R02–R08 输入并登记变更');
+  assert.equal(change.originalRawStatus, 'LOST');
+  assert.deepEqual(change.redefinedIds, ['R02', 'R03', 'R04', 'R05', 'R06', 'R07', 'R08']);
+  assert.equal(new Set(change.redefinedIds).size, change.redefinedIds.length, 'redefinedIds 不得重复');
+  assert.ok(change.note.includes('非历史原文'));
+  assert.ok(change.note.includes('R01'));
+  assert.ok(change.note.includes('阶段 A 固定回归'));
 
   const r01 = record.items[0]!;
   assert.equal(r01.status, 'READY');
@@ -288,54 +403,83 @@ test('A04 夹具：R01 原始输入逐字固定（88 字符），独立预期完
   assert.equal(r01.input.charCount, 88);
   assert.equal(r01.input.verbatim, true);
   assert.equal(r01.input.source, 'PDF p13「R01 原始输入 · 88 个字符」');
+  assert.equal(r01.input.origin, undefined);
+  assert.equal(r01.blocker, null);
   assert.ok(r01.passCriteria.includes('清仓款禁停'));
   assert.ok(r01.passCriteria.includes('每活动每天最多 5 美元'));
   assert.ok(r01.expectations.mustKeep.length >= 6);
   assert.ok(r01.expectations.mustNot.length >= 4);
-  assert.equal(r01.blocker, null);
-  for (const key of ['K', 'P', 'L'] as const) {
-    assert.equal(r01.observations[key].rawTextStatus, 'CAPTURED_OFFLINE_BASELINE', `R01 ${key} 应已留档`);
-    assert.ok(r01.observations[key].rawTextRef && r01.observations[key].rawTextRef!.startsWith('A04-R01-KPL-observation.json#'));
-    assert.ok(r01.observations[key].independentExpectation.length > 0);
-  }
 
-  const observationPath = join(EVIDENCE, 'A04-R01-KPL-observation.json');
-  assert.ok(existsSync(observationPath), 'R01 离线 K/P/L 观察留档应存在');
-  const observation = JSON.parse(readFileSync(observationPath, 'utf8')) as {
-    input: string;
-    note: string;
-    guard: { summary: { outboundAttempts: number; stubCalls: number } };
-    PL: { P: { composedText: string; sourceText: string; ok: boolean }; L: { provider: string; ok: boolean; text: string } };
-    K: { result: { kind: string; text: string } };
-  };
-  assert.equal(observation.input, R01_RAW);
-  assert.ok(observation.note.includes('不是独立预期'));
-  assert.equal(observation.guard.summary.outboundAttempts, 0, 'R01 观察应 0 外连');
-  assert.equal(observation.guard.summary.stubCalls, 0, 'R01 观察不应命中模型替身');
-  assert.equal(observation.PL.P.ok, true);
-  assert.ok(observation.PL.P.composedText.includes(R01_RAW), 'P 的 composedText 应保留完整原文');
-  assert.equal(observation.PL.L.provider, 'local-template');
-  assert.equal(observation.PL.L.ok, true);
-  assert.equal(observation.K.result.kind, 'success');
-  assert.ok(observation.K.result.text.length > 0);
-
-  // R02–R08：原始正文缺失 → BLOCKED，禁止编造
+  // R02–R08：按用户 2026-12-23 授权重新制定，非历史原文，全部 READY
   for (const item of record.items.slice(1)) {
-    assert.equal(item.status, 'BLOCKED', `${item.id} 应为 BLOCKED`);
-    assert.equal(item.input.status, 'BLOCKED');
-    assert.equal(item.input.raw, null, `${item.id} 不得编造原始输入`);
-    assert.equal(item.input.charCount, null);
+    const fixed = R02_R08_FIXED[item.id];
+    assert.ok(fixed, `${item.id} 应有固定文本定义`);
+    assert.equal(item.status, 'READY', `${item.id} 应为 READY`);
+    assert.equal(item.input.status, 'READY');
+    assert.equal(item.input.raw, fixed.raw, `${item.id} 固定文本不得改字`);
+    assert.equal(item.input.raw!.length, fixed.charCount, `${item.id} 字符数应与登记一致`);
+    assert.equal(item.input.charCount, fixed.charCount);
+    assert.equal(item.input.source, '用户 2026-12-23 授权重新制定（非历史原文）');
     assert.equal(item.input.verbatim, false);
-    assert.ok(item.input.missing && item.input.missing.includes('原始正文'), `${item.id} 应记录缺失说明`);
-    assert.ok(typeof item.blocker === 'string' && item.blocker.includes('原始正文'));
+    assert.equal(item.input.origin, 'redefined');
+    assert.equal(item.input.fixedForRegression, true);
+    assert.equal(item.input.changeRecord, change.changeId);
+    assert.ok(!('missing' in item.input), `${item.id} 不应保留旧 missing 阻断字段`);
+    assert.equal(item.blocker, null);
     assert.ok(item.passCriteria.length > 0);
     assert.ok(item.expectations.mustKeep.length > 0);
     assert.ok(item.expectations.mustNot.length > 0);
+  }
+
+  // 8 题 observations 引用与对应留档文件全部可解析
+  for (const item of record.items) {
+    const observationFile = `A04-${item.id}-KPL-observation.json`;
+    const observationPath = join(EVIDENCE, observationFile);
+    assert.ok(existsSync(observationPath), `${item.id} 离线 K/P/L 观察留档应存在`);
+    const observation = JSON.parse(readFileSync(observationPath, 'utf8')) as A04Observation;
+    assert.equal(observation.schemaVersion, 1);
+    assert.equal(observation.recordId, `A04-${item.id}-KPL-observation`);
+    assert.equal(observation.version, '0.53.37');
+    assert.equal(observation.baseCommit, '2624b0d048a0b938750ff68bbd3efac08bd23a8d');
+    assert.ok(observation.note.includes('不是独立预期'));
+    assert.ok(observation.note.includes('不得用于更新正确答案'));
+    assert.equal(observation.input, item.input.raw);
+    assert.equal(observation.guard.summary.outboundAttempts, 0, `${item.id} 观察应 0 外连`);
+    assert.equal(observation.guard.summary.stubCalls, 0, `${item.id} 观察不应命中模型替身`);
+    assert.equal(observation.guard.outboundAttempts.length, 0);
+    assert.ok(observation.K.result.text.length > 0, `${item.id} K 正文应非空`);
+    assert.equal(observation.PL.P.ok, true);
+    assert.ok(observation.PL.P.composedText.length > 0, `${item.id} P composedText 应非空`);
+    assert.equal(observation.PL.P.sourceText, item.input.raw);
+    assert.equal(observation.PL.L.ok, true);
+    assert.equal(observation.PL.L.provider, 'local-template', `${item.id} L 来源应为 local-template`);
+    assert.ok(observation.PL.L.text.length > 0, `${item.id} L 正文应非空`);
+
     for (const key of ['K', 'P', 'L'] as const) {
-      assert.equal(item.observations[key].rawTextStatus, 'BLOCKED');
-      assert.equal(item.observations[key].rawTextRef, null);
-      assert.ok(item.observations[key].independentExpectation.length > 0);
+      const entry = item.observations[key];
+      assert.equal(entry.rawTextStatus, 'CAPTURED_OFFLINE_BASELINE', `${item.id} ${key} 应已留档`);
+      assert.ok(entry.rawTextRef, `${item.id} ${key} 应有 rawTextRef`);
+      assert.ok(
+        entry.rawTextRef!.startsWith(`${observationFile}#`),
+        `${item.id} ${key} rawTextRef 应指向本题留档文件`,
+      );
+      const resolved = resolveObservationRef(entry.rawTextRef!);
+      assert.equal(typeof resolved, 'string');
+      assert.ok((resolved as string).length > 0, `${item.id} ${key} 引用正文应非空`);
+      assert.ok(entry.independentExpectation.length > 0);
     }
   }
-  assert.deepEqual(record.blockerSummary.missingRawInputIds, ['R02', 'R03', 'R04', 'R05', 'R06', 'R07', 'R08']);
+
+  assert.ok(r01.observations.K.rawTextRef!.startsWith('A04-R01-KPL-observation.json#'));
+  const observationText = JSON.stringify(record);
+  assert.ok(observationText.includes('80 个英文单词'));
+  assert.ok(observationText.includes('只做分析，不改价'));
+
+  const doc = readFileSync(join(STAGE_A, 'A04-regression.md'), 'utf8');
+  assert.ok(doc.includes('**PASS**'));
+  assert.ok(doc.includes('A04-CHANGE-2026-12-23'));
+  assert.ok(!doc.includes('BLOCKED'));
+  for (const fixed of Object.values(R02_R08_FIXED)) {
+    assert.ok(doc.includes(fixed.raw), 'A04-regression.md 应同步逐题固定文本');
+  }
 });
