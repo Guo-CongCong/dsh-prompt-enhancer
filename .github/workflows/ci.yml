@@ -4,16 +4,30 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 jobs:
   test:
-    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+        node: ['22.19.0', '24.24.0']
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: ${{ matrix.node }}
       - run: npm ci
+      - run: npm run check
       - run: npm run build
-      - run: npm test
+      - name: Test
+        env:
+          DEEPSEEK_API_KEY: ''
+          ARK_API_KEY: ''
+          MOONSHOT_API_KEY: ''
+          OPENAI_API_KEY: ''
+          DSH_PROMPT_ENHANCER_API_KEY: ''
+        run: npm test
       - run: npm run secret-scan
