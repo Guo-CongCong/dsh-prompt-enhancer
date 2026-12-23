@@ -2,10 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { Readable } from 'node:stream';
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { resolveConfig } from '../src/config.js';
+import { buildFingerprint } from '../src/core/build-info.js';
 import { mountPreviewRoute, PREVIEW_ROUTE_PREFIX, isChatModelId, recommendedModel, thinkingPlanFor } from '../src/host/preview-route.js';
 import { RESULTS_FILE } from '../src/host/results-store.js';
 import type { ResolvedConfig } from '../src/types.js';
@@ -113,26 +114,82 @@ test('预览路由：webServer 缺失时静默跳过，不报错', () => {
   assert.equal(report.reason, 'webServer 不可用');
 });
 
-test('预览路由：state 返回运行模式、版本与跳过分桶', async () => {
-  const server = makeWebServer();
-  const report = mountPreviewRoute({
-    ctx: { get: (name: string) => (name === 'webServer' ? server : undefined) },
-    config: config(),
-    version: '0.7.0',
-    snapshot: () => stats,
-  });
-  assert.equal(report.mounted, true);
+test('预览路由：state 返回同源构建指纹，且 GET /state 不改变状态', async () => {
+  const stateDir = mkdtempSync(join(tmpdir(), 'pe-preview-state-'));
+  const previousStateDir = process.env.DSH_PROMPT_ENHANCER_STATE_DIR;
+  process.env.DSH_PROMPT_ENHANCER_STATE_DIR = stateDir;
+  const originalFetch = globalThis.fetch;
+  let fetchCalls = 0;
+  globalThis.fetch = (async () => {
+    fetchCalls += 1;
+    throw new Error('GET /state must not fetch');
+  }) as unknown as typeof fetch;
+  try {
+    const server = makeWebServer();
+    const report = mountPreviewRoute({
+      ctx: { get: (name: string) => (name === 'webServer' ? server : undefined) },
+      config: config(),
+      version: '0.7.0',
+      snapshot: () => stats,
+    });
+    assert.equal(report.mounted, true);
 
-  const res = makeRes();
-  await server.routes.get(`${PREVIEW_ROUTE_PREFIX}/state`)!(makeGet(), res);
-  const body = JSON.parse(res.out.body);
-  assert.equal(body.ok, true);
-  assert.equal(body.version, '0.7.0');
-  assert.equal(body.mode, 'inject');
-  assert.equal(body.coverage, 'standard');
-  assert.equal(body.stats.steps, 6);
-  assert.equal(body.stats.injected, 4);
-  assert.equal(body.skips.light_tier, 1);
+    const build = buildFingerprint();
+    const res = makeRes();
+    await server.routes.get(`${PREVIEW_ROUTE_PREFIX}/state`)!(makeGet(), res);
+    const body = JSON.parse(res.out.body);
+    assert.equal(body.ok, true);
+    assert.equal(body.version, build.version);
+    assert.notEqual(body.version, '0.7.0');
+    assert.equal(body.buildVersion, build.buildVersion);
+    assert.equal(body.gitSha, build.gitSha);
+    assert.equal(body.builtAt, build.builtAt);
+    assert.equal(body.dirty, build.dirty);
+    assert.deepEqual(body.build, build);
+    assert.equal(body.mode, 'inject');
+    assert.equal(body.coverage, 'standard');
+    assert.equal(body.stats.steps, 6);
+    assert.equal(body.stats.injected, 4);
+    assert.equal(body.skips.light_tier, 1);
+    assert.equal(body.historySize, 0);
+    assert.equal(body.lastRewrite, null);
+
+    const snapshotBefore = structuredClone({
+      historySize: body.historySize,
+      lastRewrite: body.lastRewrite,
+      stats: body.stats,
+      skips: body.skips,
+      feedback: body.feedback,
+      lastFailure: body.lastFailure,
+      model: body.model,
+      pool: body.pool,
+    });
+    const res2 = makeRes();
+    await server.routes.get(`${PREVIEW_ROUTE_PREFIX}/state`)!(makeGet(), res2);
+    const body2 = JSON.parse(res2.out.body);
+    assert.equal(body2.version, build.version);
+    assert.equal(body2.buildVersion, build.buildVersion);
+    assert.deepEqual(
+      {
+        historySize: body2.historySize,
+        lastRewrite: body2.lastRewrite,
+        stats: body2.stats,
+        skips: body2.skips,
+        feedback: body2.feedback,
+        lastFailure: body2.lastFailure,
+        model: body2.model,
+        pool: body2.pool,
+      },
+      snapshotBefore,
+    );
+    assert.equal(fetchCalls, 0);
+    assert.deepEqual(readdirSync(stateDir), []);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (previousStateDir === undefined) delete process.env.DSH_PROMPT_ENHANCER_STATE_DIR;
+    else process.env.DSH_PROMPT_ENHANCER_STATE_DIR = previousStateDir;
+    rmSync(stateDir, { recursive: true, force: true });
+  }
 });
 
 test('预览路由：preview 默认返回真实会注入的约束，而不是完整增强', async () => {

@@ -15,8 +15,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { VERSION } from '../version.js';
-import { readBuildInfo } from '../core/build-info.js';
+import { buildFingerprint } from '../core/build-info.js';
 import { bumpIntentDistribution } from '../eval/stats.js';
 import { planConstraintNoticeDetailed } from '../core/notice.js';
 import { mountPreviewRoute, PREVIEW_ROUTE_PREFIX } from './preview-route.js';
@@ -245,6 +244,7 @@ export function mountRealHost(options: RealHostOptions): RealHostReport {
   let previewTimer: ReturnType<typeof setTimeout> | null = null;
 
   const writeProbe = (): void => {
+    const build = buildFingerprint();
     try {
       mkdirSync(probeDir, { recursive: true });
       writeFileSync(
@@ -252,9 +252,11 @@ export function mountRealHost(options: RealHostOptions): RealHostReport {
         JSON.stringify(
           {
             at: new Date().toISOString(),
-            version: VERSION,
+            version: build.version,
             // 0.53.27 P0-1：宿主未挂载 /state 时也能核对装的是哪一次构建
-            buildVersion: readBuildInfo().buildVersion,
+            buildVersion: build.buildVersion,
+            gitSha: build.gitSha,
+            dirty: build.dirty,
             pid: process.pid,
             command: report.command,
             preStep: report.preStep,
@@ -630,7 +632,7 @@ export function mountRealHost(options: RealHostOptions): RealHostReport {
     const previewRoute = mountPreviewRoute({
       ctx: ctx as unknown as { get?: (name: string) => unknown },
       config,
-      version: VERSION,
+      version: buildFingerprint().version,
       snapshot: () => ({
         steps: stats.steps,
         injected: stats.injected,
@@ -791,9 +793,10 @@ function modeLabel(mode: string): string {
 
 function describeState(runtime: PromptEnhancerRuntime, config: ResolvedConfig): string {
   const panel = runtime.panelState();
+  const build = buildFingerprint();
   const capabilities = panel.capabilities as Record<string, unknown>;
   return [
-    `提示词增强 v${String(panel.version ?? '0.1.0')}`,
+    `提示词增强 v${build.version}（构建 ${build.buildVersion}）`,
     `交互模式：${modeLabel(config.values.interactionMode)}`,
     `注入覆盖：${config.values.injectCoverage === 'all' ? '全部档位（含轻改档）' : '标准档及以上'}`,
     `渲染风格：${config.values.style}`,

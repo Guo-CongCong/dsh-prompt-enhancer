@@ -4,6 +4,8 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHarness, SAMPLE_DEBUG, SAMPLE_WRITING } from './helpers.js';
+import { buildFingerprint } from '../src/core/build-info.js';
+import { PANEL_VERSION } from '../src/runtime/panel.js';
 import { MockHost } from '../src/testing/mock-host.js';
 import type { HookStyle } from '../src/testing/mock-host.js';
 
@@ -308,6 +310,9 @@ test('运行时：面板展示配置来源、锁定项与最近结果', async ()
   try {
     await harness.host.submit(SAMPLE_WRITING, { turnId: 't1' });
     const panel = harness.runtime.panelState();
+    assert.equal(panel.version, buildFingerprint().version);
+    assert.equal(PANEL_VERSION, buildFingerprint().version);
+    assert.equal(panel.version, '0.53.37');
     assert.equal(panel.tier, 'light');
     assert.equal(panel.configSources.defaultTier, 'profile');
     assert.equal(panel.configSources.cloudEnabled, 'project');

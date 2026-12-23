@@ -2935,7 +2935,7 @@ async function executeRewrite(args: {
     retryEvents,
     compression: compressed.compression,
     underMinFailure,
-    version: args.deps.version,
+    version: buildFingerprint().version,
     started: args.started,
     signal: args.signal,
     setLastRewrite: args.setLastRewrite,
@@ -2958,7 +2958,8 @@ export interface PreviewStatsSnapshot {
 export interface PreviewRouteDeps {
   ctx: { get?: (name: string) => unknown; effect?: unknown };
   config: ResolvedConfig;
-  version: string;
+  /** 兼容旧调用方保留；/state 与响应版本统一取自 buildFingerprint() */
+  version?: string;
   /** 只读快照，调用时才取，保证数字是最新的 */
   snapshot: () => PreviewStatsSnapshot;
   /** 宿主 llm 服务（dsh-llm）；缺失时深度改写降级为本地模板 */
@@ -3160,11 +3161,12 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
     const baseline = baselineFor(configured?.model ?? lastRewrite?.model ?? null);
     const effectiveBaseline = effective ? exactBaselineFor(effective.model) : null;
     const records = readResultRecords(stateDir());
+    const fingerprintVersion = buildFingerprint().version;
     const sameWindow = (record: (typeof records)[number]): boolean => {
       const timings = record.timings;
       if (!timings || !sampleModel) return false;
       return (
-        timings.version === deps.version &&
+        timings.version === fingerprintVersion &&
         timings.provider === (configured?.provider ?? lastRewrite?.provider ?? '') &&
         String(timings.model ?? '').toLowerCase() === String(sampleModel ?? '').toLowerCase()
       );
@@ -3251,7 +3253,7 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
         const build = buildFingerprint();
         json(res, 200, {
           ok: true,
-          version: deps.version,
+          version: build.version,
           // 0.53.27 P0-1：版本号相同也要能区分构建
           buildVersion: build.buildVersion,
           gitSha: build.gitSha,
@@ -3319,7 +3321,7 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
           json(res, 200, {
             ok: true,
             id,
-            version: deps.version,
+            version: buildFingerprint().version,
             mode: config.values.interactionMode,
             view,
             ...payload,
@@ -3365,6 +3367,7 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
             noticeItems: pack.items.length,
           });
           const durationMs = Date.now() - started;
+          const fingerprintVersion = buildFingerprint().version;
           const stored = appendResult(stateDir(), {
             id,
             at,
@@ -3379,7 +3382,7 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
               outChars: pack.constraintText.length,
               provider: 'local-template',
               model: '',
-              version: deps.version,
+              version: fingerprintVersion,
               stage: 'constraint',
             },
           });
@@ -3389,7 +3392,7 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
           json(res, 200, {
             ok: true,
             id,
-            version: deps.version,
+            version: fingerprintVersion,
             schemaVersion: 2,
             requestedTier: 'deep',
             appliedTier: 'deep',

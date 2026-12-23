@@ -1,5 +1,6 @@
 import type { CapabilitySnapshot } from '../host/contract.js';
 import type { PanelState, PreviewProposal, ResolvedConfig, RuntimeMetrics, SessionSnapshot, Tier } from '../types.js';
+import { buildFingerprint } from '../core/build-info.js';
 
 export interface PanelInput {
   config: ResolvedConfig;
@@ -12,13 +13,14 @@ export interface PanelInput {
   metrics?: RuntimeMetrics;
 }
 
-export const PANEL_VERSION = '0.1.0';
+/** 兼容旧导出：统一指向构建指纹版本；运行时面板状态每次从 buildFingerprint() 读取 */
+export const PANEL_VERSION = buildFingerprint().version;
 
 /** 面板只读视图模型：不可变、无副作用，headless 下可直接序列化输出 */
 export function buildPanelState(input: PanelInput): PanelState {
   const { config, session } = input;
   return {
-    version: PANEL_VERSION,
+    version: buildFingerprint().version,
     enabled: input.enabled,
     tier: input.tier,
     configSources: { ...config.sources },

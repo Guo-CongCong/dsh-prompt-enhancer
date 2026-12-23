@@ -292,6 +292,7 @@ window.__ModuleLoader__.load({
       status: '运行状态',
       intent: '意图',
       version: '版本',
+      buildVersion: '构建版本',
       mode: '模式',
       steps: '步数',
       repeatShort: '重复抑制',
@@ -357,7 +358,7 @@ window.__ModuleLoader__.load({
       coreStats: '调用统计',
       history: '记录',
       back: '返回',
-      historyEmptyTitle: '还没有本次记录',
+      historyEmptyTitle: '尚无记录',
       historyEmptyBody: '生成一次约束后，这里会保留本次运行的输入和结果。',
       goGenerate: '去生成',
       historyHint: '仅本次运行内保留，重启清空；不写盘。',
@@ -704,6 +705,7 @@ window.__ModuleLoader__.load({
       status: 'Run status',
       intent: 'intent',
       version: 'version',
+      buildVersion: 'Build version',
       mode: 'mode',
       steps: 'steps',
       repeatShort: 'repeats',
@@ -6961,6 +6963,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
 
         const mode = runtime && runtime.mode ? runtime.mode : '';
         const version = runtime && runtime.version ? runtime.version : '';
+        const buildVersion = runtime && runtime.buildVersion ? runtime.buildVersion : '';
         const apiDown = apiReady === false;
         const activeRewriteText = rewriteText || (rewrite && typeof rewrite.text === 'string' ? rewrite.text : '');
         const structuredQuestions = rewrite && Array.isArray(rewrite.questions) ? rewrite.questions : null;
@@ -8618,6 +8621,8 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                 { className: 'pe-kv' },
                 h('span', { className: 'pe-kv-key' }, t('version')),
                 h('span', { className: 'pe-kv-val' }, version || '—'),
+                h('span', { className: 'pe-kv-key' }, t('buildVersion')),
+                h('span', { className: 'pe-kv-val', 'data-pe-diag-build-version': 'true' }, buildVersion || '—'),
                 h('span', { className: 'pe-kv-key' }, t('mode')),
                 h('span', { className: 'pe-kv-val' }, mode || '—'),
                 h('span', { className: 'pe-kv-key' }, t('diagChannel')),
