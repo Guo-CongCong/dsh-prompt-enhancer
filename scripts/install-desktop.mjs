@@ -361,6 +361,9 @@ export function installDesktop(options = {}) {
     ...process.env,
     CI: 'true',
     COREPACK_ENABLE_DOWNLOAD_PROMPT: '0',
+    // CI=true 时 pnpm 默认 frozen-lockfile；安装/升级会改 manifest 依赖，
+    // 必须允许 pnpm 同步更新 pnpm-lock.yaml，否则新增依赖会 ERR_PNPM_OUTDATED_LOCKFILE。
+    pnpm_config_frozen_lockfile: 'false',
   };
   const installers = [
     ['pnpm', ['install']],

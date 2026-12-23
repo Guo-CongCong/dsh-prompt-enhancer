@@ -533,6 +533,7 @@ test('安装脚本：成功安装写入 vendor/manifest/bundle，核验已装元
     assert.equal(calls.every((call) => call.cmd !== 'npx'), true);
     assert.equal(calls[0].env.CI, 'true');
     assert.equal(calls[0].env.COREPACK_ENABLE_DOWNLOAD_PROMPT, '0');
+    assert.equal(calls[0].env.pnpm_config_frozen_lockfile, 'false');
     const manifest = JSON.parse(readFileSync(profile.manifestPath, 'utf8'));
     assert.deepEqual(Object.keys(manifest.dependencies).sort(), ['a08-other-plugin', 'dsh-prompt-enhancer']);
     assert.deepEqual(manifest.dsh.profile.bundles, ['a08-other-plugin', 'dsh-prompt-enhancer']);
