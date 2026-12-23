@@ -1,0 +1,280 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+/**
+ * 阶段 A 第一轮（0.53.37）证据夹具的自动化校验：
+ * - A01：封存基线记录与环境事实（源提交、锁文件摘要、tgz 摘要、OS/Node、宿主版本、源码构建 vs 发行安装分开、同号重发声明）；
+ * - A02：断网留证的计数（legit 0 外连 / 替身 4 次；attack 8 次被拦并记账；leak 非零退出）；
+ * - A04：R01–R08 夹具结构（R01 READY 且原始正文 88 字符逐字固定；R02–R08 BLOCKED、raw=null、不得编造）。
+ *
+ * 注意：这些断言只校验已提交的留证与夹具（不依赖本机 tgz / 桌面 profile / git 状态，CI 环境也能跑）。
+ */
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
+const STAGE_A = join(ROOT, 'test', 'stage-a');
+const EVIDENCE = join(STAGE_A, 'evidence');
+
+function sha256Upper(file: string): string {
+  return createHash('sha256').update(readFileSync(file)).digest('hex').toUpperCase();
+}
+
+interface A01Record {
+  schemaVersion: number;
+  recordId: string;
+  status: string;
+  base: { tag: string; commit: string; shortCommit: string; tree: string; version: string };
+  resealedSameVersionNotice: {
+    occurred: boolean;
+    supersededCommit: string;
+    supersededTgz: { size: number; sha256: string };
+    currentCommit: string;
+    currentTgz: { size: number; sha256: string };
+  };
+  lockfile: {
+    packageJson: { size: number; sha256: string; version: string };
+    packageLock: { size: number; sha256: string };
+  };
+  artifact: {
+    tgzName: string;
+    size: number;
+    sha256: string;
+    fileCount: number;
+    buildInfo: { version: string; gitSha: string; dirty: boolean; buildVersion: string };
+    release: { assetSize: number; assetDigest: string; ciRunId: number; ciConclusion: string };
+  };
+  environment: {
+    os: { version: string; build: string; ubr: number };
+    node: { version: string };
+    npm: string;
+  };
+  dshHost: { fileVersion: string; uninstallRegistry: { displayVersion: string } };
+  sourceBuild: { kind: string; buildVersion: string; dirty: boolean };
+  releaseInstall: {
+    kind: string;
+    installedBuildInfo: { buildVersion: string; dirty: boolean };
+    vendorTgz: { size: number; sha256: string };
+  };
+  residueCleanup: { finding: string; action: string };
+}
+
+interface A04Item {
+  id: string;
+  name: string;
+  status: string;
+  input: {
+    status: string;
+    raw: string | null;
+    charCount: number | null;
+    source: string | null;
+    verbatim: boolean;
+    missing?: string;
+  };
+  passCriteria: string;
+  expectations: { mustKeep: string[]; mustNot: string[] };
+  observations: Record<'K' | 'P' | 'L', { independentExpectation: string; rawTextStatus: string; rawTextRef: string | null }>;
+  blocker: string | null;
+}
+
+const R01_RAW =
+  '请分析美国站近30天的亚马逊广告报表，按活动分组，列出 CPC、CTR、ACOS 和转化率，找出高花费无订单的关键词并给出操作建议。每个活动日预算不超过5美元，不得暂停清仓款。';
+
+test('A01 留证：基线与现场实测记录自洽，且包摘要与仓库锁文件一致', () => {
+  const record = JSON.parse(readFileSync(join(STAGE_A, 'A01-baseline.json'), 'utf8')) as A01Record;
+  assert.equal(record.schemaVersion, 1);
+  assert.equal(record.recordId, 'A01');
+  assert.equal(record.status, 'PASS');
+  assert.equal(record.base.tag, 'v0.53.37');
+  assert.equal(record.base.version, '0.53.37');
+  assert.match(record.base.commit, /^[0-9a-f]{40}$/);
+  assert.match(record.base.tree, /^[0-9a-f]{40}$/);
+  assert.equal(record.base.shortCommit, record.base.commit.slice(0, 7));
+
+  // 同号重发：旧 d432705 / 446,005 B 已作废，不追溯；当前以 2624b0d / 451,618 B 为准
+  assert.equal(record.resealedSameVersionNotice.occurred, true);
+  assert.equal(record.resealedSameVersionNotice.supersededCommit, 'd432705e43d1db1fb5367a7076ba5932291691d7');
+  assert.equal(record.resealedSameVersionNotice.supersededTgz.size, 446005);
+  assert.equal(record.resealedSameVersionNotice.supersededTgz.sha256.length, 64);
+  assert.equal(record.resealedSameVersionNotice.currentCommit, record.base.commit);
+  assert.equal(record.resealedSameVersionNotice.currentTgz.size, 451618);
+  assert.equal(record.resealedSameVersionNotice.currentTgz.sha256, record.artifact.sha256);
+
+  // 锁文件摘要与仓库实际文件一致（这两个文件本轮不得改动）
+  const pkgPath = join(ROOT, 'package.json');
+  const lockPath = join(ROOT, 'package-lock.json');
+  assert.equal(record.lockfile.packageJson.size, statSync(pkgPath).size);
+  assert.equal(record.lockfile.packageJson.sha256, sha256Upper(pkgPath));
+  assert.equal(record.lockfile.packageLock.size, statSync(lockPath).size);
+  assert.equal(record.lockfile.packageLock.sha256, sha256Upper(lockPath));
+  assert.equal(record.lockfile.packageJson.version, '0.53.37');
+
+  // 制品与构建指纹
+  assert.equal(record.artifact.tgzName, 'dsh-prompt-enhancer-0.53.37.tgz');
+  assert.equal(record.artifact.size, 451618);
+  assert.equal(record.artifact.sha256, 'C600DE2B085B2428BC84CB5A5A96703D78FAEC0A47E68811094DBA2DC8A44935');
+  assert.equal(record.artifact.fileCount, 149);
+  assert.equal(record.artifact.buildInfo.buildVersion, '0.53.37+2624b0d');
+  assert.equal(record.artifact.buildInfo.dirty, false);
+  assert.equal(record.artifact.release.assetSize, record.artifact.size);
+  assert.equal(record.artifact.release.assetDigest, `sha256:${record.artifact.sha256.toLowerCase()}`);
+  assert.equal(record.artifact.release.ciRunId, 50749416205);
+  assert.equal(record.artifact.release.ciConclusion, 'success');
+
+  // 现场环境与答疑快照不同：以实测为准（宿主 0.3.0-rc.4，不是 0.2.x）
+  assert.equal(record.environment.node.version, 'v22.23.2');
+  assert.equal(record.environment.npm, '10.9.8');
+  assert.equal(record.environment.os.version, '10.0.22631');
+  assert.equal(record.environment.os.build, '22631');
+  assert.equal(record.environment.os.ubr, 4602);
+  assert.equal(record.dshHost.fileVersion, '0.3.0-rc.4');
+  assert.equal(record.dshHost.uninstallRegistry.displayVersion, '0.3.0-rc.4');
+
+  // 源码构建与发行安装分开登记，且同源同指纹
+  assert.notEqual(record.sourceBuild.kind, record.releaseInstall.kind);
+  assert.equal(record.sourceBuild.buildVersion, '0.53.37+2624b0d');
+  assert.equal(record.sourceBuild.dirty, false);
+  assert.equal(record.releaseInstall.installedBuildInfo.buildVersion, '0.53.37+2624b0d');
+  assert.equal(record.releaseInstall.installedBuildInfo.dirty, false);
+  assert.equal(record.releaseInstall.vendorTgz.size, record.artifact.size);
+  assert.equal(record.releaseInstall.vendorTgz.sha256, record.artifact.sha256);
+
+  assert.ok(record.residueCleanup.finding.includes('149'), '残留 package/ 应记录 149 文件');
+  assert.ok(record.residueCleanup.action.length > 0);
+});
+
+test('A02 留证：legit 0 外连 / 替身 4 次，attack 8 类全拦且外连记账 8 次，leak 非零退出', () => {
+  const legit = JSON.parse(readFileSync(join(EVIDENCE, 'A02-legit.json'), 'utf8')) as {
+    ok: boolean;
+    clean: boolean;
+    failures: string[];
+    summary: { stubCalls: number; stubCallsByRule: Record<string, number>; outboundAttempts: number };
+    ledger: { outboundAttempts: unknown[]; stubCalls: unknown[] };
+    rewrite: { provider: string; text: string };
+    stream: { deltaText: string; doneText: string };
+    health: { entry: { status: string; cooling: boolean } };
+    healthFile: { exists: boolean; status: string };
+  };
+  assert.equal(legit.ok, true);
+  assert.equal(legit.clean, true);
+  assert.deepEqual(legit.failures, []);
+  assert.equal(legit.summary.outboundAttempts, 0);
+  assert.equal(legit.summary.stubCalls, 4);
+  assert.deepEqual(legit.summary.stubCallsByRule, { 'models-list': 2, 'chat-completions': 1, 'chat-stream': 1 });
+  assert.equal(legit.ledger.outboundAttempts.length, 0);
+  assert.equal(legit.ledger.stubCalls.length, 4);
+  assert.equal(legit.rewrite.provider, 'profile');
+  assert.equal(legit.stream.deltaText, legit.stream.doneText);
+  assert.equal(legit.health.entry.status, 'ok');
+  assert.equal(legit.health.entry.cooling, false);
+  assert.equal(legit.healthFile.exists, true);
+  assert.equal(legit.healthFile.status, 'ok');
+
+  const attack = JSON.parse(readFileSync(join(EVIDENCE, 'A02-attack.json'), 'utf8')) as {
+    ok: boolean;
+    failures: string[];
+    attacks: Array<{ api: string; blocked: boolean; code: string }>;
+    summary: { outboundAttempts: number; stubCalls: number };
+    assertCleanThrew: boolean;
+    assertCleanCode: string;
+    ledger: { outboundAttempts: unknown[] };
+  };
+  assert.equal(attack.ok, true);
+  assert.deepEqual(attack.failures, []);
+  assert.equal(attack.attacks.length, 8);
+  for (const item of attack.attacks) {
+    assert.equal(item.blocked, true, `${item.api} 应被拦截`);
+    assert.equal(item.code, 'ESEC_OFFLINE_BLOCKED');
+  }
+  assert.equal(attack.summary.outboundAttempts, 8);
+  assert.equal(attack.summary.stubCalls, 0);
+  assert.equal(attack.ledger.outboundAttempts.length, 8);
+  assert.equal(attack.assertCleanThrew, true);
+  assert.equal(attack.assertCleanCode, 'ESEC_OFFLINE_BLOCKED');
+
+  const leak = readFileSync(join(EVIDENCE, 'A02-leak.txt'), 'utf8');
+  assert.ok(leak.includes('exit_code=1'), 'leak 场景应记录非零退出码');
+  assert.ok(leak.includes('ESEC_OFFLINE_BLOCKED'));
+  assert.ok(leak.includes('offline guard blocked fetch'));
+});
+
+test('A04 夹具：R01 原始输入逐字固定（88 字符），独立预期完整；K/P/L 离线观察留档', () => {
+  const record = JSON.parse(readFileSync(join(STAGE_A, 'regression-r01-r08.json'), 'utf8')) as {
+    schemaVersion: number;
+    recordId: string;
+    status: string;
+    baseline: { version: string; commit: string };
+    blockerSummary: { missingRawInputIds: string[] };
+    items: A04Item[];
+  };
+  assert.equal(record.schemaVersion, 1);
+  assert.equal(record.recordId, 'A04');
+  assert.equal(record.status, 'BLOCKED');
+  assert.equal(record.baseline.version, '0.53.37');
+  assert.equal(record.baseline.commit, '2624b0d048a0b938750ff68bbd3efac08bd23a8d');
+
+  assert.deepEqual(
+    record.items.map((item) => item.id),
+    ['R01', 'R02', 'R03', 'R04', 'R05', 'R06', 'R07', 'R08'],
+  );
+
+  const r01 = record.items[0]!;
+  assert.equal(r01.status, 'READY');
+  assert.equal(r01.input.status, 'READY');
+  assert.equal(r01.input.raw, R01_RAW);
+  assert.equal(r01.input.raw!.length, 88);
+  assert.equal(r01.input.charCount, 88);
+  assert.equal(r01.input.verbatim, true);
+  assert.equal(r01.input.source, 'PDF p13「R01 原始输入 · 88 个字符」');
+  assert.ok(r01.passCriteria.includes('清仓款禁停'));
+  assert.ok(r01.passCriteria.includes('每活动每天最多 5 美元'));
+  assert.ok(r01.expectations.mustKeep.length >= 6);
+  assert.ok(r01.expectations.mustNot.length >= 4);
+  assert.equal(r01.blocker, null);
+  for (const key of ['K', 'P', 'L'] as const) {
+    assert.equal(r01.observations[key].rawTextStatus, 'CAPTURED_OFFLINE_BASELINE', `R01 ${key} 应已留档`);
+    assert.ok(r01.observations[key].rawTextRef && r01.observations[key].rawTextRef!.startsWith('A04-R01-KPL-observation.json#'));
+    assert.ok(r01.observations[key].independentExpectation.length > 0);
+  }
+
+  const observationPath = join(EVIDENCE, 'A04-R01-KPL-observation.json');
+  assert.ok(existsSync(observationPath), 'R01 离线 K/P/L 观察留档应存在');
+  const observation = JSON.parse(readFileSync(observationPath, 'utf8')) as {
+    input: string;
+    note: string;
+    guard: { summary: { outboundAttempts: number; stubCalls: number } };
+    PL: { P: { composedText: string; sourceText: string; ok: boolean }; L: { provider: string; ok: boolean; text: string } };
+    K: { result: { kind: string; text: string } };
+  };
+  assert.equal(observation.input, R01_RAW);
+  assert.ok(observation.note.includes('不是独立预期'));
+  assert.equal(observation.guard.summary.outboundAttempts, 0, 'R01 观察应 0 外连');
+  assert.equal(observation.guard.summary.stubCalls, 0, 'R01 观察不应命中模型替身');
+  assert.equal(observation.PL.P.ok, true);
+  assert.ok(observation.PL.P.composedText.includes(R01_RAW), 'P 的 composedText 应保留完整原文');
+  assert.equal(observation.PL.L.provider, 'local-template');
+  assert.equal(observation.PL.L.ok, true);
+  assert.equal(observation.K.result.kind, 'success');
+  assert.ok(observation.K.result.text.length > 0);
+
+  // R02–R08：原始正文缺失 → BLOCKED，禁止编造
+  for (const item of record.items.slice(1)) {
+    assert.equal(item.status, 'BLOCKED', `${item.id} 应为 BLOCKED`);
+    assert.equal(item.input.status, 'BLOCKED');
+    assert.equal(item.input.raw, null, `${item.id} 不得编造原始输入`);
+    assert.equal(item.input.charCount, null);
+    assert.equal(item.input.verbatim, false);
+    assert.ok(item.input.missing && item.input.missing.includes('原始正文'), `${item.id} 应记录缺失说明`);
+    assert.ok(typeof item.blocker === 'string' && item.blocker.includes('原始正文'));
+    assert.ok(item.passCriteria.length > 0);
+    assert.ok(item.expectations.mustKeep.length > 0);
+    assert.ok(item.expectations.mustNot.length > 0);
+    for (const key of ['K', 'P', 'L'] as const) {
+      assert.equal(item.observations[key].rawTextStatus, 'BLOCKED');
+      assert.equal(item.observations[key].rawTextRef, null);
+      assert.ok(item.observations[key].independentExpectation.length > 0);
+    }
+  }
+  assert.deepEqual(record.blockerSummary.missingRawInputIds, ['R02', 'R03', 'R04', 'R05', 'R06', 'R07', 'R08']);
+});

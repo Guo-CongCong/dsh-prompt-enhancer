@@ -1,0 +1,15 @@
+exit_code=1
+[offline-scenario] fatal: OfflineBlockedError: offline guard blocked fetch GET https://leak-check.invalid/never-allowed (ESEC_OFFLINE_BLOCKED)
+    at block (file:///<REPO>/dist/test/offline/guard.js:139:15)
+    at fetchStub (file:///<REPO>/dist/test/offline/guard.js:195:16)
+    at runLeak (file:///<REPO>/dist/test/offline/scenario.js:361:28)
+    at main (file:///<REPO>/dist/test/offline/scenario.js:371:15)
+    at file:///<REPO>/dist/test/offline/scenario.js:396:1
+    at ModuleJob.run (node:internal/modules/esm/module_job:343:25)
+    at async onImport.tracePromise.__proto__ (node:internal/modules/esm/loader:681:26)
+    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:117:5) {
+  code: 'ESEC_OFFLINE_BLOCKED',
+  api: 'fetch',
+  target: 'GET https://leak-check.invalid/never-allowed'
+}
+

@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { findProjectConfig, flattenConfig, isDisabledInProject, resolveConfig } from '../src/config.js';
 import { normalizePath } from '../src/core/text.js';
 
@@ -57,12 +59,13 @@ test('配置：展平保留点号键，忽略 null', () => {
 });
 
 test('配置：从子目录向上找到项目配置', () => {
-  const target = 'C:/repo/.dsh/prompt-enhancer.json';
-  const found = findProjectConfig('C:/repo/packages/app', (path) =>
-    path.replace(/\\/g, '/') === target ? '{}' : null,
-  );
+  // A03：工作目录与期望父目录都用本机路径 API 组合，不写死 POSIX / Windows 任一侧的绝对路径
+  const base = join(tmpdir(), 'pe-config-project-fixture');
+  const cwd = join(base, 'repo', 'packages', 'app');
+  const target = join(base, 'repo', '.dsh', 'prompt-enhancer.json');
+  const found = findProjectConfig(cwd, (path) => (path === target ? '{}' : null));
   assert.ok(found);
-  assert.equal(found!.replace(/\\/g, '/'), target);
+  assert.equal(found!.replace(/\\/g, '/'), target.replace(/\\/g, '/'));
 });
 
 test('配置：非法值被忽略，回落到默认', () => {

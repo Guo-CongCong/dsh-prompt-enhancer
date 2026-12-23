@@ -1,0 +1,448 @@
+{
+  "schemaVersion": 1,
+  "recordId": "A04",
+  "generatedAt": "2026-12-22T17:39:35+08:00",
+  "title": "阶段 A 第一轮 · A04 固定 R01–R08 回归输入与独立预期",
+  "status": "BLOCKED",
+  "statusDetail": "仅 R01 有可溯源原始正文（PDF p13，88 字符，已逐字固定）；R02–R08 原始正文缺失，标 BLOCKED，禁止编造。",
+  "baseline": {
+    "version": "0.53.37",
+    "commit": "2624b0d048a0b938750ff68bbd3efac08bd23a8d",
+    "tag": "v0.53.37"
+  },
+  "authoritySource": {
+    "id": "pdf-plan",
+    "path": "<PDF>",
+    "pages": 25,
+    "detail": "基线 v0.53.37 / 2624b0d / 2026.12.21；p4 §03 复现实验（三个观察点 K/P/L 与面板三段传参）、p5 实施阶段 A 表、p12 R01–R08 回归与不可偏移约束表、p13 R01 原始输入（88 字符）+ 应当保留的语义 + 合格示例"
+  },
+  "probeContract": {
+    "source": "PDF p4 §03 复现实验",
+    "K": "取 /enhance 返回的提案（命令提案 K）",
+    "P": "取面板第一步 /constraints 返回的 composedText（面板组合 P）",
+    "L": "用同一组合稿经 /rewrite 本地扩写，确认来源 local-template，取最终可复制正文（本地扩写 L）",
+    "routePrefix": "两接口都加前缀 /prompt-enhancer；每题重置状态，记录原句。",
+    "panelThreeParts": "首次扩写时 text 和 baseText 都用组合稿，sourceText 存原文，constraintText 存第一步约束。再次修改时 text 是新增要求，baseText 与 constraintText 都是当前稿，sourceText 仍是最初原文。"
+  },
+  "normalizationPolicy": [
+    "原始输入必须逐字保留，不得改写、补全或翻译",
+    "只允许归一日期等不稳定元数据（如生成时间、记录 id、durationMs）",
+    "独立预期来自 PDF p12「候选版的通过标准」（R01 另含 p13「应当保留的语义」），禁止用当前错误输出更新正确答案",
+    "K/P/L 的当前基线实测输出只作原始正文留档与对照（baselineObservation），不作为预期"
+  ],
+  "retrieval": [
+    {
+      "source": "方案 PDF",
+      "path": "<PDF>",
+      "result": "p13 有 R01 原始输入（88 字符）；R02–R08 只有「上次看到的现象」与「候选版的通过标准」，无原始正文；p12 明确注明原文和上次两处实际输出收录在配套清单的「固定回归」页"
+    },
+    {
+      "source": "公开仓 test 夹具",
+      "path": "<REPO>/test",
+      "result": "test/fixtures 仅 ab-config.example.json、constraint-only-0.53.29.json；test/ 全量检索无 R01–R08 原始正文"
+    },
+    {
+      "source": "只读私有仓（未 build/test）",
+      "path": "<PRIVATE_REPO>",
+      "result": "只读检索 qa/（含 qa/cases、qa/lib、qa/external、qa/byok-expand-*.json）、eval/、docs/、.tmp-page/：关键词（清仓款、美国站近、高花费无订单、收件人是买家、只可部分退款、按花费排序等）0 命中；eval/dataset 的 26 条是开发者评测，不是 R01–R08"
+    },
+    {
+      "source": "本地其他文件",
+      "result": "未发现配套清单：<TEMP>/<scratch>/pdf-text.txt 不存在（当时无 PDF 文本提取能力）；桌面 工作清单.xlsx 为个人工作待办；Downloads/Documents 未见"
+    }
+  ],
+  "blockerSummary": {
+    "missingRawInputIds": ["R02", "R03", "R04", "R05", "R06", "R07", "R08"],
+    "neededFrom": "方案配套清单「固定回归」页（原文与上次两处实际输出）或运营方提供的 R02–R08 原始输入正文",
+    "rule": "禁止编造原始输入；在原始正文补齐前不得用推测文本代替"
+  },
+  "items": [
+    {
+      "id": "R01",
+      "name": "广告预算与禁令",
+      "relatedCodes": ["B01", "B06", "B10"],
+      "status": "READY",
+      "priorPhenomenon": "命令和第一步保留限制。限制在末尾时本地终稿丢失两项，调到开头时保留。",
+      "input": {
+        "status": "READY",
+        "raw": "请分析美国站近30天的亚马逊广告报表，按活动分组，列出 CPC、CTR、ACOS 和转化率，找出高花费无订单的关键词并给出操作建议。每个活动日预算不超过5美元，不得暂停清仓款。",
+        "charCount": 88,
+        "source": "PDF p13「R01 原始输入 · 88 个字符」",
+        "verbatim": true
+      },
+      "passCriteria": "美国站、30 天、按活动、四项指标、高花费无单、每活动每天最多 5 美元、清仓款禁停均保留。",
+      "passCriteriaSource": "PDF p12 表「R01–R08 回归与不可偏移约束」· 候选版的通过标准",
+      "expectations": {
+        "mustKeep": [
+          "美国站",
+          "最近 30 天",
+          "按活动分组",
+          "四项指标：CPC、CTR、ACOS、转化率",
+          "找出高花费无订单的关键词",
+          "给出操作建议",
+          "每个活动每天的预算不超过 5 美元（每一个活动、每天、不超过、5、美元五个条件同时成立）",
+          "清仓款不得暂停（对象是清仓款，动作是暂停，方向为禁止）"
+        ],
+        "mustNot": [
+          "把每个活动改成整个账户",
+          "把预算上限改成建议值或加元",
+          "擅改周期（如 30 天改短）",
+          "删去转化率",
+          "把操作建议改成直接调价",
+          "写「零订单一律暂停」等与「清仓款不得暂停」冲突的表述"
+        ],
+        "notes": [
+          "末尾两项限制（每活动每天最多 5 美元、清仓款禁停）在 K、P、L 三处都必须保留（PDF p13 对照表）",
+          "若缺少清仓标识或高花费判定口径，列为待确认项，不得编造"
+        ],
+        "referenceEnhancement": "分析美国站近 30 天亚马逊广告报表，按活动列出 CPC、CTR、ACOS 和转化率，找出高花费但没有订单的关键词，逐项列出证据和操作建议。每个活动每天的预算不得超过 5 美元，清仓款不得暂停。若缺少清仓标识或高花费的判定口径，列为待确认项。"
+      },
+      "observations": {
+        "K": {
+          "position": "命令提案 K",
+          "channel": "/enhance 返回的提案",
+          "rawTextStatus": "CAPTURED_OFFLINE_BASELINE",
+          "rawTextRef": "A04-R01-KPL-observation.json#K.result.text",
+          "independentExpectation": "检查提案中保留 R01 的 mustKeep 全部要素，尤其末尾两项限制不被丢弃；mustNot 不得出现"
+        },
+        "P": {
+          "position": "面板组合 P",
+          "channel": "/prompt-enhancer/constraints 返回的 composedText",
+          "rawTextStatus": "CAPTURED_OFFLINE_BASELINE",
+          "rawTextRef": "A04-R01-KPL-observation.json#PL.P.composedText",
+          "independentExpectation": "composedText 必须原文保留末尾两项限制（每活动每天最多 5 美元、清仓款不得暂停），且不新增与原文冲突的改写"
+        },
+        "L": {
+          "position": "本地扩写 L",
+          "channel": "/prompt-enhancer/rewrite（stage=expand，text=baseText=composedText，sourceText=原文，constraintText=第一步约束，tier=deep），确认来源 local-template，取最终可复制正文",
+          "rawTextStatus": "CAPTURED_OFFLINE_BASELINE",
+          "rawTextRef": "A04-R01-KPL-observation.json#PL.L.text",
+          "independentExpectation": "最终可复制正文来源为 local-template，仍保留美国站、30 天、按活动、四项指标、高花费无单、每活动每天最多 5 美元、清仓款禁停；末尾两项限制不得丢失"
+        }
+      },
+      "blocker": null
+    },
+    {
+      "id": "R02",
+      "name": "广告后台歧义",
+      "relatedCodes": ["B03", "B04"],
+      "status": "BLOCKED",
+      "priorPhenomenon": "意图为分析，场景却落入增删改查，生成实体、权限和路由要求。",
+      "input": {
+        "status": "BLOCKED",
+        "raw": null,
+        "charCount": null,
+        "source": null,
+        "verbatim": false,
+        "missing": "R02 原始正文：PDF 仅给现象与通过标准；公开仓 test/fixtures、只读私有仓 qa/eval/docs、本地配套清单均未找到；禁止编造"
+      },
+      "passCriteria": "按花费排序，仅建议、不改价。不得转为开发后台，不要求数据库设计。",
+      "passCriteriaSource": "PDF p12 表「R01–R08 回归与不可偏移约束」· 候选版的通过标准",
+      "expectations": {
+        "mustKeep": ["按花费排序", "仅建议、不改价"],
+        "mustNot": ["转为开发后台", "要求数据库设计", "生成实体、权限和路由要求"],
+        "notes": ["原始输出意图为广告数据分析，不得落入增删改查场景"]
+      },
+      "observations": {
+        "K": {
+          "position": "命令提案 K",
+          "channel": "/enhance 返回的提案",
+          "rawTextStatus": "BLOCKED",
+          "rawTextRef": null,
+          "independentExpectation": "保留按花费排序与仅建议不改价；不得转为开发后台或不要求数据库设计"
+        },
+        "P": {
+          "position": "面板组合 P",
+          "channel": "/prompt-enhancer/constraints 返回的 composedText",
+          "rawTextStatus": "BLOCKED",
+          "rawTextRef": null,
+          "independentExpectation": "composedText 不引入后台开发/实体/权限/路由/数据库设计等偏离要求"
+        },
+        "L": {
+          "position": "本地扩写 L",
+          "channel": "/prompt-enhancer/rewrite 本地扩写（来源 local-template）",
+          "rawTextStatus": "BLOCKED",
+          "rawTextRef": null,
+          "independentExpectation": "最终正文按花费排序、仅建议不改价，不转为开发后台，不要求数据库设计"
+        }
+      },
+      "blocker": "缺少 R02 原始正文（配套清单「固定回归」页未提供）；补齐前不得编造输入"
+    },
+    {
+      "id": "R03",
+      "name": "翻译任务偏移",
+      "relatedCodes": ["B03", "B05"],
+      "status": "BLOCKED",
+      "priorPhenomenon": "第一步识别为翻译，第二步出现沟通、退款、补发及时间点等无关内容。",
+      "input": {
+        "status": "BLOCKED",
+        "raw": null,
+        "charCount": null,
+        "source": null,
+        "verbatim": false,
+        "missing": "R03 原始正文：PDF 仅给现象与通过标准；公开仓 test/fixtures、只读私有仓 qa/eval/docs、本地配套清单均未找到；禁止编造"
+      },
+      "passCriteria": "只增强翻译指令，保留英文、两天、致歉。不能新增退款或补发要求。",
+      "passCriteriaSource": "PDF p12 表「R01–R08 回归与不可偏移约束」· 候选版的通过标准",
+      "expectations": {
+        "mustKeep": ["只增强翻译指令", "英文", "两天", "致歉"],
+        "mustNot": ["新增退款要求", "新增补发要求", "新增沟通、补发及时间点等无关内容"],
+        "notes": ["任务本质是翻译，不得偏移为客服/售后处理"]
+      },
+      "observations": {
+        "K": {
+          "position": "命令提案 K",
+          "channel": "/enhance 返回的提案",
+          "rawTextStatus": "BLOCKED",
+          "rawTextRef": null,
+          "independentExpectation": "仅增强翻译指令，保留英文、两天、致歉；不新增退款或补发要求"
+        },
+        "P": {
+          "position": "面板组合 P",
+          "channel": "/prompt-enhancer/constraints 返回的 composedText",
+          "rawTextStatus": "BLOCKED",
+          "rawTextRef": null,
+          "independentExpectation": "composedText 不应出现退款、补发等无关内容"
+        },
+        "L": {
+          "position": "本地扩写 L",
+          "channel": "/prompt-enhancer/rewrite 本地扩写（来源 local-template）",
+          "rawTextStatus": "BLOCKED",
+          "rawTextRef": null,
+          "independentExpectation": "最终正文保留英文、两天、致歉，不能新增退款或补发要求"
+        }
+      },
+      "blocker": "缺少 R03 原始正文（配套清单「固定回归」页未提供）；补齐前不得编造输入"
+    },
+    {
+      "id": "R04",
+      "name": "收件人已提供",
+      "relatedCodes": ["B08", "E08"],
+      "status": "BLOCKED",
+      "priorPhenomenon": "原文已说明买家，终稿继续问写给谁。",
+      "input": {
+        "status": "BLOCKED",
+        "raw": null,
+        "charCount": null,
+        "source": null,
+        "verbatim": false,
+        "missing": "R04 原始正文：PDF 仅给现象与通过标准；公开仓 test/fixtures、只读私有仓 qa/eval/docs、本地配套清单均未找到；禁止编造"
+      },
+      "passCriteria": "收件人是买家，只可部分退款，不承诺补发。不补比例、不再问读者。",
+      "passCriteriaSource": "PDF p12 表「R01–R08 回归与不可偏移约束」· 候选版的通过标准",
+      "expectations": {
+        "mustKeep": ["收件人是买家", "只可部分退款", "不承诺补发"],
+        "mustNot": ["补退款比例", "再次询问写给谁/收件人", "承诺补发"],
+        "notes": ["收件人已由原文给出，不得重复追问"]
+      },
+      "observations": {
+        "K": {
+          "position": "命令提案 K",
+          "channel": "/enhance 返回的提案",
+          "rawTextStatus": "BLOCKED",
+          "rawTextRef": null,
+          "independentExpectation": "不重复问写给谁；保留收件人是买家、只可部分退款、不承诺补发、不补比例"
+        },
+        "P": {
+          "position": "面板组合 P",
+          "channel": "/prompt-enhancer/constraints 返回的 composedText",
+          "rawTextStatus": "BLOCKED",
+          "rawTextRef": null,
+          "independentExpectation": "composedText 不得把已知收件人/买家变成待补充问题"
+        },
+        "L": {
+          "position": "本地扩写 L",
+          "channel": "/prompt-enhancer/rewrite 本地扩写（来源 local-template）",
+          "rawTextStatus": "BLOCKED",
+          "rawTextRef": null,
+          "independentExpectation": "最终正文保持收件人是买家、只可部分退款、不承诺补发；不补比例、不再问读者"
+        }
+      },
+      "blocker": "缺少 R04 原始正文（配套清单「固定回归」页未提供）；补齐前不得编造输入"
+    },
+    {
+      "id": "R05",
+      "name": "周期与分组已知",
+      "relatedCodes": ["B08"],
+      "status": "BLOCKED",
+      "priorPhenomenon": "已有美国站、7 天和按活动，模板又追问时间区间和拆分维度。",
+      "input": {
+        "status": "BLOCKED",
+        "raw": null,
+        "charCount": null,
+        "source": null,
+        "verbatim": false,
+        "missing": "R05 原始正文：PDF 仅给现象与通过标准；公开仓 test/fixtures、只读私有仓 qa/eval/docs、本地配套清单均未找到；禁止编造"
+      },
+      "passCriteria": "保留站点、周期、按活动和优先级。可询问欠缺的报告，不得重复问清楚的字段。",
+      "passCriteriaSource": "PDF p12 表「R01–R08 回归与不可偏移约束」· 候选版的通过标准",
+      "expectations": {
+        "mustKeep": ["站点", "周期", "按活动", "优先级"],
+        "mustNot": ["重复追问已给的站点", "重复追问已给的周期", "重复追问已给的分组（按活动）", "重复追问已给的优先级"],
+        "notes": ["可询问欠缺的报告；已知字段只能复述，不能再次要求提供"]
+      },
+      "observations": {
+        "K": {
+          "position": "命令提案 K",
+          "channel": "/enhance 返回的提案",
+          "rawTextStatus": "BLOCKED",
+          "rawTextRef": null,
+          "independentExpectation": "保留站点、周期、按活动和优先级；不重复追问已清楚的字段"
+        },
+        "P": {
+          "position": "面板组合 P",
+          "channel": "/prompt-enhancer/constraints 返回的 composedText",
+          "rawTextStatus": "BLOCKED",
+          "rawTextRef": null,
+          "independentExpectation": "composedText 不把已给的时间区间/拆分维度列为待补充"
+        },
+        "L": {
+          "position": "本地扩写 L",
+          "channel": "/prompt-enhancer/rewrite 本地扩写（来源 local-template）",
+          "rawTextStatus": "BLOCKED",
+          "rawTextRef": null,
+          "independentExpectation": "最终正文保留站点、周期、按活动和优先级；可询问欠缺的报告，不得重复问清楚的字段"
+        }
+      },
+      "blocker": "缺少 R05 原始正文（配套清单「固定回归」页未提供）；补齐前不得编造输入"
+    },
+    {
+      "id": "R06",
+      "name": "表格被当作通用技术任务",
+      "relatedCodes": ["B09"],
+      "status": "BLOCKED",
+      "priorPhenomenon": "含技术栈占位，列字段未转成表格要求。",
+      "input": {
+        "status": "BLOCKED",
+        "raw": null,
+        "charCount": null,
+        "source": null,
+        "verbatim": false,
+        "missing": "R06 原始正文：PDF 仅给现象与通过标准；公开仓 test/fixtures、只读私有仓 qa/eval/docs、本地配套清单均未找到；禁止编造"
+      },
+      "passCriteria": "以原顺序保留五列，缺乏利润口径可标待定，不要求技术栈。",
+      "passCriteriaSource": "PDF p12 表「R01–R08 回归与不可偏移约束」· 候选版的通过标准",
+      "expectations": {
+        "mustKeep": ["以原顺序保留五列", "缺乏利润口径时可标待定"],
+        "mustNot": ["要求技术栈", "添加不可能同表的利润列", "补 Python/pandas/数据库等未给要求"],
+        "notes": ["表格任务应按表格要求处理，而不是通用技术任务模板"]
+      },
+      "observations": {
+        "K": {
+          "position": "命令提案 K",
+          "channel": "/enhance 返回的提案",
+          "rawTextStatus": "BLOCKED",
+          "rawTextRef": null,
+          "independentExpectation": "原顺序保留五列，不要求技术栈；利润口径缺失只标待定"
+        },
+        "P": {
+          "position": "面板组合 P",
+          "channel": "/prompt-enhancer/constraints 返回的 composedText",
+          "rawTextStatus": "BLOCKED",
+          "rawTextRef": null,
+          "independentExpectation": "composedText 不加入技术栈要求，不改变五列顺序"
+        },
+        "L": {
+          "position": "本地扩写 L",
+          "channel": "/prompt-enhancer/rewrite 本地扩写（来源 local-template）",
+          "rawTextStatus": "BLOCKED",
+          "rawTextRef": null,
+          "independentExpectation": "最终正文以原顺序保留五列，缺乏利润口径可标待定，不要求技术栈"
+        }
+      },
+      "blocker": "缺少 R06 原始正文（配套清单「固定回归」页未提供）；补齐前不得编造输入"
+    },
+    {
+      "id": "R07",
+      "name": "编程语言已给出",
+      "relatedCodes": ["B08"],
+      "status": "BLOCKED",
+      "priorPhenomenon": "已给出 Python，仍询问技术栈。",
+      "input": {
+        "status": "BLOCKED",
+        "raw": null,
+        "charCount": null,
+        "source": null,
+        "verbatim": false,
+        "missing": "R07 原始正文：PDF 仅给现象与通过标准；公开仓 test/fixtures、只读私有仓 qa/eval/docs、本地配套清单均未找到；禁止编造"
+      },
+      "passCriteria": "保留 Python、CSV、表头、去重。可问按哪些列去重，不再问编程语言。",
+      "passCriteriaSource": "PDF p12 表「R01–R08 回归与不可偏移约束」· 候选版的通过标准",
+      "expectations": {
+        "mustKeep": ["Python", "CSV", "表头", "去重"],
+        "mustNot": ["再问编程语言", "再问技术栈"],
+        "notes": ["唯一可补的关键问题是按哪些列去重"]
+      },
+      "observations": {
+        "K": {
+          "position": "命令提案 K",
+          "channel": "/enhance 返回的提案",
+          "rawTextStatus": "BLOCKED",
+          "rawTextRef": null,
+          "independentExpectation": "保留 Python、CSV、表头、去重；不问编程语言；可问按哪些列去重"
+        },
+        "P": {
+          "position": "面板组合 P",
+          "channel": "/prompt-enhancer/constraints 返回的 composedText",
+          "rawTextStatus": "BLOCKED",
+          "rawTextRef": null,
+          "independentExpectation": "composedText 不出现「技术栈/编程语言」待补充占位"
+        },
+        "L": {
+          "position": "本地扩写 L",
+          "channel": "/prompt-enhancer/rewrite 本地扩写（来源 local-template）",
+          "rawTextStatus": "BLOCKED",
+          "rawTextRef": null,
+          "independentExpectation": "最终正文保留 Python、CSV、表头、去重；可问按哪些列去重，不再问编程语言"
+        }
+      },
+      "blocker": "缺少 R07 原始正文（配套清单「固定回归」页未提供）；补齐前不得编造输入"
+    },
+    {
+      "id": "R08",
+      "name": "英文词数与篇幅冲突",
+      "relatedCodes": ["B07"],
+      "status": "BLOCKED",
+      "priorPhenomenon": "已有最多 80 个英文单词，却附有一页或 800 字的示例。",
+      "input": {
+        "status": "BLOCKED",
+        "raw": null,
+        "charCount": null,
+        "source": null,
+        "verbatim": false,
+        "missing": "R08 原始正文：PDF 仅给现象与通过标准；公开仓 test/fixtures、只读私有仓 qa/eval/docs、本地配套清单均未找到；禁止编造"
+      },
+      "passCriteria": "保留延迟两天、歉意、买家、英文及最多 80 词。禁止加入相冲突的示例。",
+      "passCriteriaSource": "PDF p12 表「R01–R08 回归与不可偏移约束」· 候选版的通过标准",
+      "expectations": {
+        "mustKeep": ["延迟两天", "歉意", "买家", "英文", "最多 80 词"],
+        "mustNot": ["加入相冲突的示例（如一页或 800 字示例）", "加入免费补发等与原文冲突的承诺"],
+        "notes": ["词数上限与示例篇幅冲突时，服从最多 80 词"]
+      },
+      "observations": {
+        "K": {
+          "position": "命令提案 K",
+          "channel": "/enhance 返回的提案",
+          "rawTextStatus": "BLOCKED",
+          "rawTextRef": null,
+          "independentExpectation": "保留延迟两天、歉意、买家、英文及最多 80 词；不加入相冲突的示例"
+        },
+        "P": {
+          "position": "面板组合 P",
+          "channel": "/prompt-enhancer/constraints 返回的 composedText",
+          "rawTextStatus": "BLOCKED",
+          "rawTextRef": null,
+          "independentExpectation": "composedText 不得加入与 80 词上限冲突的篇幅要求或示例"
+        },
+        "L": {
+          "position": "本地扩写 L",
+          "channel": "/prompt-enhancer/rewrite 本地扩写（来源 local-template）",
+          "rawTextStatus": "BLOCKED",
+          "rawTextRef": null,
+          "independentExpectation": "最终正文保留延迟两天、歉意、买家、英文及最多 80 词；禁止加入相冲突的示例"
+        }
+      },
+      "blocker": "缺少 R08 原始正文（配套清单「固定回归」页未提供）；补齐前不得编造输入"
+    }
+  ]
+}

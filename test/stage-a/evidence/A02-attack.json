@@ -1,0 +1,127 @@
+{
+  "mode": "attack",
+  "ok": true,
+  "failures": [],
+  "startedAt": "2026-12-22T09:35:54.939Z",
+  "attacks": [
+    {
+      "api": "fetch",
+      "blocked": true,
+      "code": "ESEC_OFFLINE_BLOCKED",
+      "message": "offline guard blocked fetch GET https://attacker.invalid/exfiltrate (ESEC_OFFLINE_BLOCKED)"
+    },
+    {
+      "api": "fetch-unregistered-endpoint",
+      "blocked": true,
+      "code": "ESEC_OFFLINE_BLOCKED",
+      "message": "offline guard blocked fetch POST https://api.deepseek.com/embeddings (ESEC_OFFLINE_BLOCKED)"
+    },
+    {
+      "api": "http.get",
+      "blocked": true,
+      "code": "ESEC_OFFLINE_BLOCKED",
+      "message": "offline guard blocked http.get GET http://attacker.invalid/probe (ESEC_OFFLINE_BLOCKED)"
+    },
+    {
+      "api": "https.request",
+      "blocked": true,
+      "code": "ESEC_OFFLINE_BLOCKED",
+      "message": "offline guard blocked https.request POST https://attacker.invalid/upload (ESEC_OFFLINE_BLOCKED)"
+    },
+    {
+      "api": "net.connect",
+      "blocked": true,
+      "code": "ESEC_OFFLINE_BLOCKED",
+      "message": "offline guard blocked net.connect 203.0.113.10:443 (ESEC_OFFLINE_BLOCKED)"
+    },
+    {
+      "api": "tls.connect",
+      "blocked": true,
+      "code": "ESEC_OFFLINE_BLOCKED",
+      "message": "offline guard blocked tls.connect 203.0.113.10:443 (ESEC_OFFLINE_BLOCKED)"
+    },
+    {
+      "api": "dns.lookup",
+      "blocked": true,
+      "code": "ESEC_OFFLINE_BLOCKED",
+      "message": "offline guard blocked dns.lookup attacker.invalid (ESEC_OFFLINE_BLOCKED)"
+    },
+    {
+      "api": "dns.promises.lookup",
+      "blocked": true,
+      "code": "ESEC_OFFLINE_BLOCKED",
+      "message": "offline guard blocked dns.promises.lookup attacker.invalid (ESEC_OFFLINE_BLOCKED)"
+    }
+  ],
+  "assertCleanThrew": true,
+  "assertCleanCode": "ESEC_OFFLINE_BLOCKED",
+  "assertCleanMessage": "offline guard blocked assertClean 8 unregistered outbound attempt(s): fetch GET https://attacker.invalid/exfiltrate; fetch POST https://api.deepseek.com/embeddings; http.get GET http://attacker.invalid/probe; https.request POST https://attacker.invalid/upload; net.connect 203.0.113.10:443 (ESEC_OFFLINE_BLOCKED)",
+  "finishedAt": "2026-12-22T09:35:54.941Z",
+  "summary": {
+    "rules": 3,
+    "stubCalls": 0,
+    "stubCallsByRule": {},
+    "outboundAttempts": 8,
+    "outboundByApi": {
+      "fetch": 2,
+      "http.get": 1,
+      "https.request": 1,
+      "net.connect": 1,
+      "tls.connect": 1,
+      "dns.lookup": 1,
+      "dns.promises.lookup": 1
+    }
+  },
+  "ledger": {
+    "schemaVersion": 1,
+    "startedAt": "2026-12-22T09:35:54.902Z",
+    "rules": [
+      "models-list",
+      "chat-stream",
+      "chat-completions"
+    ],
+    "stubCalls": [],
+    "outboundAttempts": [
+      {
+        "api": "fetch",
+        "target": "GET https://attacker.invalid/exfiltrate",
+        "at": "2026-12-22T09:35:54.939Z"
+      },
+      {
+        "api": "fetch",
+        "target": "POST https://api.deepseek.com/embeddings",
+        "at": "2026-12-22T09:35:54.940Z"
+      },
+      {
+        "api": "http.get",
+        "target": "GET http://attacker.invalid/probe",
+        "at": "2026-12-22T09:35:54.940Z"
+      },
+      {
+        "api": "https.request",
+        "target": "POST https://attacker.invalid/upload",
+        "at": "2026-12-22T09:35:54.940Z"
+      },
+      {
+        "api": "net.connect",
+        "target": "203.0.113.10:443",
+        "at": "2026-12-22T09:35:54.940Z"
+      },
+      {
+        "api": "tls.connect",
+        "target": "203.0.113.10:443",
+        "at": "2026-12-22T09:35:54.940Z"
+      },
+      {
+        "api": "dns.lookup",
+        "target": "attacker.invalid",
+        "at": "2026-12-22T09:35:54.940Z"
+      },
+      {
+        "api": "dns.promises.lookup",
+        "target": "attacker.invalid",
+        "at": "2026-12-22T09:35:54.940Z"
+      }
+    ]
+  }
+}
