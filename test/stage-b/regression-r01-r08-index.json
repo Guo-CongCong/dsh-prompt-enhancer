@@ -3,8 +3,8 @@
   "recordId": "B0-regression-r01-r08-index",
   "source": {
     "path": "test/stage-a/regression-r01-r08.json",
-    "sha256": "2fa5bc3b12c73c07c37761de71d8e140da8be8e6f6151718436a819edcc866fe",
-    "bytes": 26403,
+    "sha256": "d500de190c6d8502171918e820fb1eb4f1cad2d156e0626fc193bdb5275a655c",
+    "bytes": 25932,
     "recordId": "A04",
     "status": "PASS"
   },

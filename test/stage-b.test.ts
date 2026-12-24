@@ -8,6 +8,8 @@ import { fileURLToPath } from 'node:url';
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const FIXTURE_DIR = join(ROOT, 'test', 'stage-b');
 const sha256 = (value: string) => createHash('sha256').update(value, 'utf8').digest('hex');
+const normalizeLf = (value: string) => value.replace(/\r\n/g, '\n');
+const sha256Lf = (value: string) => sha256(normalizeLf(value));
 const readText = (path: string) => readFileSync(path, 'utf8');
 const readJson = (path: string) => JSON.parse(readText(path)) as any;
 
@@ -76,7 +78,8 @@ test('B0 audit：B01–B10 齐全且结构、波次与汇总同口径', () => {
 test('B0 回归索引：只读引用 R01–R08，源文件与逐题 hash 可解析且未改写', () => {
   assert.equal(regIndex.schemaVersion, 1);
   assert.equal(regIndex.source.path, 'test/stage-a/regression-r01-r08.json');
-  assert.equal(regIndex.source.sha256, sha256(regSourceText));
+  assert.equal(regIndex.source.sha256, sha256Lf(regSourceText));
+  assert.equal(regIndex.source.bytes, Buffer.byteLength(normalizeLf(regSourceText), 'utf8'));
   assert.equal(regIndex.source.recordId, regSource.recordId);
   assert.equal(regIndex.source.status, regSource.status);
   assert.equal(regIndex.items.length, 8);
@@ -88,10 +91,10 @@ test('B0 回归索引：只读引用 R01–R08，源文件与逐题 hash 可解�
     assert.equal(item.id, source.id);
     assert.equal(item.sourcePointer, `items[${index}]`);
     assert.equal(item.inputRawRef, `items[${index}].input.raw`);
-    assert.equal(item.inputRawSha256, sha256(source.input.raw));
-    assert.equal(item.passCriteriaSha256, sha256(source.passCriteria));
+    assert.equal(item.inputRawSha256, sha256Lf(source.input.raw));
+    assert.equal(item.passCriteriaSha256, sha256Lf(source.passCriteria));
     assert.equal(item.passCriteria, source.passCriteria);
-    assert.equal(item.charCount, source.input.raw.length);
+    assert.equal(item.charCount, normalizeLf(source.input.raw).length);
     assert.match(item.inputRawSha256, /^[0-9a-f]{64}$/);
     assert.match(item.passCriteriaSha256, /^[0-9a-f]{64}$/);
     assert.ok(Array.isArray(item.relatedCodes) && item.relatedCodes.length > 0);
@@ -339,16 +342,16 @@ test('B0 基线：0.53.38 干净构建、0 模型/0 外连、无本机路径', (
   assert.equal(baseline.baseline.gitShaFull, audit.baseline.commit);
   assert.equal(baseline.baseline.dirty, false);
   assert.equal(baseline.baseline.buildVersion, '0.53.38+ac6b92c');
-  assert.equal(baseline.sources.auditSha256, sha256(readText(join(FIXTURE_DIR, 'b0-audit.json'))));
+  assert.equal(baseline.sources.auditSha256, sha256Lf(readText(join(FIXTURE_DIR, 'b0-audit.json'))));
   assert.equal(
     baseline.sources.regressionIndexSha256,
-    sha256(readText(join(FIXTURE_DIR, 'regression-r01-r08-index.json'))),
+    sha256Lf(readText(join(FIXTURE_DIR, 'regression-r01-r08-index.json'))),
   );
   assert.equal(
     baseline.sources.positionMatrixSha256,
-    sha256(readText(join(FIXTURE_DIR, 'position-matrix.json'))),
+    sha256Lf(readText(join(FIXTURE_DIR, 'position-matrix.json'))),
   );
-  assert.equal(baseline.sources.stageARegressionSha256, sha256(regSourceText));
+  assert.equal(baseline.sources.stageARegressionSha256, sha256Lf(regSourceText));
   assert.equal(baseline.counters.modelCalls, 0);
   assert.equal(baseline.counters.outboundAttempts, 0);
   assert.equal(baseline.counters.stubCalls, 0);

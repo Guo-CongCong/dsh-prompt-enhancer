@@ -23,6 +23,8 @@ import net from 'node:net';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const sha256 = (value) => createHash('sha256').update(value, 'utf8').digest('hex');
+const normalizeLf = (value) => value.replace(/\r\n/g, '\n');
+const sha256Lf = (value) => sha256(normalizeLf(value));
 const readJson = (path) => JSON.parse(readFileSync(path, 'utf8'));
 const writeJson = (path, value) => {
   mkdirSync(dirname(path), { recursive: true });
@@ -51,7 +53,7 @@ if (buildInfo.buildVersion !== `0.53.38+${expectedSha7}`) throw new Error(`基�
 const regSourcePath = join(ROOT, 'test', 'stage-a', 'regression-r01-r08.json');
 const regSourceText = readFileSync(regSourcePath, 'utf8');
 const regSource = JSON.parse(regSourceText);
-if (sha256(regSourceText) !== regIndex.source.sha256) throw new Error('R01–R08 源文件 SHA256 与索引不一致');
+if (sha256Lf(regSourceText) !== regIndex.source.sha256) throw new Error('R01–R08 源文件 SHA256 与索引不一致');
 if (regSource.items.length !== 8 || regIndex.items.length !== 8) throw new Error('R01–R08 必须恰为 8 条');
 if (matrix.inputs.length !== 30 || matrix.cells.length !== 90) throw new Error('位置矩阵必须为 30 条输入 / 90 格');
 
@@ -59,8 +61,8 @@ const inputs = [];
 for (const [index, item] of regSource.items.entries()) {
   const meta = regIndex.items[index];
   if (meta.id !== item.id) throw new Error(`R 索引顺序不一致：${meta.id} != ${item.id}`);
-  if (sha256(item.input.raw) !== meta.inputRawSha256) throw new Error(`${item.id} input.raw hash 不一致`);
-  if (sha256(item.passCriteria) !== meta.passCriteriaSha256) throw new Error(`${item.id} passCriteria hash 不一致`);
+  if (sha256Lf(item.input.raw) !== meta.inputRawSha256) throw new Error(`${item.id} input.raw hash 不一致`);
+  if (sha256Lf(item.passCriteria) !== meta.passCriteriaSha256) throw new Error(`${item.id} passCriteria hash 不一致`);
   inputs.push({
     group: 'regression',
     id: item.id,
@@ -579,10 +581,10 @@ const baseline = {
   builtAt: buildInfo.builtAt,
 };
 const sources = {
-  auditSha256: sha256(readFileSync(join(ROOT, 'test', 'stage-b', 'b0-audit.json'), 'utf8')),
-  regressionIndexSha256: sha256(readFileSync(join(ROOT, 'test', 'stage-b', 'regression-r01-r08-index.json'), 'utf8')),
-  positionMatrixSha256: sha256(readFileSync(join(ROOT, 'test', 'stage-b', 'position-matrix.json'), 'utf8')),
-  stageARegressionSha256: sha256(regSourceText),
+  auditSha256: sha256Lf(readFileSync(join(ROOT, 'test', 'stage-b', 'b0-audit.json'), 'utf8')),
+  regressionIndexSha256: sha256Lf(readFileSync(join(ROOT, 'test', 'stage-b', 'regression-r01-r08-index.json'), 'utf8')),
+  positionMatrixSha256: sha256Lf(readFileSync(join(ROOT, 'test', 'stage-b', 'position-matrix.json'), 'utf8')),
+  stageARegressionSha256: sha256Lf(regSourceText),
 };
 const environment = {
   nodeVersion: process.version,

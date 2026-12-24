@@ -21,9 +21,9 @@
   },
   "sources": {
     "auditSha256": "19e9533b981d11c745718b16b1afadf084f5ff41c37ba72fbd5691595fec5e0b",
-    "regressionIndexSha256": "166765469c4f97755a83165ec85d78ac014a628490d5c07fdcc5e64e0d1debbf",
+    "regressionIndexSha256": "dfe27232fcf03d8286b1a97e60ec25f278914337220fdbef2c3d0500c2073290",
     "positionMatrixSha256": "b18fd7096eeec085d0b1fc8cd3d62bf236ce8c0f3bbe3285905013fb0ee69b0f",
-    "stageARegressionSha256": "2fa5bc3b12c73c07c37761de71d8e140da8be8e6f6151718436a819edcc866fe"
+    "stageARegressionSha256": "d500de190c6d8502171918e820fb1eb4f1cad2d156e0626fc193bdb5275a655c"
   },
   "counters": {
     "modelCalls": 0,
