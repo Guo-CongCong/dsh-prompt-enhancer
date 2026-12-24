@@ -274,9 +274,49 @@ export interface DeliveryCheckInput extends DeliveryCheckOptions {
   body?: string;
 }
 
-const NEG_MARKERS = /(?:不得|不能|不要|不可|不应|不准|严禁|切勿|避免|禁止|无需|无须|不允许|不支持|不承诺|不默认|不再|不写|不附|不添加|不自行|不改写|不覆盖|不增删|不额外|不机械|不编造|不追加|不猜|不改变|不新增|不含|不包括|未|勿|别|no\s+|never\s+|do not\s+|don't\s+|without\s+)/i;
+const NEG_MARKERS = /(?:不得|不能|不要|不需要|不必|不用|不可|不应|不准|严禁|切勿|避免|禁止|无需|无须|不允许|不支持|不承诺|不默认|不再|不写|不附|不添加|不自行|不改写|不覆盖|不增删|不额外|不机械|不编造|不追加|不猜|不改变|不新增|不含|不包括|未|勿|别|no\s+|never\s+|do not\s+|don't\s+|without\s+)/i;
 const HEDGE_RE = /(?:大概|大约|约莫|约\s*\d|左右|视情况|酌情|看情况|如有需要|有必要时|可能|也许|尽量|尽可能|通常|一般)/;
 const STRONG_NEG = /(?:不得|不能|不要|禁止|不可|不应|不准|严禁|切勿|禁止|避免|只|仅|必须|务必|只能)/;
+
+// B3-fix：语言标签别名组，避免“中文”与模板输出 Chinese 逐字比较造成误阻断。
+const LANGUAGE_ALIAS_GROUPS: string[][] = [
+  ['zh', 'cn', '中文', '汉语', '漢語', '简体', '繁体', '繁體', '簡體', '简体中文', '繁体中文', '繁體中文', '簡體中文', 'chinese', 'mandarin'],
+  ['en', '英文', '英语', '英語', 'english'],
+  ['ja', 'jp', '日文', '日语', '日語', '日本語', 'japanese'],
+  ['fr', '法文', '法语', '法語', 'français', 'francais', 'french'],
+  ['de', '德文', '德语', '德語', 'deutsch', 'german'],
+  ['es', '西班牙文', '西班牙语', '西班牙語', 'español', 'espanol', 'spanish'],
+  ['ko', '韩文', '韩语', '韓語', '한국어', 'korean'],
+];
+
+function languageKnownSatisfied(value: string, finalNorm: string, finalCompact: string): boolean {
+  const probe = normDeliveryText(value).trim();
+  const group = LANGUAGE_ALIAS_GROUPS.find((aliases) =>
+    aliases.some((alias) => alias === probe || probe.includes(alias) || alias.includes(probe)),
+  );
+  if (!group) {
+    const compactValue = compactDeliveryText(value);
+    return compactValue.length > 0 && finalCompact.includes(compactValue);
+  }
+  return group.some((alias) => {
+    if (/[\u4e00-\u9fff]/.test(alias)) return finalCompact.includes(compactDeliveryText(alias));
+    const lowered = alias.toLowerCase();
+    if (lowered.length <= 2) {
+      return new RegExp(`(?:^|[^a-z])${escapeRe(lowered)}(?:[^a-z]|$)`, 'i').test(finalNorm);
+    }
+    return new RegExp(`(?:^|[^a-z])${escapeRe(lowered)}(?:[^a-z]|$)`, 'i').test(finalNorm);
+  });
+}
+
+function isNegatedNear(before: string, after: string): boolean {
+  return (
+    NEG_MARKERS.test(before) ||
+    NEG_MARKERS.test(after) ||
+    /不$/.test(before) ||
+    /^不/.test(after) ||
+    /(?:被禁止|不允许|不被允许|不予)/.test(after)
+  );
+}
 
 function normDeliveryText(text: string): string {
   return String(text ?? '')
@@ -288,6 +328,10 @@ function normDeliveryText(text: string): string {
 
 function compactDeliveryText(text: string): string {
   return normDeliveryText(text)
+    // B3-fix：改述等价归一（附带→附、并列枚举连接词等价）。
+    .replace(/附带/g, '附')
+    .replace(/(?<=[^\s，。；;、,和与及]{2})\s*(?:以及|和|与|及)\s*(?=[^\s，。；;、,和与及]{2})/g, '')
+    .replace(/(?<=[a-z0-9%])\s+(?:以及|和|与|及)\s+(?=[a-z0-9%])/g, '')
     .replace(/\s+/g, '')
     .replace(/[，。；：:、,!?！？"'“”‘’`（）()\[\]【】「」『』《》<>·…—–-]/g, '');
 }
@@ -308,7 +352,7 @@ function enumItemsOf(piece: string): string[] {
   return piece
     .replace(/^(?:请|把|将)?(?:按顺序保留|原顺序保留|只保留|保留|包含|列出)[：:\s]*/u, '')
     .replace(/(?:这|共)?\s*[一二两三四五六七八九十\d]+\s*列$/u, '')
-    .split(/\s*、\s*/)
+    .split(/\s*(?:、|以及|和|与|及)\s*/)
     .map((item) => item.replace(/^[“”"'‘’]+|[“”"'‘’]+$/g, '').trim())
     .filter((item) => item.length > 0 && !/^(?:这|共)?[一二两三四五六七八九十\d]+列$/.test(item));
 }
@@ -659,22 +703,33 @@ function evaluateHardRequirement(req: HardRequirement, finalNorm: string, finalC
     }
   }
 
-  // 9) 否定方向核对：必须保留否定且作用到正确对象
+  // 9) 否定方向核对：必须保留否定且作用到正确对象（支持改述、倒装与单字“不”）
   if (isNeg) {
     const rawAnchors = splitDeliverySegments(clause)
-      .map((segment) => segment.replace(/^(?:也|并且|且|但)?(?:不得|不能|不要|禁止|不可|不应|不准|严禁|切勿|避免)/u, '').trim())
+      .map((segment) => segment.replace(/^(?:也|并且|且|但)?(?:不得|不能|不要|禁止|不可|不应|不准|严禁|切勿|避免|无需|无须|请勿)/u, '').trim())
       .filter((segment) => compactDeliveryText(segment).length >= 2);
     const anchor = negativeAnchorOf(clause) || (rawAnchors[0] ?? '');
-    const compactFinalNoSpace = finalNorm.replace(/\s+/g, '');
     const compactAnchor = compactDeliveryText(anchor);
     if (compactAnchor.length === 0) {
       return { ...base, id: `req-${req.id}`, actual: '（空）', verdict: 'missing', evidence: '否定约束对象为空' };
     }
     const anchors = uniq([compactAnchor, ...rawAnchors.map((item) => compactDeliveryText(item)).filter((item) => item.length >= 2 && !/^(?:请|务必)/.test(item))]);
+    const stripAction = (value: string): string =>
+      value.replace(
+        /^(?:暂停|停止|附|添加|增加|删除|修改|更改|覆盖|包含|承诺|提供|输出|写入|保留|使用|打开|关闭|发送|发布|上传|下载|调用|创建|新建|取消|调整|变动|提高|降低|减少)/u,
+        '',
+      );
+    const objectCandidates = uniq(
+      [
+        compactDeliveryText(object),
+        compactDeliveryText(stripAction(anchor)),
+        ...rawAnchors.map((item) => compactDeliveryText(stripAction(item))),
+      ].filter((item) => item.length >= 2),
+    );
     let foundAnchor = '';
     let foundIndex = -1;
     for (const candidate of anchors) {
-      const hit = compactFinalNoSpace.indexOf(candidate);
+      const hit = finalCompact.indexOf(candidate);
       if (hit >= 0) {
         foundAnchor = candidate;
         foundIndex = hit;
@@ -682,10 +737,10 @@ function evaluateHardRequirement(req: HardRequirement, finalNorm: string, finalC
       }
     }
     if (foundIndex >= 0) {
-      const before = compactFinalNoSpace.slice(Math.max(0, foundIndex - 18), foundIndex);
-      const after = compactFinalNoSpace.slice(foundIndex + foundAnchor.length, foundIndex + foundAnchor.length + 10);
+      const before = finalCompact.slice(Math.max(0, foundIndex - 18), foundIndex);
+      const after = finalCompact.slice(foundIndex + foundAnchor.length, foundIndex + foundAnchor.length + 10);
       const near = `${before}${foundAnchor}${after}`;
-      const negated = NEG_MARKERS.test(before) || NEG_MARKERS.test(after) || /(?:被禁止|不允许|不被允许|不予)/.test(after);
+      const negated = isNegatedNear(before, after);
       if (negated) {
         if (HEDGE_RE.test(near)) {
           return { ...base, id: `req-${req.id}`, actual: near, verdict: 'ambiguous', evidence: '否定约束附近出现模糊限定' };
@@ -698,6 +753,27 @@ function evaluateHardRequirement(req: HardRequirement, finalNorm: string, finalC
         actual: near,
         verdict: 'conflict',
         evidence: `否定方向反转：${anchor} 未被否定限定`,
+      };
+    }
+    // 倒装/改述（如“示例不要附”“清仓款不得暂停”）：对象仍在且附近有否定词
+    for (const objectCandidate of objectCandidates) {
+      const hit = finalCompact.indexOf(objectCandidate);
+      if (hit < 0) continue;
+      const before = finalCompact.slice(Math.max(0, hit - 12), hit);
+      const after = finalCompact.slice(hit + objectCandidate.length, hit + objectCandidate.length + 12);
+      const near = `${before}${objectCandidate}${after}`;
+      if (isNegatedNear(before, after)) {
+        if (HEDGE_RE.test(near)) {
+          return { ...base, id: `req-${req.id}`, actual: near, verdict: 'ambiguous', evidence: '否定约束附近出现模糊限定' };
+        }
+        return { ...base, id: `req-${req.id}`, actual: near, verdict: 'satisfied', evidence: `否定方向保留（改述或倒装）：${objectCandidate}` };
+      }
+      return {
+        ...base,
+        id: `req-${req.id}`,
+        actual: near,
+        verdict: 'conflict',
+        evidence: `否定方向反转：${objectCandidate} 未被否定限定`,
       };
     }
     // 锚点未出现：通用“不添加原文没有的内容”可覆盖“不得自行添加/承诺某类内容”
@@ -713,15 +789,39 @@ function evaluateHardRequirement(req: HardRequirement, finalNorm: string, finalC
     };
   }
 
-  // 10) 主约束句丢失：检查对象是否仍在，区分“缺对象”与“缺约束”
+  // 10) 主约束句未逐字命中：对象仍在时区分“改述保留”与“真正缺失约束”
   const objectCompact = compactDeliveryText(object);
-  if (objectCompact.length >= 2 && finalCompact.includes(objectCompact)) {
+  const objectIndex = objectCompact.length >= 2 ? finalCompact.indexOf(objectCompact) : -1;
+  if (objectIndex >= 0) {
+    const beforeObject = finalCompact.slice(Math.max(0, objectIndex - 12), objectIndex);
+    if (NEG_MARKERS.test(beforeObject) || /不$/.test(beforeObject)) {
+      return {
+        ...base,
+        id: `req-${req.id}`,
+        actual: `${beforeObject}${objectCompact}`,
+        verdict: 'conflict',
+        evidence: `正向要求被否定反转：${object}`,
+      };
+    }
+    const compactClause = compactDeliveryText(clause);
+    const modalOnly = ['必须', '务必', '请', '需要', '需', '要', '应', '应该'].some(
+      (modal) => compactClause === `${modal}${objectCompact}`,
+    );
+    if (modalOnly) {
+      return {
+        ...base,
+        id: `req-${req.id}`,
+        actual: `${objectCompact}`,
+        verdict: 'satisfied',
+        evidence: `改述等价：要求动作与对象保留（省略强制性词 ${clause.replace(object, '').trim() || '必须'}）`,
+      };
+    }
     return {
       ...base,
       id: `req-${req.id}`,
-      actual: `对象「${object}」出现，但要求句未完整保留`,
-      verdict: 'missing',
-      evidence: `缺少要求：${clause}`,
+      actual: `对象「${object}」保留，要求句已改述`,
+      verdict: 'ambiguous',
+      evidence: `对象保留但要求句未逐字命中，转人工复核：${clause}`,
     };
   }
   if (mainClause !== clause) {
@@ -1069,7 +1169,10 @@ export function checkDeliveryConstraints(
     for (const [key, value] of knownEntries) {
       if (!value || value.trim().length === 0) continue;
       const compactValue = compactDeliveryText(value);
-      const found = compactValue.length > 0 && finalCompact.includes(compactValue);
+      const found =
+        key === 'language'
+          ? languageKnownSatisfied(value, finalNorm, finalCompact)
+          : compactValue.length > 0 && finalCompact.includes(compactValue);
       items.push({
         id: `known-${key}`,
         requirementId: `known.${key}`,
