@@ -589,6 +589,103 @@ function impliedLinkedTail(req: HardRequirement): string {
   return compactDeliveryText(tail).length >= 2 ? tail : '';
 }
 
+function stripLinkedTailAction(value: string): string {
+  return value.replace(
+    /^(?:暂停|停止|附|添加|增加|删除|修改|更改|覆盖|包含|承诺|提供|输出|写入|保留|使用|打开|关闭|发送|发布|上传|下载|调用|创建|新建|取消|调整|变动|提高|降低|减少)/u,
+    '',
+  );
+}
+
+// B3-fix-3（A-58 F1）：只接受与尾句同长度、共享内容足够且非“更短有序子序列”的同义改述窗口；
+// 窗口必须起自分句边界、连接词或否定词之后，避免把“并参活动”“留表头……”这类跨边界窗口当成改述。
+function isLinkedTailParaphraseAt(
+  tailCompact: string,
+  finalCompact: string,
+  finalNorm: string,
+  compactInfo: CompactDeliveryMap,
+  start: number,
+): boolean {
+  const length = tailCompact.length;
+  if (length < 2 || start < 0 || start + length > finalCompact.length) return false;
+  if (finalCompact[start] === '并' || finalCompact[start] === '且') return false;
+  if (start > 0) {
+    const origStart = compactInfo.map[start] ?? 0;
+    const prevNorm = finalNorm[origStart - 1] ?? '';
+    const prevCompact = finalCompact[start - 1] ?? '';
+    const prefixCompact = finalCompact.slice(Math.max(0, start - 8), start);
+    const atBoundary = !prevNorm || CLAUSE_BOUNDARY_RE.test(prevNorm) || /\s/.test(prevNorm);
+    const afterConnector =
+      prevCompact === '并' || prevCompact === '且' || prefixCompact.endsWith('同时') || prefixCompact.endsWith('以及');
+    const afterNegation = NEG_MARKERS.test(prefixCompact) || /不$/.test(prefixCompact);
+    if (!atBoundary && !afterConnector && !afterNegation) return false;
+  }
+  const origStart = compactInfo.map[start] ?? 0;
+  const origEnd = compactInfo.endMap[start + length - 1] ?? origStart;
+  if (CLAUSE_BOUNDARY_RE.test(finalNorm.slice(origStart, origEnd))) return false;
+  let same = 0;
+  for (let i = 0; i < length; i++) {
+    if (finalCompact[start + i] === tailCompact[i]) same++;
+  }
+  const diff = length - same;
+  if (diff <= 0 || diff > 2) return false;
+  return same >= Math.max(2, Math.ceil(length / 2));
+}
+
+interface LinkedTailCheck {
+  verdict: 'ok' | 'ambiguous' | 'conflict' | 'missing';
+  actual: string;
+  evidence: string;
+}
+
+// B3-fix-3（A-58 F1/F2）：尾句逐字命中查极性；同义改述（同长度、非同序子序列）转 ambiguous；
+// 缺字/漏字或尾句实质丢失保持 missing/conflict；正向尾句被否定与否定尾句丢失否定均 conflict。
+function checkLinkedTail(
+  tail: string,
+  finalNorm: string,
+  finalCompact: string,
+  compactInfo: CompactDeliveryMap,
+): LinkedTailCheck {
+  const tailCompact = compactDeliveryText(tail);
+  if (tailCompact.length < 2) return { verdict: 'ok', actual: '', evidence: '' };
+  if (NEG_MARKERS.test(tailCompact)) {
+    const anchor = negativeAnchorOf(tail);
+    const candidates = uniq(
+      [compactDeliveryText(anchor), compactDeliveryText(stripLinkedTailAction(anchor))].filter((item) => item.length >= 2),
+    );
+    for (const candidate of candidates) {
+      const hit = finalCompact.indexOf(candidate);
+      if (hit < 0) continue;
+      const context = negationContextAt(finalNorm, compactInfo, hit, candidate.length);
+      if (isNegatedNear(context.before, context.after)) {
+        return { verdict: 'ok', actual: context.near, evidence: `并列尾句否定方向保留：${tail}` };
+      }
+      return { verdict: 'conflict', actual: context.near, evidence: `并列尾句否定方向丢失：${tail}` };
+    }
+    return { verdict: 'missing', actual: '未找到并列尾句', evidence: `附加并列要求丢失：${tail}` };
+  }
+  const literalHit = finalCompact.indexOf(tailCompact);
+  if (literalHit >= 0) {
+    const context = negationContextAt(finalNorm, compactInfo, literalHit, tailCompact.length);
+    if (isNegatedNear(context.before, context.after)) {
+      return { verdict: 'conflict', actual: context.near, evidence: `并列尾句被否定反转：${tail}` };
+    }
+    return { verdict: 'ok', actual: context.near, evidence: `并列尾句保留：${tail}` };
+  }
+  let negatedContext: ClauseNegationContext | null = null;
+  for (let start = 0; start + tailCompact.length <= finalCompact.length; start++) {
+    if (!isLinkedTailParaphraseAt(tailCompact, finalCompact, finalNorm, compactInfo, start)) continue;
+    const context = negationContextAt(finalNorm, compactInfo, start, tailCompact.length);
+    if (!isNegatedNear(context.before, context.after)) {
+      return { verdict: 'ambiguous', actual: context.near, evidence: `并列尾句同义改述，转人工复核：${tail}` };
+    }
+    if (!negatedContext) negatedContext = context;
+  }
+  if (negatedContext) {
+    return { verdict: 'conflict', actual: negatedContext.near, evidence: `并列尾句被否定反转：${tail}` };
+  }
+  return { verdict: 'missing', actual: '未找到并列尾句', evidence: `附加并列要求丢失：${tail}` };
+}
+
 function evaluateHardRequirement(req: HardRequirement, finalNorm: string, finalCompact: string): DeliveryCheckItem {
   const clause = String(req.clause || req.sentence || req.originalSentence || '').trim();
   const object = String(req.object || '').trim() || clause.slice(0, 24);
@@ -677,16 +774,19 @@ function evaluateHardRequirement(req: HardRequirement, finalNorm: string, finalC
   const isNeg = req.direction === 'must_not' || req.negated || NEG_MARKERS.test(clause);
   const values = req.values.length > 0 ? req.values : req.value ? [req.value] : [];
 
-  // F3：并列尾句（如“必须保留表头，并参与活动”中的“参与活动”）同样必须保留，避免词内连接词被删后误放行。
+  // F3：并列尾句（如“必须保留表头，并参与活动”中的“参与活动”）同样必须保留；B3-fix-3 增加同义改述与尾句极性核对。
   const linkedTail = impliedLinkedTail(req);
-  if (linkedTail && !finalCompact.includes(compactDeliveryText(linkedTail))) {
-    return {
-      ...base,
-      id: `req-${req.id}`,
-      actual: finalCompact.includes(compactDeliveryText(clause)) ? clause : '未找到并列尾句',
-      verdict: 'missing',
-      evidence: `附加并列要求丢失：${linkedTail}`,
-    };
+  if (linkedTail) {
+    const tailCheck = checkLinkedTail(linkedTail, finalNorm, finalCompact, compactInfo);
+    if (tailCheck.verdict !== 'ok') {
+      return {
+        ...base,
+        id: `req-${req.id}`,
+        actual: tailCheck.actual,
+        verdict: tailCheck.verdict,
+        evidence: tailCheck.evidence,
+      };
+    }
   }
 
   // 5) 原文/语义覆盖：先做严格与原句核对
