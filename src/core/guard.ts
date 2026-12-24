@@ -584,7 +584,7 @@ function impliedLinkedTail(req: HardRequirement): string {
     .replace(/^[，,]\s*/u, '')
     .replace(/[。；;！!？?]+$/u, '')
     .trim();
-  const match = rest.match(/^(?:并|且|同时)\s*(.+)$/u);
+  const match = rest.match(/^(?:并且|而且|并|且|同时)\s*(.+)$/u);
   const tail = match?.[1]?.trim() ?? '';
   return compactDeliveryText(tail).length >= 2 ? tail : '';
 }
