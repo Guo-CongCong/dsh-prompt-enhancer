@@ -141,6 +141,43 @@ test('B0 位置矩阵：30 条输入、90 格 ID 唯一齐全且 H/M/T 仅移动
   assert.equal(new Set(expectedCellIds).size, 90);
   assert.equal(new Set(matrix.cells.map((item: any) => item.id)).size, 90);
 
+  const frozenInputSha256: Record<string, string> = {
+    'M01-H': 'c212b36d268e03f04e75bbafe6b351c79cec3e9901e92fd24284f52cee0095cb',
+    'M01-M': 'e56df2681e4990a6820614a9636d4d4703f56c83822b5ebafdef54192cad278b',
+    'M01-T': '595cd626adabb28152c7bb75e389211333b0ac88037611da213ede8cb264c807',
+    'M02-H': 'b7c465ccb5bfc0488c6a55dcbe1b20a9b70a4968b0a19b579004958b83126672',
+    'M02-M': 'bd92b2f06da1c53555ef4058772a82d4a1143a8cc6249707a030b92f95cd73b7',
+    'M02-T': 'f73a00e4df126f9aedc2bfdea45e27f852d2b0ec1482e0fb47fddd3e9aeb4526',
+    'M03-H': '5bfb31ad0400e9e7ebd2593ad5acac134194b3cff4ccb6567d03da9532301c23',
+    'M03-M': 'ed1a39c9993bb4b58a2f5f8f3d89b3bd913f6ca55fea6664dd0573623654d0d3',
+    'M03-T': '51dfafcf68cd38769c7d32240a134815cd1531021a90d5a051f3acfde8ea1c95',
+    'M04-H': 'e6aa4daef37d10ccb4eca6e43c1545a6721fa89a3bb34efa0d57b78352a309a8',
+    'M04-M': 'dbbf2c55dae214fc0dae0a0eb2346deba0dba3e80d354f1a87cab06dc7e1ca39',
+    'M04-T': '45b9c575d6e8aba107ebe29b9385dee4be542f8bac025ecc666b4567fab6e4f8',
+    'M05-H': 'ec49ea6cfb29b518f9a2ae3c41b00c94c6f0c64316d6d4ac0169f9bd7f9dbd0e',
+    'M05-M': 'ff611d92a105e1a5c24f931bb60677ed195c2f5344f6f93aaf36f2ad9c8d7594',
+    'M05-T': 'b2477addb6eb4146599119d2ef8410603d1cb6f76666834459dab031969af983',
+    'M06-H': '3f89b1cf0373c5c38e02290f6bfd47acc735550fcad64fa75e2ac5a48fed0323',
+    'M06-M': 'b76cc59defa42da1a81ab052d324a427c08dd163a635cc3c792178cee8c6668e',
+    'M06-T': '3bb5a619f8ed32b986d8f17d02ddc4742d25cfad186ca6b1265c382af2f9ceeb',
+    'M07-H': 'c109bb3c8033408203bfd63ef95cea6e14d749e64ac3ae0f59747bd712465db8',
+    'M07-M': '0633aa9c1d22d2f1eaf2b687f024ea83a2e2549796a1681484d21570f9c9382a',
+    'M07-T': '93a45d60ddd8bf9a1e9a3f5ba044a7326ad6f17ad49cf53741279ed6602dbe9a',
+    'M08-H': 'ff93893a8bbc4c8481cb1204fabd658f15106f402decf27058206513f9dd75d4',
+    'M08-M': 'ca0a2f4657f0b8da93f64f5f45b1f64a9d348050f04826017d01cd0107c07921',
+    'M08-T': '8ecc275d9f04c3762f82e81c6f94d1c378d6d5a235fb051e2c20b54cbad8186b',
+    'M09-H': 'a61969b23b8870b27ff2ea8630ca27f9f5cf5b30ce2ea7de29125658b7563c14',
+    'M09-M': '2e83db4edc4ff1c558c0c3cf1d1a9f37f7f3187af377edbec12af4b284e4b832',
+    'M09-T': 'c715e2e10bfd6041e57d6346794668a975289947c8ddd1e27e30f866310cf28b',
+    'M10-H': '05b78fefc9c773b87bc3425712315113bed56eeac5f00ee0ca98881c34d2d2db',
+    'M10-M': '0fd4bdc2dd62b4b3b29dc1d2d9fd717eb4bab51fc5a21a8ac3279c374ec6884f',
+    'M10-T': '611e3a389aca09b269bcd8c96c4ccd73f53c6df62b4e901e662cf674a5871a48',
+  };
+  assert.deepEqual(
+    Object.fromEntries(matrix.inputs.map((item: any) => [item.id, item.sha256])),
+    frozenInputSha256,
+  );
+
   for (const [classIndex, cls] of matrix.classes.entries()) {
     assert.equal(cls.p14Page, 14);
     assert.equal(cls.p14Row, classIndex + 1);
@@ -359,12 +396,28 @@ function recomputeSummary() {
 
 test('B0 基线：0.53.38 干净构建、0 模型/0 外连、无本机路径', () => {
   assert.equal(baseline.schemaVersion, 1);
+  assert.equal(baseline.recordId, 'B0-baseline-v2-0.53.38');
   assert.equal(baseline.status, 'BASELINE_RECORDED');
   assert.equal(baseline.baseline.version, '0.53.38');
-  assert.equal(baseline.baseline.gitSha, 'ac6b92c');
-  assert.equal(baseline.baseline.gitShaFull, audit.baseline.commit);
+  assert.equal(baseline.baseline.gitSha, '623968e');
+  assert.equal(baseline.baseline.gitShaFull, '623968e3a0dc84e0c412aa45a0793910906e3c3d');
+  assert.equal(baseline.baseline.productBaselineCommit, audit.baseline.commit);
   assert.equal(baseline.baseline.dirty, false);
-  assert.equal(baseline.baseline.buildVersion, '0.53.38+ac6b92c');
+  assert.equal(baseline.baseline.buildVersion, '0.53.38+623968e');
+  assert.equal(baseline.positionMatrix.status, 'FROZEN');
+  assert.equal(baseline.positionMatrix.classes.find((item: any) => item.id === 'M03').failureCriterion, '明确分币种，禁止混合总额。不擅设汇率。');
+  assert.equal(baseline.supersedes.recordId, 'B0-baseline-0.53.38');
+  assert.equal(baseline.supersedes.evidenceBundleId, 'B0-baseline');
+  assert.equal(baseline.supersedes.matrixStatus, 'DRAFT_FOR_REVIEW');
+  assert.equal(baseline.supersedes.buildVersion, '0.53.38+ac6b92c');
+  assert.equal(
+    baseline.supersedes.sources.positionMatrixSha256,
+    '599ef2d007235463e5f0f04092eda8237384caff4a0caabbc8e7718f8eb8fdc4',
+  );
+  assert.deepEqual(baseline.evidenceBundle, {
+    id: 'B0-baseline-v2',
+    contains: ['summary.json', 'inputs/<id>.json', 'environment.json', 'counters.json', 'build-info.json'],
+  });
   assert.equal(baseline.sources.auditSha256, sha256Lf(readText(join(FIXTURE_DIR, 'b0-audit.json'))));
   assert.equal(
     baseline.sources.regressionIndexSha256,
@@ -373,6 +426,14 @@ test('B0 基线：0.53.38 干净构建、0 模型/0 外连、无本机路径', (
   assert.equal(
     baseline.sources.positionMatrixSha256,
     sha256Lf(readText(join(FIXTURE_DIR, 'position-matrix.json'))),
+  );
+  assert.equal(
+    baseline.sources.positionMatrixMarkdownSha256,
+    sha256Lf(readText(join(FIXTURE_DIR, 'position-matrix.md'))),
+  );
+  assert.equal(
+    baseline.sources.collectorSha256,
+    sha256Lf(readText(join(FIXTURE_DIR, 'collect-baseline.mjs'))),
   );
   assert.equal(baseline.sources.stageARegressionSha256, sha256Lf(regSourceText));
   assert.equal(baseline.counters.modelCalls, 0);
@@ -609,4 +670,52 @@ test('B0 判据自测：required 同义正例通过、原真实违规仍 fail、
     matrix.classes.find((item: any) => item.id === 'M03').failureCriterion,
     '明确分币种，禁止混合总额。不擅设汇率。',
   );
+});
+
+test('B0 基线冻结快照：97/114、17 个失败格与 0 模型计数保持不变', () => {
+  assert.deepEqual(baseline.summary.total.counts, { total: 114, pass: 97, fail: 17, blocked: 0 });
+  assert.deepEqual(baseline.summary.regression.counts, { total: 24, pass: 16, fail: 8, blocked: 0 });
+  assert.deepEqual(baseline.summary.positionMatrix.counts, { total: 90, pass: 81, fail: 9, blocked: 0 });
+  assert.deepEqual(baseline.summary.regression.byChannel, {
+    K: { total: 8, pass: 7, fail: 1, blocked: 0 },
+    P: { total: 8, pass: 8, fail: 0, blocked: 0 },
+    L: { total: 8, pass: 1, fail: 7, blocked: 0 },
+  });
+  assert.deepEqual(baseline.summary.positionMatrix.byChannel, {
+    K: { total: 30, pass: 27, fail: 3, blocked: 0 },
+    P: { total: 30, pass: 30, fail: 0, blocked: 0 },
+    L: { total: 30, pass: 24, fail: 6, blocked: 0 },
+  });
+  assert.equal(baseline.summary.positionMatrix.firstLossPosition.position, 'H');
+  assert.deepEqual(baseline.summary.positionMatrix.firstLossPosition.failedCellCount, 3);
+  assert.deepEqual(
+    [...baseline.regression.cells, ...baseline.positionMatrix.cells]
+      .filter((cell: any) => cell.status === 'fail')
+      .map((cell: any) => cell.id)
+      .sort(),
+    [
+      'M01-TL',
+      'M05-HL',
+      'M05-ML',
+      'M07-HK',
+      'M07-HL',
+      'M07-MK',
+      'M07-ML',
+      'M07-TK',
+      'M07-TL',
+      'R01-L',
+      'R02-L',
+      'R04-L',
+      'R05-L',
+      'R06-L',
+      'R07-L',
+      'R08-K',
+      'R08-L',
+    ],
+  );
+  assert.equal(baseline.counters.modelCalls, 0);
+  assert.equal(baseline.counters.outboundAttempts, 0);
+  assert.equal(baseline.counters.stubCalls, 0);
+  assert.equal(baseline.counters.llmConfigured, false);
+  assert.equal(baseline.counters.realProfileTouched, false);
 });

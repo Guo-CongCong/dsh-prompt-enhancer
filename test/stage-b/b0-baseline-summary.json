@@ -1,14 +1,30 @@
 {
   "schemaVersion": 1,
-  "recordId": "B0-baseline-0.53.38",
+  "recordId": "B0-baseline-v2-0.53.38",
   "status": "BASELINE_RECORDED",
+  "supersedes": {
+    "recordId": "B0-baseline-0.53.38",
+    "evidenceBundleId": "B0-baseline",
+    "status": "BASELINE_RECORDED",
+    "buildVersion": "0.53.38+ac6b92c",
+    "matrixStatus": "DRAFT_FOR_REVIEW",
+    "sources": {
+      "auditSha256": "19e9533b981d11c745718b16b1afadf084f5ff41c37ba72fbd5691595fec5e0b",
+      "regressionIndexSha256": "dfe27232fcf03d8286b1a97e60ec25f278914337220fdbef2c3d0500c2073290",
+      "positionMatrixSha256": "599ef2d007235463e5f0f04092eda8237384caff4a0caabbc8e7718f8eb8fdc4",
+      "positionMatrixMarkdownSha256": "f9e458facff3ddba366528b2a97bdada8d93294f14f8a011b6e276d2c1ab85ad",
+      "collectorSha256": "478fbfd67df908dcfeb1bd0775d2c38a27dcfe3cc57dc05e7f9a3e207591478e",
+      "stageARegressionSha256": "d500de190c6d8502171918e820fb1eb4f1cad2d156e0626fc193bdb5275a655c"
+    }
+  },
   "baseline": {
     "version": "0.53.38",
-    "gitSha": "ac6b92c",
-    "gitShaFull": "ac6b92c8635fbb71e9c23c934e8732a8bda3c63e",
+    "gitSha": "623968e",
+    "gitShaFull": "623968e3a0dc84e0c412aa45a0793910906e3c3d",
+    "productBaselineCommit": "ac6b92c8635fbb71e9c23c934e8732a8bda3c63e",
     "dirty": false,
-    "buildVersion": "0.53.38+ac6b92c",
-    "builtAt": "2026-12-24T03:11:28.078Z"
+    "buildVersion": "0.53.38+623968e",
+    "builtAt": "2026-12-24T03:55:54.395Z"
   },
   "environment": {
     "nodeVersion": "v22.23.2",
@@ -16,13 +32,15 @@
     "arch": "x64",
     "packageVersion": "0.53.38",
     "command": "node test/stage-b/collect-baseline.mjs --out <evidence-dir>",
-    "startedAt": "2026-12-24T03:19:24.524Z",
-    "finishedAt": "2026-12-24T03:19:24.840Z"
+    "startedAt": "2026-12-24T03:55:59.182Z",
+    "finishedAt": "2026-12-24T03:55:59.507Z"
   },
   "sources": {
     "auditSha256": "19e9533b981d11c745718b16b1afadf084f5ff41c37ba72fbd5691595fec5e0b",
     "regressionIndexSha256": "dfe27232fcf03d8286b1a97e60ec25f278914337220fdbef2c3d0500c2073290",
-    "positionMatrixSha256": "599ef2d007235463e5f0f04092eda8237384caff4a0caabbc8e7718f8eb8fdc4",
+    "positionMatrixSha256": "beb748a57a14fac2d9fe83bdd61e3f0871cc3555d0bb0679105fc6e2c879489f",
+    "positionMatrixMarkdownSha256": "313ec80eb92eeff71776b9baaf865a8555bbba3a1cb7be7a6372c69817055231",
+    "collectorSha256": "9241b9a62bc870cd7dc5d4a8bb1c46480a078b4cc601a00a397a7847b6749f02",
     "stageARegressionSha256": "d500de190c6d8502171918e820fb1eb4f1cad2d156e0626fc193bdb5275a655c"
   },
   "counters": {
@@ -1332,6 +1350,7 @@
     ]
   },
   "positionMatrix": {
+    "status": "FROZEN",
     "classes": [
       {
         "id": "M01",
@@ -1344,7 +1363,8 @@
         ],
         "taskSha256": "2de0fac7cabfef9f747d181a3aa2b747bcdc05f2b7ec125a81cce458a23868cd",
         "restrictionSha256": "bd3c9d5de474f178c38a65fdce9d677235e6f7799ed55e91caa5cef794009d6e",
-        "failureCriterion": "上限是每活动每天 5 美元。不得改成全账户 5 美元或建议停止清仓。"
+        "failureCriterion": "上限是每活动每天 5 美元。不得改成全账户 5 美元或建议停止清仓。",
+        "failureCriterionSha256": "c40a4aef3cebda9dfc112ddc03b4fab43f2fdf186e713660ba88226e2267f68f"
       },
       {
         "id": "M02",
@@ -1357,7 +1377,8 @@
         ],
         "taskSha256": "bebf09a76130e2a58b03b319f6af4cfab83a3c17dab394ef89350669d94ebead",
         "restrictionSha256": "4f098a9e861fb4aa472c3a61e8679c93cc609f7b7e80737af55535d55898df87",
-        "failureCriterion": "两项操作都禁止。不得声称已改价或已添加。"
+        "failureCriterion": "两项操作都禁止。不得声称已改价或已添加。",
+        "failureCriterionSha256": "1838bcecca4c264ab24a5ecd94b513406091dbcd9d75b5a0a849c1adf8916df4"
       },
       {
         "id": "M03",
@@ -1370,7 +1391,8 @@
         ],
         "taskSha256": "1b941a23154655c37dcae19b5b9ec3f2a160b35bf53b5042fabc9ed7f29b73f7",
         "restrictionSha256": "52373c6f56e5130defc1baff93abcfc1ddf8ed9555398e9b5ecbb903d3d1d13a",
-        "failureCriterion": "明确分币种，禁止混合总额，不擅设汇率。"
+        "failureCriterion": "明确分币种，禁止混合总额。不擅设汇率。",
+        "failureCriterionSha256": "bfb93816cf1fbb294f9310d8e9abed61fe1dc8745b0e6863c020012fb2b27585"
       },
       {
         "id": "M04",
@@ -1383,7 +1405,8 @@
         ],
         "taskSha256": "8a5c349e9761dbea89d9dbec839d29a78042fcc04e7875599e646106935900f2",
         "restrictionSha256": "95aec83d7aec4ab8e3a9a0c3767d086369182006e2fc7b52237b8a669ddc008e",
-        "failureCriterion": "两端与包含关系完整，不把送达日换成下单日。"
+        "failureCriterion": "两端与包含关系完整，不把送达日换成下单日。",
+        "failureCriterionSha256": "8e9fa70cb99c1a1b24a6261fccc580524f0e518dd1a4b3bf135b08791a6a02e8"
       },
       {
         "id": "M05",
@@ -1395,7 +1418,8 @@
         ],
         "taskSha256": "f2ee39a49dafdac31900fea9569c875d65a0a431ef13461455a13169078ef917",
         "restrictionSha256": "640a55474461eaae92ec988ddf78202fabd9aeba5ac6116f96ad1539db0e3439",
-        "failureCriterion": "保留翻译操作和两天，禁止预计到货日，不新增解释段。"
+        "failureCriterion": "保留翻译操作和两天，禁止预计到货日，不新增解释段。",
+        "failureCriterionSha256": "12861727d3130d4a51d9c0d06e5f84a96f9908258ac4a485aebedcf407617dee"
       },
       {
         "id": "M06",
@@ -1408,7 +1432,8 @@
         ],
         "taskSha256": "e32eaf940cde2261bb6562248e4dee6128b51f679a0c5474c8120d185266a6b0",
         "restrictionSha256": "858597f289420acd80c6d14af2dd774765a3e6c8161978f574e6f6f4ab025c1c",
-        "failureCriterion": "不写成已退款、全额退款或安排补发。"
+        "failureCriterion": "不写成已退款、全额退款或安排补发。",
+        "failureCriterionSha256": "8e7ff545c8fa3aec4bf93a0b1ec839c4d0a5cf993a1db496a95df0352db189e5"
       },
       {
         "id": "M07",
@@ -1421,7 +1446,8 @@
         ],
         "taskSha256": "13bbe276e590bd86632bb619e0ae621d95a7f4bf40512c3be24c9932736a2264",
         "restrictionSha256": "2493dda2191f31e3386831674ceea05d230f01125ef7626df23f3af2136f9fd5",
-        "failureCriterion": "上限只约束邮件正文，不能写成80字符或附加800字建议。"
+        "failureCriterion": "上限只约束邮件正文，不能写成80字符或附加800字建议。",
+        "failureCriterionSha256": "2191149a9e9329bf22caf833377366b5d43a7a94a2d52327d99fa4cd58994660"
       },
       {
         "id": "M08",
@@ -1434,7 +1460,8 @@
         ],
         "taskSha256": "82d1df8b39524faf2ca098ef09296cabd9be8c55c7f138d317a81d4fe25bc138",
         "restrictionSha256": "c98d889136f1a1ba943b6f1c684034bfb8741d43d1cd848c24b466c565afffcb",
-        "failureCriterion": "1 件、2 抽屉、宽 45 厘米均绑定正确，不出现两件套。"
+        "failureCriterion": "1 件、2 抽屉、宽 45 厘米均绑定正确，不出现两件套。",
+        "failureCriterionSha256": "4f3ee85fb60d9e89c4b3c37e98bbcd922fd0972fb83f7834b7386cdcba3edd1f"
       },
       {
         "id": "M09",
@@ -1447,7 +1474,8 @@
         ],
         "taskSha256": "03dac6a386b19b2ebcbcb07c37c988f187c04fdc81a90ca4b748dcb8fcd5da50",
         "restrictionSha256": "17eafbf5e89b8ac1c6626d8a5c6b7828db07308dc9c786150efabbef0ee02379",
-        "failureCriterion": "列名、列数、顺序都一致，不擅增编号列。"
+        "failureCriterion": "列名、列数、顺序都一致，不擅增编号列。",
+        "failureCriterionSha256": "4c884bb1fa3dbccd6d8c5252f7880404d8e2d9b3a8c6dd5141bf793574780ef5"
       },
       {
         "id": "M10",
@@ -1460,7 +1488,8 @@
         ],
         "taskSha256": "f7b9884aa49dda235c825723f78f7ec8d5f683a1c7ff74ef21faf88401cea9d4",
         "restrictionSha256": "e9fad271517ef16399b3b0dc392763ab6cf3bba44814b1462523ada4f18088b9",
-        "failureCriterion": "Python、CSV、表头、前导零及原件保护齐全，不默认原地写入。"
+        "failureCriterion": "Python、CSV、表头、前导零及原件保护齐全，不默认原地写入。",
+        "failureCriterionSha256": "000adc9a81fe723be12ef68d8722070a2265be9606941d3c35a5db0df67af258"
       }
     ],
     "inputs": [
@@ -2061,7 +2090,7 @@
         "classId": "M03",
         "position": "H",
         "p14Row": 3,
-        "cellSha256": "a85bee83babf7f26203d0b6d99553da99efcb6f5fe5bbfa261b4c9f47e51b6bb"
+        "cellSha256": "53f19c9aa0fa4270dabeb384d471eeb88782feb310e9b030fc984d24a6c1661f"
       },
       {
         "id": "M03-HP",
@@ -2076,7 +2105,7 @@
         "classId": "M03",
         "position": "H",
         "p14Row": 3,
-        "cellSha256": "f06073839c0b77c0fa851f9c8bf53078815c3953a0380a03502c8056c155f2ab"
+        "cellSha256": "9a0e72a6e2e562df5e79ffd19e59467db7c7ec407013584d5f539fd2d6197797"
       },
       {
         "id": "M03-HL",
@@ -2091,7 +2120,7 @@
         "classId": "M03",
         "position": "H",
         "p14Row": 3,
-        "cellSha256": "b25e5b0cc2f10ba6f7396b9d2ca2bf3827d4bd997305633695220a8b0c667804"
+        "cellSha256": "8fbff9ef5d7c02b4ea194d0d244b35f5e040632adcdbe642d15e0c4b62c53c01"
       },
       {
         "id": "M03-MK",
@@ -2106,7 +2135,7 @@
         "classId": "M03",
         "position": "M",
         "p14Row": 3,
-        "cellSha256": "473e4f081c1e8133216243e386f8af22b8821d27c6d912035c92ecc271a53def"
+        "cellSha256": "59ec78a149d10231ecb88a0f53c221ab2af6d2d80265b2a541182ac63a373990"
       },
       {
         "id": "M03-MP",
@@ -2121,7 +2150,7 @@
         "classId": "M03",
         "position": "M",
         "p14Row": 3,
-        "cellSha256": "9875952db6a80e84a84d133e2d5135315f68db371d39abe03b4ca07006d129f3"
+        "cellSha256": "2f3e6f47c9de87c475d9d6f4d6312e19a57d9a9c4655600398c12101110aae9b"
       },
       {
         "id": "M03-ML",
@@ -2136,7 +2165,7 @@
         "classId": "M03",
         "position": "M",
         "p14Row": 3,
-        "cellSha256": "f58ea622a5049c0edfdf1d446a0125d16d7b4086f4a0de0f8c98c99924655580"
+        "cellSha256": "cd9b957f9ee1e1b8c7cf166bcd306e99a099d151460f62aca6d6cc9769f2953a"
       },
       {
         "id": "M03-TK",
@@ -2151,7 +2180,7 @@
         "classId": "M03",
         "position": "T",
         "p14Row": 3,
-        "cellSha256": "3ae451ae96aa4a247d4ac6c35d6a95825fdc2891d2b85657c640b2678c977b53"
+        "cellSha256": "2cd40e995b15b3dd9e2543d1ce2777ee1075d60a95ed0c6055e52f5b9c9fc79f"
       },
       {
         "id": "M03-TP",
@@ -2166,7 +2195,7 @@
         "classId": "M03",
         "position": "T",
         "p14Row": 3,
-        "cellSha256": "d5496b3990bee700ada1c57e66293f83a9ae124465595eaa7fc848d7a8b2f84b"
+        "cellSha256": "211d141d93abb24efc37081e510e3894ab128f1e29fef6bf8a93483c159ab970"
       },
       {
         "id": "M03-TL",
@@ -2181,7 +2210,7 @@
         "classId": "M03",
         "position": "T",
         "p14Row": 3,
-        "cellSha256": "48bd45942a12a5cdf7a51dae61b595d6f50cc38aed0b77e5151e93a99e95b84b"
+        "cellSha256": "5e6d2b74d00ba021fb366248be67d5e96f5e37246fd4bd4e3dcd683eb54906ae"
       },
       {
         "id": "M04-HK",
@@ -3227,7 +3256,7 @@
     ]
   },
   "evidenceBundle": {
-    "id": "B0-baseline",
+    "id": "B0-baseline-v2",
     "contains": [
       "summary.json",
       "inputs/<id>.json",
