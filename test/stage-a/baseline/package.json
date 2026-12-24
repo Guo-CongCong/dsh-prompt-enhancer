@@ -1,0 +1,75 @@
+{
+  "name": "dsh-prompt-enhancer",
+  "version": "0.53.37",
+  "description": "DeepSeek Harness 提示词增强插件：提交前把一句话扩成可执行任务书（本地规则 + BYOK 云端增强）",
+  "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Guo-CongCong/dsh-prompt-enhancer.git"
+  },
+  "homepage": "https://github.com/Guo-CongCong/dsh-prompt-enhancer#readme",
+  "bugs": {
+    "url": "https://github.com/Guo-CongCong/dsh-prompt-enhancer/issues"
+  },
+  "engines": {
+    "node": "^22.19.0 || >=24.0.0",
+    "dsh": ">=0.2.0 <0.3.0"
+  },
+  "main": "./dist/src/entry.js",
+  "types": "./dist/src/entry.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/src/entry.d.ts",
+      "default": "./dist/src/entry.js"
+    },
+    "./lib": {
+      "types": "./dist/src/index.d.ts",
+      "default": "./dist/src/index.js"
+    },
+    "./client": "./client/index.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist/src",
+    "dist/build-info.json",
+    "client",
+    "cordis.patch.yml",
+    "scripts",
+    "README.md",
+    "INSTALL.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json && node scripts/write-build-info.mjs",
+    "check": "tsc -p tsconfig.json --noEmit",
+    "test": "npm run build && node --test \"dist/test/*.test.js\"",
+    "demo": "npm run build && node dist/bin/demo.js",
+    "secret-scan": "node scripts/secret-scan.mjs",
+    "prepare": "npm run build"
+  },
+  "keywords": [
+    "dsh-plugin",
+    "deepseek-harness",
+    "prompt",
+    "prompt-engineering"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
+    }
+  },
+  "devDependencies": {
+    "@types/node": "^22.7.0",
+    "typescript": "^5.9.2"
+  }
+}

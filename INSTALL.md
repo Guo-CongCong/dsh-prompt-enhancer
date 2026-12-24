@@ -1,4 +1,4 @@
-# 安装说明（dsh-prompt-enhancer 0.53.37）
+# 安装说明（dsh-prompt-enhancer 0.53.38）
 
 本文与 `README.md` 的「三步安装」段一致；细节以此文为准，两处命令如无同步修改即视为 bug。
 
@@ -14,20 +14,20 @@
 
 ## 1. 安装
 
-从 [Releases](https://github.com/Guo-CongCong/dsh-prompt-enhancer/releases) 下载 `dsh-prompt-enhancer-0.53.37.tgz`，解包后运行安装脚本（脚本随包分发在 `scripts/`）：
+从 [Releases](https://github.com/Guo-CongCong/dsh-prompt-enhancer/releases) 下载 `dsh-prompt-enhancer-0.53.38.tgz`，解包后运行安装脚本（脚本随包分发在 `scripts/`）：
 
 ```bash
-tar -xzf dsh-prompt-enhancer-0.53.37.tgz
-node package/scripts/install-desktop.mjs dsh-prompt-enhancer-0.53.37.tgz
+tar -xzf dsh-prompt-enhancer-0.53.38.tgz
+node package/scripts/install-desktop.mjs dsh-prompt-enhancer-0.53.38.tgz
 ```
 
 脚本做三件事：
 
 1. 备份 `~/.dsh/profiles/desktop/package.json`（`*.bak-install-<时间戳>`）；
 2. 把 tgz 复制到 `~/.dsh/profiles/desktop/vendor/`，依赖写成指向该副本的 `file:` 路径——**下载的 tgz 之后可以删，`pnpm install` 不会断链**；
-3. 在 profile 目录执行 `pnpm install`（依次尝试 `pnpm`、`corepack pnpm`、`npx pnpm@9`），并把插件加入 `dsh.profile.bundles`。
+3. 在 profile 目录执行安装器（依次尝试 `pnpm`、`corepack pnpm`，脚本只用这两种），安装前严格校验包版本、entry 与 `build-info.json`，安装后核验已装 `package.json`/`build-info.json`，失败会回滚并给出失败分类，同时把插件加入 `dsh.profile.bundles`。
 
-退出码为 0 且输出「依赖已落地：entry.js 存在」才算装好。
+退出码为 0 后仍须核验安装物 `package.json` 与 `dist/build-info.json`（版本、`gitSha`、`dirty` 与候选包一致）并通过脚本核验，才算装好；仅凭 exit 0 或输出「依赖已落地：entry.js 存在」不能单独判定成功。
 
 ## 2. 首次启动
 
@@ -44,7 +44,7 @@ node package/scripts/install-desktop.mjs dsh-prompt-enhancer-0.53.37.tgz
   curl http://127.0.0.1:<port>/prompt-enhancer/state
   ```
 
-  期望 `buildVersion` 为 `0.53.37+<构建 sha>`；`provider` 在未配 BYOK 时为本地模板，配置后为 `profile`。
+  期望 `buildVersion` 为 `0.53.38+<构建 sha>`；`provider` 在未配 BYOK 时为本地模板，配置后为 `profile`。
 - 再核一次安装态：
 
   ```bash
@@ -52,7 +52,7 @@ node package/scripts/install-desktop.mjs dsh-prompt-enhancer-0.53.37.tgz
   cat ~/.dsh/profiles/desktop/node_modules/dsh-prompt-enhancer/package.json
   ```
 
-  版本应为 `0.53.37`，`build-info.json` 的 `version`/`buildVersion`/`gitSha`/`dirty` 应与 Release 说明一致。
+  版本应为 `0.53.38`，`build-info.json` 的 `version`/`buildVersion`/`gitSha`/`dirty` 应与 Release 说明一致。
 
 ## 4. BYOK（可选）
 
@@ -81,6 +81,6 @@ npm pack
 ## 7. 常见问题
 
 - **找不到 profile**：先启动一次 Harness，让它创建 `~/.dsh/profiles/desktop`。
-- **三种安装器都失败**：手动 `cd ~/.dsh/profiles/desktop && pnpm install`，再重启。
+- **`pnpm` / `corepack pnpm` 两种安装器都失败**：手动 `cd ~/.dsh/profiles/desktop && pnpm install`，再重启。
 - **版本没变**：确认是「完全退出」而不是关窗口；`/state.buildVersion` 仍是旧值说明宿主没重启。
 - **`pnpm install` 报找不到 tgz**：检查 `~/.dsh/profiles/desktop/vendor/` 下的副本是否被手动删除，重新执行安装脚本即可。

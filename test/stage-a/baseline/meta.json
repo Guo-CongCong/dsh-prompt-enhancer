@@ -1,0 +1,15 @@
+{
+  "sourceCommit": "69e4e9703615864f9daefc125047bd7b090045fa",
+  "sourceVersion": "0.53.37",
+  "normalization": "LF (CRLF normalized to LF before size/SHA/compare)",
+  "files": {
+    "package.json": {
+      "size": 1960,
+      "sha256": "A971E9E23BE43A2CC1095A568E7DF97C500804F6BDE6560910674D1F7E26A18F"
+    },
+    "package-lock.json": {
+      "size": 1575,
+      "sha256": "5285F9FB0031C8B4726146009F24E2374452DD408C57DC8CA2B50E608858B555"
+    }
+  }
+}

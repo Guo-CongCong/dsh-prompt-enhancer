@@ -5,6 +5,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { VERSION } from '../src/version.js';
 
 /**
  * 阶段 A 第一轮（0.53.37）证据夹具的自动化校验：
@@ -17,6 +18,7 @@ import { fileURLToPath } from 'node:url';
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const STAGE_A = join(ROOT, 'test', 'stage-a');
 const EVIDENCE = join(STAGE_A, 'evidence');
+const BASELINE = join(STAGE_A, 'baseline');
 
 function normalizeLf(text: string): string {
   return text.replace(/\r\n/g, '\n');
@@ -215,14 +217,43 @@ test('A01 留证：基线与现场实测记录自洽，且包摘要与仓库锁�
   assert.equal(record.resealedSameVersionNotice.currentTgz.size, 451618);
   assert.equal(record.resealedSameVersionNotice.currentTgz.sha256, record.artifact.sha256);
 
-  // 锁文件摘要与仓库实际文件一致（这两个文件本轮不得改动）；先归一 CRLF→LF，避免 Windows 检出误报
+  // 0.53.38 门禁：A01 原记录不改；先用冻结的 0.53.37 基线夹具校验原摘要，再校验当前仓库仅版本字段变化
   const pkgPath = join(ROOT, 'package.json');
   const lockPath = join(ROOT, 'package-lock.json');
-  const pkgNormalized = normalizeLf(readFileSync(pkgPath, 'utf8'));
-  const lockNormalized = normalizeLf(readFileSync(lockPath, 'utf8'));
-  assertLockfileMatches(record.lockfile.packageJson, pkgNormalized, 'package.json');
-  assertLockfileMatches(record.lockfile.packageLock, lockNormalized, 'package-lock.json');
+  const baselineMeta = JSON.parse(readFileSync(join(BASELINE, 'meta.json'), 'utf8')) as {
+    sourceCommit: string;
+    sourceVersion: string;
+    normalization: string;
+    files: Record<'package.json' | 'package-lock.json', { size: number; sha256: string }>;
+  };
+  assert.equal(baselineMeta.sourceCommit, '69e4e9703615864f9daefc125047bd7b090045fa');
+  assert.equal(baselineMeta.sourceVersion, '0.53.37');
+  assert.match(baselineMeta.normalization, /LF/);
+  const baselinePkgLf = normalizeLf(readFileSync(join(BASELINE, 'package.json'), 'utf8'));
+  const baselineLockLf = normalizeLf(readFileSync(join(BASELINE, 'package-lock.json'), 'utf8'));
+  assert.equal(utf8Size(baselinePkgLf), baselineMeta.files['package.json'].size);
+  assert.equal(sha256Upper(baselinePkgLf), baselineMeta.files['package.json'].sha256);
+  assert.equal(utf8Size(baselineLockLf), baselineMeta.files['package-lock.json'].size);
+  assert.equal(sha256Upper(baselineLockLf), baselineMeta.files['package-lock.json'].sha256);
+  assertLockfileMatches(record.lockfile.packageJson, baselinePkgLf, 'baseline/package.json');
+  assertLockfileMatches(record.lockfile.packageLock, baselineLockLf, 'baseline/package-lock.json');
   assert.equal(record.lockfile.packageJson.version, '0.53.37');
+
+  const pkgCurrentLf = normalizeLf(readFileSync(pkgPath, 'utf8'));
+  const lockCurrentLf = normalizeLf(readFileSync(lockPath, 'utf8'));
+  const pkgVersionOccurrences = pkgCurrentLf.split('0.53.38').length - 1;
+  const lockVersionOccurrences = lockCurrentLf.split('0.53.38').length - 1;
+  assert.equal(pkgVersionOccurrences, 1, 'package.json 中 0.53.38 必须恰出现 1 次（仅版本字段）');
+  assert.equal(lockVersionOccurrences, 2, 'package-lock.json 中 0.53.38 必须恰出现 2 次（顶层与 packages[""]）');
+  const pkgRestoredLf = pkgCurrentLf.replace(/0\.53\.38/g, '0.53.37');
+  const lockRestoredLf = lockCurrentLf.replace(/0\.53\.38/g, '0.53.37');
+  assert.equal(pkgRestoredLf, baselinePkgLf, 'package.json 除版本字段外不得偏离 0.53.37 基线');
+  assert.equal(lockRestoredLf, baselineLockLf, 'package-lock.json 除两处版本字段外不得偏离 0.53.37 基线');
+  const pkgCurrent = JSON.parse(pkgCurrentLf) as { version: string };
+  const lockCurrent = JSON.parse(lockCurrentLf) as { version: string; packages: Record<string, { version?: string }> };
+  assert.equal(pkgCurrent.version, VERSION);
+  assert.equal(lockCurrent.version, VERSION);
+  assert.equal(lockCurrent.packages['']?.version, VERSION);
 
   // 制品与构建指纹
   assert.equal(record.artifact.tgzName, 'dsh-prompt-enhancer-0.53.37.tgz');
