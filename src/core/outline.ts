@@ -120,3 +120,92 @@ export function normalizeInlineHeadings(text: string, sections: string[]): strin
   }
   return out.join('\n');
 }
+
+export type ExistingStructureKind = 'markdown_table' | 'csv' | 'outline' | 'none';
+
+export interface ExistingStructureInfo {
+  kind: ExistingStructureKind;
+  /** Markdown 表头或 CSV 首行解析出的列名（无则空数组） */
+  columns: string[];
+  /** 已有结构原文块（Markdown 表格 / CSV 行 / 提纲行） */
+  block: string;
+  lineCount: number;
+}
+
+function splitTableRow(line: string): string[] {
+  return line
+    .trim()
+    .replace(/^\|/, '')
+    .replace(/\|$/, '')
+    .split('|')
+    .map((cell) => cell.trim())
+    .filter((cell) => cell.length > 0);
+}
+
+/**
+ * B09：识别输入里已有的 Markdown 表格、CSV 数据块或显式提纲。
+ * 只做结构识别，不判断任务类型，也不改动原文。
+ */
+export function detectExistingStructure(rawText: string): ExistingStructureInfo {
+  const raw = String(rawText ?? '');
+  if (raw.trim().length === 0) return { kind: 'none', columns: [], block: '', lineCount: 0 };
+  const lines = raw.split(/\r?\n/);
+
+  // 1) Markdown 表格：表头行 + 分隔行（|---|）
+  for (let i = 0; i < lines.length - 1; i += 1) {
+    const head = lines[i].trim();
+    const sep = lines[i + 1].trim();
+    if (!/^\|.*\|$/.test(head) || !/^\|?\s*:?-{3,}/.test(sep)) continue;
+    const columns = splitTableRow(head);
+    if (columns.length === 0) continue;
+    const blockLines: string[] = [lines[i], lines[i + 1]];
+    let j = i + 2;
+    while (j < lines.length && /^\s*\|.*\|\s*$/.test(lines[j])) {
+      blockLines.push(lines[j]);
+      j += 1;
+    }
+    return { kind: 'markdown_table', columns, block: blockLines.join('\n'), lineCount: blockLines.length };
+  }
+
+  // 2) CSV / TSV 数据块：至少两行，字段数一致且每行都有分隔符
+  for (const delimiter of [',', '\t', ';']) {
+    let blockStart = -1;
+    let blockCols: string[] = [];
+    for (let i = 0; i <= lines.length; i += 1) {
+      const line = i < lines.length ? lines[i].trim() : '';
+      const cells = line.length > 0 ? line.split(delimiter).map((cell) => cell.trim()) : [];
+      const isCsvLine = line.length > 0 && cells.length >= 2 && cells.every((cell) => cell.length > 0);
+      if (isCsvLine && (blockStart < 0 || cells.length === blockCols.length)) {
+        if (blockStart < 0) {
+          blockStart = i;
+          blockCols = cells;
+        }
+      } else {
+        if (blockStart >= 0 && i - blockStart >= 2) {
+          const end = i - 1;
+          return {
+            kind: 'csv',
+            columns: blockCols,
+            block: lines.slice(blockStart, end + 1).join('\n'),
+            lineCount: end - blockStart + 1,
+          };
+        }
+        blockStart = isCsvLine ? i : -1;
+        blockCols = isCsvLine ? cells : [];
+      }
+    }
+  }
+
+  // 3) 显式提纲：标题 / 一、二、 / 1. 2. / 短横线列表，至少两行
+  const outlineRe = /^\s*(?:#{1,4}\s+|(?:[一二三四五六七八九十]+|\d+)[、.)．]\s*|[-*•]\s+)\S+/;
+  const outlineLines = lines.filter((line) => outlineRe.test(line));
+  if (outlineLines.length >= 2) {
+    const block = outlineLines.join('\n');
+    const columns = outlineLines
+      .map((line) => line.match(/^\s*(?:[-*•]|\d+[.)、]|[一二三四五六七八九十]+[、.])\s*(.+)$/)?.[1]?.trim() ?? '')
+      .filter((item) => item.length > 0 && item.length <= 20);
+    return { kind: 'outline', columns, block, lineCount: outlineLines.length };
+  }
+
+  return { kind: 'none', columns: [], block: '', lineCount: 0 };
+}

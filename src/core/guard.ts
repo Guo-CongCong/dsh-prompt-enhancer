@@ -1,6 +1,7 @@
 import type { GuardFailure, GuardReport, Language, Tier } from '../types.js';
-import { countFences, factTokens, fencesBalanced, intentAnchors, uniq } from './text.js';
-import type { HardRequirement, LengthLimits } from './preprocess.js';
+import { countFences, factTokens, fencesBalanced, graphemeLength, intentAnchors, uniq } from './text.js';
+import { extractRequirementContext, type HardRequirement, type LengthLimits } from './preprocess.js';
+import { decideTask, type TaskDecision } from './classify.js';
 
 /**
  * 云改写会自然产生列表编号（1. / 2.（3））和“2-3 种”这类结构性数字。
@@ -226,5 +227,875 @@ export function failedGuardReport(reason: GuardFailure): GuardReport {
     passed: false,
     failures: [reason],
     softFindings: [],
+  };
+}
+
+/* -------------------------------------------------------------------------- */
+/* B10：交付前逐项约束比对（结构化 verdict + 阻断/人工复核）                    */
+/* -------------------------------------------------------------------------- */
+
+export type DeliveryVerdict = 'satisfied' | 'missing' | 'conflict' | 'ambiguous';
+
+export interface DeliveryCheckItem {
+  id: string;
+  requirementId: string;
+  /** 约束对象（数值/列/受众/主题等） */
+  object: string;
+  expected: string;
+  actual: string;
+  verdict: DeliveryVerdict;
+  /** 判定依据（命中的原文片段或缺失/冲突原因） */
+  evidence: string;
+  direction?: HardRequirement['direction'];
+  source?: HardRequirement['source'];
+}
+
+export interface DeliveryCheckResult {
+  status: 'pass' | 'blocked' | 'manual';
+  items: DeliveryCheckItem[];
+  blocked: boolean;
+  manualReview: boolean;
+}
+
+export interface DeliveryCheckOptions {
+  requirements?: HardRequirement[];
+  lengthLimits?: LengthLimits;
+  decision?: TaskDecision;
+}
+
+export interface DeliveryCheckInput extends DeliveryCheckOptions {
+  sourceText?: string;
+  source?: string;
+  original?: string;
+  rawText?: string;
+  finalText?: string;
+  final?: string;
+  text?: string;
+  body?: string;
+}
+
+const NEG_MARKERS = /(?:不得|不能|不要|不可|不应|不准|严禁|切勿|避免|禁止|无需|无须|不允许|不支持|不承诺|不默认|不再|不写|不附|不添加|不自行|不改写|不覆盖|不增删|不额外|不机械|不编造|不追加|不猜|不改变|不新增|不含|不包括|未|勿|别|no\s+|never\s+|do not\s+|don't\s+|without\s+)/i;
+const HEDGE_RE = /(?:大概|大约|约莫|约\s*\d|左右|视情况|酌情|看情况|如有需要|有必要时|可能|也许|尽量|尽可能|通常|一般)/;
+const STRONG_NEG = /(?:不得|不能|不要|禁止|不可|不应|不准|严禁|切勿|禁止|避免|只|仅|必须|务必|只能)/;
+
+function normDeliveryText(text: string): string {
+  return String(text ?? '')
+    .normalize('NFKC')
+    .replace(/\r\n/g, '\n')
+    .replace(/[０-９]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
+    .toLowerCase();
+}
+
+function compactDeliveryText(text: string): string {
+  return normDeliveryText(text)
+    .replace(/\s+/g, '')
+    .replace(/[，。；：:、,!?！？"'“”‘’`（）()\[\]【】「」『』《》<>·…—–-]/g, '');
+}
+
+function escapeRe(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/** 按句、并列连词、分号等拆成可逐段核对的片段 */
+function splitDeliverySegments(text: string): string[] {
+  return text
+    .split(/(?:并且|并|且|同时|以及|，|,|；|;|。|(?<=[.!?])(?=[\u4e00-\u9fff]))/u)
+    .map((item) => item.trim())
+    .filter((item) => item.replace(/[\s"'“”‘’]/g, '').length > 0);
+}
+
+function enumItemsOf(piece: string): string[] {
+  return piece
+    .replace(/^(?:请|把|将)?(?:按顺序保留|原顺序保留|只保留|保留|包含|列出)[：:\s]*/u, '')
+    .replace(/(?:这|共)?\s*[一二两三四五六七八九十\d]+\s*列$/u, '')
+    .split(/\s*、\s*/)
+    .map((item) => item.replace(/^[“”"'‘’]+|[“”"'‘’]+$/g, '').trim())
+    .filter((item) => item.length > 0 && !/^(?:这|共)?[一二两三四五六七八九十\d]+列$/.test(item));
+}
+
+function inOrder(haystack: string, needles: string[]): boolean {
+  let cursor = 0;
+  for (const needle of needles) {
+    const hit = haystack.indexOf(needle, cursor);
+    if (hit < 0) return false;
+    cursor = hit + needle.length;
+  }
+  return true;
+}
+
+/** 单句/单段是否在最终正文中被覆盖（支持并列、冒号指令、枚举列与英文句读） */
+function pieceCovered(piece: string, finalNorm: string, finalCompact: string): boolean {
+  const compactPiece = compactDeliveryText(piece);
+  if (compactPiece.length === 0) return true;
+  if (finalCompact.includes(compactPiece)) return true;
+
+  // 冒号前是“请把下面这句英文翻译成中文：”这类指令时，核对冒号后的实际内容
+  const colonIndex = Math.max(piece.lastIndexOf('：'), piece.lastIndexOf(':'));
+  if (colonIndex > 0 && colonIndex < piece.length - 1) {
+    const tail = piece.slice(colonIndex + 1).trim();
+    if (tail.length > 0 && tail !== piece && pieceCovered(tail, finalNorm, finalCompact)) return true;
+  }
+
+  // 枚举列：如“只保留日期、采购价、利润率三列”
+  if (piece.includes('、')) {
+    const countMatch = piece.match(/(?:这|共)?\s*([一二两三四五六七八九十\d]+)\s*列/);
+    const items = enumItemsOf(piece);
+    if (items.length >= 2) {
+      const compactItems = items.map((item) => compactDeliveryText(item));
+      if (inOrder(finalCompact, compactItems)) {
+        if (!countMatch) return true;
+        const countRaw = countMatch[1];
+        const digits: Record<string, number> = { 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10 };
+        const count = /^\d+$/.test(countRaw) ? Number(countRaw) : digits[countRaw] ?? 0;
+        const cnCounts = ['零', '一', '二', '三', '四', '五', '六', '七', '八', '九', '十'];
+        const countTokens = [String(count), cnCounts[count] ?? String(count)];
+        if (countTokens.some((token) => finalCompact.includes(`${token}列`) || finalCompact.includes(`共${token}列`))) return true;
+      }
+    }
+  }
+
+  const segments = splitDeliverySegments(piece);
+  if (segments.length > 1) {
+    return segments.every((segment) => pieceCovered(segment, finalNorm, finalCompact));
+  }
+  return false;
+}
+
+function clauseCovered(clause: string, finalNorm: string, finalCompact: string): boolean {
+  const sentences = clause
+    .split(/[。；;\n]/)
+    .map((item) => item.trim())
+    .filter((item) => compactDeliveryText(item).length > 0);
+  if (sentences.length === 0) return true;
+  return sentences.every((sentence) => pieceCovered(sentence, finalNorm, finalCompact));
+}
+
+function numericOccurrences(text: string, value: string): number[] {
+  const escaped = escapeRe(value);
+  const re = new RegExp(`(?<![\\d.])${escaped}(?![\\d.])`, 'g');
+  const out: number[] = [];
+  for (const match of text.matchAll(re)) {
+    if (match.index !== undefined) out.push(match.index);
+  }
+  return out;
+}
+
+function contextAround(text: string, index: number, radius = 28): string {
+  return text.slice(Math.max(0, index - radius), Math.min(text.length, index + radius));
+}
+
+function unitCandidates(finalNorm: string, unit: string, object: string): Array<{ value: string; snippet: string }> {
+  const unitClean = String(unit ?? '').replace(/^个/, '').trim();
+  const unitPatterns = uniq(
+    [unitClean, unitClean.replace(/英文单词|单词|word/gi, '英文单词|单词|word'), unitClean.replace(/美元|美金|元/, '美元|美金|元')]
+      .flatMap((item) => item.split('|'))
+      .map((item) => item.trim())
+      .filter((item) => item.length > 0),
+  );
+  const patterns = unitPatterns.length > 0 ? unitPatterns : ['美元', '英文单词', '单词', '字', '页', '天', '元', '%'];
+  const re = new RegExp(`(\\d+(?:\\.\\d+)?)\\s*(?:个)?\\s*(${patterns.map(escapeRe).join('|')})`, 'g');
+  const out: Array<{ value: string; snippet: string }> = [];
+  for (const match of finalNorm.matchAll(re)) {
+    const near = contextAround(finalNorm, match.index ?? 0, 36);
+    if (object && object.length >= 2 && !near.includes(object) && !patterns.includes(match[2])) continue;
+    out.push({ value: match[1], snippet: match[0] });
+  }
+  return out;
+}
+
+function negativeAnchorOf(clause: string): string {
+  return clause
+    .replace(/^(?:请|务必)?(?:不得|不能|不要|禁止|不可|不应|不准|严禁|切勿|避免|不支持|不承诺|不默认|不再|不写|不附|不添加|不能自行|不要自行|不得自行|不要默认|不自行|不要将|不能将|不得将)/u, '')
+    .replace(/[，。；;：:].*$/u, '')
+    .replace(/["'“”‘’]/g, '')
+    .trim();
+}
+
+function genericNoAddPresent(finalCompact: string): boolean {
+  return /(?:不添加|不自行|不编造|不承诺|不补充|不增加|不增删|不包含|不附带|不额外|只交付译文|只做翻译|忠实翻译|不改变原有|不改变原文|do not add|don't add|no extra|nothing extra)/.test(
+    finalCompact,
+  );
+}
+
+function evaluateHardRequirement(req: HardRequirement, finalNorm: string, finalCompact: string): DeliveryCheckItem {
+  const clause = String(req.clause || req.sentence || req.originalSentence || '').trim();
+  const object = String(req.object || '').trim() || clause.slice(0, 24);
+  const expected = clause;
+  const base = {
+    requirementId: req.id,
+    object,
+    expected,
+    direction: req.direction,
+    source: req.source,
+  };
+
+  // 1) 源句含模糊/对冲词：除非原文本身是强约束且正文已强化为硬约束，否则转人工
+  if (HEDGE_RE.test(clause) && !STRONG_NEG.test(clause)) {
+    return {
+      ...base,
+      id: `req-${req.id}`,
+      actual: finalForEvidence(clause, finalNorm),
+      verdict: 'ambiguous',
+      evidence: `源要求含模糊表达：${clause}`,
+    };
+  }
+
+  // 2) 译文场景只做忠实传达：通用“不添加原文没有的内容”等价于禁止新增项
+  if (
+    /(?:预计到货日|到货日|预计送达|退款|补发)/.test(clause) &&
+    /(?:不能|不得|不要|禁止|不)[^。；;\n]{0,8}(?:添加|承诺|自行|编造|默认)/.test(clause)
+  ) {
+    const anchorMatch = clause.match(/(预计到货日|到货日|预计送达|退款|补发)/);
+    const anchor = anchorMatch?.[1] ?? '';
+    if (anchor && finalCompact.includes(anchor)) {
+      const idx = finalCompact.indexOf(anchor);
+      const near = finalCompact.slice(Math.max(0, idx - 12), idx + anchor.length + 6);
+      if (NEG_MARKERS.test(near)) {
+        return { ...base, id: `req-${req.id}`, actual: near, verdict: 'satisfied', evidence: '否定语境中保留了该对象' };
+      }
+      return { ...base, id: `req-${req.id}`, actual: near, verdict: 'conflict', evidence: `否定方向反转：${anchor} 未受否定限定` };
+    }
+    if (genericNoAddPresent(finalCompact)) {
+      return {
+        ...base,
+        id: `req-${req.id}`,
+        actual: '正文以通用“不添加原文没有的内容”覆盖',
+        verdict: 'satisfied',
+        evidence: '语义等价：不新增原文没有的内容',
+      };
+    }
+    return {
+      ...base,
+      id: `req-${req.id}`,
+      actual: '未找到对应的不新增约束',
+      verdict: 'missing',
+      evidence: '缺少禁止新增项',
+    };
+  }
+
+  // 3) 翻译指令类（如“只交付译文 / 只做翻译”）语义等价
+  if (/只做翻译|只交付译文|只输出译文|只做翻译/.test(clause)) {
+    if (/(?:翻译|译文|translate|translation)/.test(finalCompact) && !/(?:分析报告|软件方案)/.test(finalCompact)) {
+      return {
+        ...base,
+        id: `req-${req.id}`,
+        actual: '输出限定为译文/翻译结果',
+        verdict: 'satisfied',
+        evidence: '语义等价：只交付译文',
+      };
+    }
+    return { ...base, id: `req-${req.id}`, actual: '未限定为译文', verdict: 'missing', evidence: '缺少只交付译文约束' };
+  }
+
+  // 4) 例外作用域
+  const exceptionRaw = req.exception ?? (clause.match(/(?:除了|除|除非)[^，。；;]*/)?.[0] ?? null);
+  let mainClause = clause;
+  let exceptionText = '';
+  if (exceptionRaw) {
+    exceptionText = exceptionRaw
+      .replace(/^(?:除了|除|除非)/u, '')
+      .replace(/(?:之外|以外|除外).*$/u, '')
+      .replace(/^(?:但是?|但|不过)?/u, '')
+      .replace(/[，。；;]/g, '')
+      .trim();
+    mainClause = clause.replace(exceptionRaw, '').replace(/[，,；;]\s*$/u, '').trim() || clause;
+  }
+
+  const isNeg = req.direction === 'must_not' || req.negated || NEG_MARKERS.test(clause);
+  const values = req.values.length > 0 ? req.values : req.value ? [req.value] : [];
+
+  // 5) 原文/语义覆盖：先做严格与原句核对
+  if (pieceCovered(clause, finalNorm, finalCompact)) {
+    if (exceptionText && !finalCompact.includes(compactDeliveryText(exceptionText))) {
+      return {
+        ...base,
+        id: `req-${req.id}`,
+        actual: `主约束保留，但未出现例外：${exceptionText}`,
+        verdict: 'conflict',
+        evidence: `例外作用域丢失：${exceptionRaw}`,
+      };
+    }
+    if (finalHedgeNearClause(clause, finalNorm, finalCompact)) {
+      return {
+        ...base,
+        id: `req-${req.id}`,
+        actual: finalForEvidence(clause, finalNorm),
+        verdict: 'ambiguous',
+        evidence: '正文对硬约束使用了模糊/对冲表达',
+      };
+    }
+    return {
+      ...base,
+      id: `req-${req.id}`,
+      actual: clause,
+      verdict: 'satisfied',
+      evidence: '原句/等价句逐项保留',
+    };
+  }
+
+  // 6) 表格列或派生项：按列名与列序/待定语义核对
+  if (object && req.values.length === 0 && /(?:待定|口径|列)/.test(clause)) {
+    const colMatch = clause.match(/^(?:[\u4e00-\u9fffA-Za-z]+)[：:]/);
+    const colName = colMatch ? colMatch[0].replace(/[：:]/g, '').trim() : object;
+    if (colName && finalCompact.includes(colName)) {
+      const idx = finalCompact.indexOf(colName);
+      const near = finalCompact.slice(idx, idx + 60);
+      if (/待定|待补充|暂不/.test(near)) {
+        return {
+          ...base,
+          id: `req-${req.id}`,
+          actual: near.slice(0, 48),
+          verdict: 'satisfied',
+          evidence: '列名与待定标识保留',
+        };
+      }
+      if (/待定|口径/.test(clause)) {
+        return {
+          ...base,
+          id: `req-${req.id}`,
+          actual: near.slice(0, 48),
+          verdict: 'missing',
+          evidence: '缺少待定标识',
+        };
+      }
+    }
+  }
+
+  // 7) 数值/单位核对与数值变更/方向反转
+  if (values.length > 0) {
+    let missingValue = false;
+    for (const value of values) {
+      const expectedValue = value.trim();
+      if (expectedValue.length === 0) continue;
+      const occurrences = numericOccurrences(finalNorm, expectedValue);
+      if (occurrences.length > 0) {
+        const idx = occurrences[0];
+        const context = contextAround(finalNorm, idx, 30);
+        if (HEDGE_RE.test(context)) {
+          return {
+            ...base,
+            id: `req-${req.id}`,
+            actual: context.trim(),
+            verdict: 'ambiguous',
+            evidence: `数值 ${expectedValue} 附近出现模糊限定`,
+          };
+        }
+        const upper = /(?:不超过|最多|至多|不高于|不得超过|上限|以内|以下|≤|<=)/.test(clause);
+        const lower = /(?:至少|不少于|不低于|下限|以上|≥|>=)/.test(clause);
+        const contextWithoutExpected = context.replace(new RegExp(escapeRe(expectedValue), 'g'), ' ');
+        if (upper && /(?:至少|不少于|不低于|下限|≥|>=)/.test(contextWithoutExpected)) {
+          return {
+            ...base,
+            id: `req-${req.id}`,
+            actual: context.trim(),
+            verdict: 'conflict',
+            evidence: `比较方向反转：原要求为上限，正文写成下限（${expectedValue}）`,
+          };
+        }
+        if (lower && /(?:不超过|最多|至多|不高于|不得超过|上限|≤|<=)/.test(contextWithoutExpected)) {
+          return {
+            ...base,
+            id: `req-${req.id}`,
+            actual: context.trim(),
+            verdict: 'conflict',
+            evidence: `比较方向反转：原要求为下限，正文写成上限（${expectedValue}）`,
+          };
+        }
+        continue;
+      }
+      // 未找到期望值：检查同单位/数值候选
+      const candidates = unitCandidates(finalNorm, req.unit || '', object);
+      const other = candidates.find((item) => item.value !== expectedValue);
+      if (other) {
+        return {
+          ...base,
+          id: `req-${req.id}`,
+          actual: other.snippet,
+          verdict: 'conflict',
+          evidence: `数值变更：期望 ${expectedValue}${req.unit || ''}，实际 ${other.value}${req.unit || ''}`,
+        };
+      }
+      missingValue = true;
+    }
+    if (missingValue) {
+      return {
+        ...base,
+        id: `req-${req.id}`,
+        actual: '未找到期望数值',
+        verdict: 'missing',
+        evidence: `缺少数值约束：${values.join('、')}${req.unit || ''}`,
+      };
+    }
+    return {
+      ...base,
+      id: `req-${req.id}`,
+      actual: values.join('、'),
+      verdict: 'satisfied',
+      evidence: '数值与单位保留',
+    };
+  }
+
+  // 8) 表格列约束：按枚举列顺序核对
+  if (req.source === 'original' && clause.includes('、') && /列/.test(clause)) {
+    const items = enumItemsOf(clause);
+    if (items.length >= 2) {
+      const compactItems = items.map((item) => compactDeliveryText(item));
+      if (inOrder(finalCompact, compactItems)) {
+        return {
+          ...base,
+          id: `req-${req.id}`,
+          actual: items.join('、'),
+          verdict: 'satisfied',
+          evidence: '列名与列顺序保留',
+        };
+      }
+      return {
+        ...base,
+        id: `req-${req.id}`,
+        actual: items.filter((item) => finalCompact.includes(compactDeliveryText(item))).join('、') || '（无）',
+        verdict: 'conflict',
+        evidence: '列名缺失或列顺序改变',
+      };
+    }
+  }
+
+  // 9) 否定方向核对：必须保留否定且作用到正确对象
+  if (isNeg) {
+    const rawAnchors = splitDeliverySegments(clause)
+      .map((segment) => segment.replace(/^(?:也|并且|且|但)?(?:不得|不能|不要|禁止|不可|不应|不准|严禁|切勿|避免)/u, '').trim())
+      .filter((segment) => compactDeliveryText(segment).length >= 2);
+    const anchor = negativeAnchorOf(clause) || (rawAnchors[0] ?? '');
+    const compactFinalNoSpace = finalNorm.replace(/\s+/g, '');
+    const compactAnchor = compactDeliveryText(anchor);
+    if (compactAnchor.length === 0) {
+      return { ...base, id: `req-${req.id}`, actual: '（空）', verdict: 'missing', evidence: '否定约束对象为空' };
+    }
+    const anchors = uniq([compactAnchor, ...rawAnchors.map((item) => compactDeliveryText(item)).filter((item) => item.length >= 2 && !/^(?:请|务必)/.test(item))]);
+    let foundAnchor = '';
+    let foundIndex = -1;
+    for (const candidate of anchors) {
+      const hit = compactFinalNoSpace.indexOf(candidate);
+      if (hit >= 0) {
+        foundAnchor = candidate;
+        foundIndex = hit;
+        break;
+      }
+    }
+    if (foundIndex >= 0) {
+      const before = compactFinalNoSpace.slice(Math.max(0, foundIndex - 18), foundIndex);
+      const after = compactFinalNoSpace.slice(foundIndex + foundAnchor.length, foundIndex + foundAnchor.length + 10);
+      const near = `${before}${foundAnchor}${after}`;
+      const negated = NEG_MARKERS.test(before) || NEG_MARKERS.test(after) || /(?:被禁止|不允许|不被允许|不予)/.test(after);
+      if (negated) {
+        if (HEDGE_RE.test(near)) {
+          return { ...base, id: `req-${req.id}`, actual: near, verdict: 'ambiguous', evidence: '否定约束附近出现模糊限定' };
+        }
+        return { ...base, id: `req-${req.id}`, actual: near, verdict: 'satisfied', evidence: `否定方向保留：${anchor}` };
+      }
+      return {
+        ...base,
+        id: `req-${req.id}`,
+        actual: near,
+        verdict: 'conflict',
+        evidence: `否定方向反转：${anchor} 未被否定限定`,
+      };
+    }
+    // 锚点未出现：通用“不添加原文没有的内容”可覆盖“不得自行添加/承诺某类内容”
+    if (/(?:添加|编造|补充|承诺|自行|默认)/.test(clause) && genericNoAddPresent(finalCompact)) {
+      return { ...base, id: `req-${req.id}`, actual: '通用不新增约束', verdict: 'satisfied', evidence: '语义等价：不新增原文没有的内容' };
+    }
+    return {
+      ...base,
+      id: `req-${req.id}`,
+      actual: '未找到否定约束对象',
+      verdict: 'missing',
+      evidence: `缺少否定约束：${clause}`,
+    };
+  }
+
+  // 10) 主约束句丢失：检查对象是否仍在，区分“缺对象”与“缺约束”
+  const objectCompact = compactDeliveryText(object);
+  if (objectCompact.length >= 2 && finalCompact.includes(objectCompact)) {
+    return {
+      ...base,
+      id: `req-${req.id}`,
+      actual: `对象「${object}」出现，但要求句未完整保留`,
+      verdict: 'missing',
+      evidence: `缺少要求：${clause}`,
+    };
+  }
+  if (mainClause !== clause) {
+    const mainCompact = compactDeliveryText(mainClause);
+    if (mainCompact.length >= 2 && finalCompact.includes(mainCompact) && exceptionText && !finalCompact.includes(compactDeliveryText(exceptionText))) {
+      return {
+        ...base,
+        id: `req-${req.id}`,
+        actual: `主约束保留，但例外「${exceptionText}」丢失`,
+        verdict: 'conflict',
+        evidence: `例外作用域丢失：${exceptionRaw}`,
+      };
+    }
+  }
+  return {
+    ...base,
+    id: `req-${req.id}`,
+    actual: '未找到对应要求',
+    verdict: 'missing',
+    evidence: `缺少约束：${clause}`,
+  };
+}
+
+function finalForEvidence(clause: string, finalNorm: string): string {
+  const compactClause = compactDeliveryText(clause);
+  const compactFinal = compactDeliveryText(finalNorm);
+  if (compactClause.length > 0 && compactFinal.includes(compactClause)) return clause;
+  return '（正文未逐字包含原句）';
+}
+
+function finalHedgeNearClause(clause: string, finalNorm: string, finalCompact: string): boolean {
+  const compactClause = compactDeliveryText(clause);
+  if (compactClause.length === 0) return false;
+  const idx = finalCompact.indexOf(compactClause);
+  if (idx < 0) return false;
+  const compactNorm = compactDeliveryText(finalNorm);
+  const near = compactNorm.slice(Math.max(0, idx - 10), idx + compactClause.length + 10);
+  return HEDGE_RE.test(near) && !STRONG_NEG.test(compactClause);
+}
+
+function evaluateLengthLimit(
+  id: string,
+  label: string,
+  raw: string,
+  value: number,
+  unitLabel: string,
+  finalNorm: string,
+  finalCompact: string,
+): DeliveryCheckItem {
+  const base = {
+    requirementId: id,
+    object: label,
+    expected: raw || `${value} ${unitLabel}`,
+    direction: 'must' as const,
+    source: 'original' as const,
+  };
+  const rawCompact = compactDeliveryText(raw);
+  if (rawCompact.length > 0 && finalCompact.includes(rawCompact)) {
+    return { ...base, id, actual: raw, verdict: 'satisfied', evidence: '用户篇幅上限片段保留' };
+  }
+  const valueStr = String(value);
+  const occurrences = numericOccurrences(finalNorm, valueStr);
+  const unitCore = unitLabel.replace(/^个/, '');
+  const nearUnit = occurrences.some((idx) => {
+    const context = contextAround(finalNorm, idx, 14);
+    return context.includes(unitCore) || unitCore.split(/[|/]/).some((part) => part && context.includes(part.trim()));
+  });
+  if (nearUnit) {
+    return { ...base, id, actual: `${value} ${unitLabel}`, verdict: 'satisfied', evidence: `数值与单位保留：${value}${unitLabel}` };
+  }
+  const candidates = unitCandidates(finalNorm, unitLabel, label);
+  if (candidates.length > 0) {
+    return {
+      ...base,
+      id,
+      actual: candidates[0].snippet,
+      verdict: 'conflict',
+      evidence: `篇幅上限被改动：期望 ${value}${unitLabel}，实际 ${candidates[0].value}${unitLabel}`,
+    };
+  }
+  return {
+    ...base,
+    id,
+    actual: '未找到用户上限',
+    verdict: 'missing',
+    evidence: `缺少用户篇幅上限：${raw || `${value}${unitLabel}`}`,
+  };
+}
+
+function evaluateSpreadsheetCheck(decision: TaskDecision, finalNorm: string, finalCompact: string): DeliveryCheckItem[] {
+  const sp = decision.spreadsheet;
+  if (!sp) return [];
+  const items: DeliveryCheckItem[] = [];
+  const columns = sp.columns.length > 0 ? sp.columns : sp.structureColumns;
+  if (columns.length > 0) {
+    const compactCols = columns.map((column) => compactDeliveryText(column));
+    const ordered = inOrder(finalCompact, compactCols);
+    const allPresent = compactCols.every((column) => finalCompact.includes(column));
+    items.push({
+      id: 'sheet-columns',
+      requirementId: 'spreadsheet.columns',
+      object: '列名与列顺序',
+      expected: `${columns.join('、')}（共${columns.length}列${sp.preserveOrder ? '，顺序不变' : ''}）`,
+      actual: columns.filter((column, idx) => finalCompact.includes(compactCols[idx])).join('、') || '（未找到列名）',
+      verdict: ordered ? 'satisfied' : allPresent ? 'conflict' : 'missing',
+      evidence: ordered ? '列名齐全且顺序一致' : allPresent ? '列顺序发生改变' : '缺少指定列名',
+      direction: 'must',
+      source: 'original',
+    });
+  }
+  for (const pending of sp.pendingColumns) {
+    const colCompact = compactDeliveryText(pending.column);
+    const idx = finalCompact.indexOf(colCompact);
+    const near = idx >= 0 ? finalCompact.slice(idx, idx + 70) : '';
+    const ok = idx >= 0 && /待定|待补充|暂不/.test(near);
+    items.push({
+      id: `sheet-pending-${pending.column}`,
+      requirementId: 'spreadsheet.pending',
+      object: pending.column,
+      expected: `${pending.column} 标“待定”`,
+      actual: idx < 0 ? '未找到该列' : near.slice(0, 40),
+      verdict: ok ? 'satisfied' : 'missing',
+      evidence: ok ? '待定标识与列名同时保留' : '缺少待定标识或列名',
+      direction: 'must',
+      source: 'original',
+    });
+  }
+  const constraintChecks: Array<{ id: string; re: RegExp; label: string; neg?: RegExp; forbidden?: RegExp }> = [
+    { id: 'sheet-no-extra-columns', re: /(?:不额外增列|不新增编号|不增加编号|不添加编号|不额外|列数、列名与顺序均按给定)/, label: '不额外增列', forbidden: /(?:编号列|序号列|新增编号|添加编号|增加编号)/ },
+    { id: 'sheet-keep-header', re: /表头/, label: '保留表头' },
+    { id: 'sheet-protect-original', re: /禁止覆盖原文件|不得覆盖原文件|不能覆盖原文件|不要覆盖原文件|避免覆盖原文件/, label: '禁止覆盖原文件', neg: /直接覆盖原文件|默认原地|原地写入/ },
+    { id: 'sheet-leading-zero', re: /前导零|前导\s*0/, label: '保留前导零' },
+    { id: 'sheet-new-file', re: /新文件/, label: '生成新文件' },
+    { id: 'sheet-stack', re: /python/, label: sp.stack ?? 'Python' },
+  ];
+  const constraintIds = new Set(sp.constraints.map((item) => item.id));
+  for (const check of constraintChecks) {
+    const needed =
+      check.id === 'sheet-no-extra-columns'
+        ? sp.constraints.some((item) => item.id === 'no-extra-columns')
+        : check.id === 'sheet-keep-header'
+          ? constraintIds.has('keep-header')
+          : check.id === 'sheet-protect-original'
+            ? constraintIds.has('protect-original')
+            : check.id === 'sheet-leading-zero'
+              ? constraintIds.has('leading-zero')
+              : check.id === 'sheet-new-file'
+                ? constraintIds.has('new-file')
+                : constraintIds.has('stack');
+    if (!needed) continue;
+    const hit = check.re.test(finalCompact) || check.re.test(finalNorm);
+    if (check.id === 'sheet-no-extra-columns') {
+      const forbiddenHit = (check.forbidden ?? /(?:编号列|序号列|新增编号|添加编号|增加编号)/).test(finalNorm);
+      items.push({
+        id: check.id,
+        requirementId: 'spreadsheet.constraints',
+        object: check.label,
+        expected: '按给定列输出，不额外增列',
+        actual: forbiddenHit ? '正文出现新增编号列' : hit ? '保留列约束' : '未写明',
+        verdict: forbiddenHit ? 'conflict' : hit ? 'satisfied' : 'missing',
+        evidence: forbiddenHit ? '违反不额外增列约束' : hit ? '列约束保留' : '缺少列约束说明',
+        direction: 'must_not',
+        source: 'original',
+      });
+      continue;
+    }
+    if (check.neg && check.neg.test(finalNorm)) {
+      items.push({
+        id: check.id,
+        requirementId: 'spreadsheet.constraints',
+        object: check.label,
+        expected: check.label,
+        actual: finalNorm.match(check.neg)?.[0] ?? '出现反向表达',
+        verdict: 'conflict',
+        evidence: '否定方向反转',
+        direction: 'must_not',
+        source: 'original',
+      });
+      continue;
+    }
+    items.push({
+      id: check.id,
+      requirementId: 'spreadsheet.constraints',
+      object: check.label,
+      expected: check.label,
+      actual: hit ? check.label : '未找到',
+      verdict: hit ? 'satisfied' : 'missing',
+      evidence: hit ? '约束保留' : `缺少约束：${check.label}`,
+      direction: check.id === 'sheet-protect-original' ? 'must_not' : 'must',
+      source: 'original',
+    });
+  }
+  return items;
+}
+
+function evaluateExceptionScopes(sourceText: string, finalNorm: string, finalCompact: string): DeliveryCheckItem[] {
+  const items: DeliveryCheckItem[] = [];
+  const sentences = sourceText.split(/[。！？!?\n]+/u).map((part) => part.trim()).filter(Boolean);
+  const seen = new Set<string>();
+  for (const sentence of sentences) {
+    const found: string[] = [];
+    for (const match of sentence.matchAll(/(?:除了|除)([^，。；;、\n]{1,40}?)(?:之外|以外|外|$|，|。|；|;)/gu)) {
+      if (match[1]) found.push(match[1].trim());
+    }
+    for (const match of sentence.matchAll(/([^，。；;、\n]{1,40}?)(?:除外|不包含在内|不在范围内)/gu)) {
+      if (match[1]) found.push(match[1].trim());
+    }
+    for (const match of sentence.matchAll(/除非([^，。；;\n]{1,40})/gu)) {
+      if (match[1]) found.push(match[1].trim());
+    }
+    for (const exception of found) {
+      const key = compactDeliveryText(exception);
+      if (key.length < 2 || seen.has(key)) continue;
+      seen.add(key);
+      const tokens = exception
+        .split(/[、,，和与及或以及\s]+/u)
+        .map((token) => compactDeliveryText(token))
+        .filter((token) => token.length >= 2);
+      const probeTokens = tokens.length > 0 ? tokens : [key];
+      const present = probeTokens.every((token) => finalCompact.includes(token));
+      const hasMarker = /除了|除.{1,30}(?:之外|以外|外)|除外|除非|不包含|不含|不在范围内|不适用|另计|不包邮/u.test(finalNorm);
+      if (!present) {
+        items.push({
+          id: `exception-${items.length + 1}`,
+          requirementId: `exception.${items.length + 1}`,
+          object: `例外：${exception}`,
+          expected: `保留例外作用域：${exception}`,
+          actual: '未在最终正文中出现',
+          verdict: 'missing',
+          evidence: '原要求中的例外作用域被丢失',
+          direction: 'must_not',
+          source: 'original',
+        });
+      } else if (!hasMarker) {
+        items.push({
+          id: `exception-${items.length + 1}`,
+          requirementId: `exception.${items.length + 1}`,
+          object: `例外：${exception}`,
+          expected: `保留例外作用域：${exception}`,
+          actual: '例外对象出现但未见例外限定',
+          verdict: 'conflict',
+          evidence: '例外对象出现但方向/作用域被反转',
+          direction: 'must_not',
+          source: 'original',
+        });
+      } else {
+        items.push({
+          id: `exception-${items.length + 1}`,
+          requirementId: `exception.${items.length + 1}`,
+          object: `例外：${exception}`,
+          expected: `保留例外作用域：${exception}`,
+          actual: exception,
+          verdict: 'satisfied',
+          evidence: '例外作用域与方向保留',
+          direction: 'must_not',
+          source: 'original',
+        });
+      }
+    }
+  }
+  return items;
+}
+
+/**
+ * B10：交付前逐条核对最终正文是否保留 B06 HardRequirement、B07 用户篇幅上限与 B08 已知字段。
+ * 支持 (sourceText, finalText, options) 或 ({ sourceText, finalText, ... }) 两种调用方式。
+ */
+export function checkDeliveryConstraints(
+  inputOrSource: string | DeliveryCheckInput,
+  finalTextArg?: string,
+  optionsArg: DeliveryCheckOptions = {},
+): DeliveryCheckResult {
+  let sourceText = '';
+  let finalText = '';
+  let options: DeliveryCheckOptions = optionsArg;
+  if (typeof inputOrSource === 'string') {
+    sourceText = inputOrSource;
+    finalText = String(finalTextArg ?? '');
+  } else {
+    const input = inputOrSource ?? {};
+    sourceText = String(input.sourceText ?? input.source ?? input.original ?? input.rawText ?? '');
+    finalText = String(input.finalText ?? input.final ?? input.text ?? input.body ?? (typeof finalTextArg === 'string' ? finalTextArg : ''));
+    options = { requirements: input.requirements, lengthLimits: input.lengthLimits, decision: input.decision };
+  }
+
+  const finalNorm = normDeliveryText(finalText);
+  const finalCompact = compactDeliveryText(finalText);
+  const decision =
+    options.decision ?? (sourceText.trim().length > 0 ? decideTask(sourceText) : undefined);
+
+  let requirements = options.requirements;
+  let lengthLimits = options.lengthLimits;
+  if ((!requirements || !lengthLimits) && sourceText.trim().length > 0) {
+    const extracted = extractRequirementContext(sourceText);
+    if (!requirements) requirements = extracted.requirements;
+    if (!lengthLimits) lengthLimits = extracted.lengthLimits;
+  }
+
+  const items: DeliveryCheckItem[] = [];
+  for (const req of requirements ?? []) {
+    items.push(evaluateHardRequirement(req, finalNorm, finalCompact));
+  }
+
+  const deliverableLimit = lengthLimits?.deliverable;
+  if (deliverableLimit) {
+    items.push(
+      evaluateLengthLimit(
+        'length-deliverable',
+        deliverableLimit.target === 'email_body' ? '邮件正文篇幅上限' : '交付物篇幅上限',
+        deliverableLimit.raw,
+        deliverableLimit.value,
+        deliverableLimit.unitLabel,
+        finalNorm,
+        finalCompact,
+      ),
+    );
+  }
+  const promptLimit = lengthLimits?.prompt;
+  if (promptLimit && graphemeLength(finalText) > promptLimit.value) {
+    items.push({
+      id: 'length-prompt',
+      requirementId: 'length.prompt',
+      object: '提示词篇幅上限',
+      expected: `不超过 ${promptLimit.value} ${promptLimit.unitLabel}`,
+      actual: `${graphemeLength(finalText)} ${promptLimit.unitLabel}`,
+      verdict: 'conflict',
+      evidence: '最终正文超过提示词篇幅上限',
+      direction: 'must',
+      source: 'original',
+    });
+  }
+
+  if (decision) {
+    items.push(...evaluateSpreadsheetCheck(decision, finalNorm, finalCompact));
+    const known = decision.known ?? {};
+    const knownEntries: Array<[string, string | undefined]> = [
+      ['site', known.site],
+      ['period', known.period],
+      ['recipient', known.recipient],
+      ['language', known.language],
+      ['stack', known.stack],
+      ['groupBy', known.groupBy],
+      ['channel', known.channel],
+    ];
+    for (const [key, value] of knownEntries) {
+      if (!value || value.trim().length === 0) continue;
+      const compactValue = compactDeliveryText(value);
+      const found = compactValue.length > 0 && finalCompact.includes(compactValue);
+      items.push({
+        id: `known-${key}`,
+        requirementId: `known.${key}`,
+        object: `已知字段 ${key}`,
+        expected: value,
+        actual: found ? value : '未在最终正文中出现',
+        verdict: found ? 'satisfied' : 'missing',
+        evidence: found ? '已知字段保留' : `已给字段 ${key}=${value} 被丢失`,
+        direction: 'must',
+        source: 'original',
+      });
+    }
+  }
+
+  // B10：例外条款可能没有被 B06 拆成独立 HardRequirement（如“所有订单包邮，除了大件商品”），
+  // 这里单独扫描例外作用域，丢失或反转例外方向都必须阻断交付。
+  if (sourceText.trim().length > 0) {
+    items.push(...evaluateExceptionScopes(sourceText, finalNorm, finalCompact));
+  }
+
+  const blocked = items.some((item) => item.verdict === 'missing' || item.verdict === 'conflict');
+  const manualReview = !blocked && items.some((item) => item.verdict === 'ambiguous');
+  return {
+    status: blocked ? 'blocked' : manualReview ? 'manual' : 'pass',
+    items,
+    blocked,
+    manualReview,
   };
 }

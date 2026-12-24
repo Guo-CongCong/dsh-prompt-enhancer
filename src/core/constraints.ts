@@ -132,8 +132,84 @@ export function buildConstraintPack(rawText: string, config: ResolvedConfig): Co
   const coreRule = rule?.text || fallbackRule;
 
   const isTranslation = intent === 'translation' || scene === 'translation';
+  const isSpreadsheet = scene === 'spreadsheet' && decision.spreadsheet !== undefined;
   let items: ConstraintItem[];
-  if (isTranslation) {
+  if (isSpreadsheet && decision.spreadsheet) {
+    // B09：表格 / CSV 使用表格边界与列约束，不套用分析框架或软件工程规范
+    const sp = decision.spreadsheet;
+    const columns = sp.columns.length > 0 ? sp.columns : sp.structureColumns;
+    const cn = ['零', '一', '二', '三', '四', '五', '六', '七', '八', '九', '十'];
+    const countLabel = cn[columns.length] ?? String(columns.length);
+    const pendingNames = new Set(sp.pendingColumns.map((item) => item.column));
+    const boundaryTexts = language === 'en'
+      ? [
+          'Only handle the spreadsheet/CSV task; do not turn it into an extra report or software plan.',
+          'Do not invent columns, formulas, or data that the source did not provide.',
+        ]
+      : [
+          '只处理表格 / CSV 整理或清洗任务，不扩展为额外报告或软件方案。',
+          '不编造原文未提供的列名、口径或数据。',
+        ];
+    const ruleTexts: string[] = [];
+    if (columns.length > 0) {
+      ruleTexts.push(
+        language === 'en'
+          ? sp.preserveOrder
+            ? `Keep these ${columns.length} columns in their original order: ${columns.join(', ')}; do not add or reorder columns.`
+            : `Keep these ${columns.length} columns: ${columns.join(', ')}; do not add columns.`
+          : sp.preserveOrder
+            ? `只保留${countLabel}列：${columns.join('、')}；顺序不变，按原顺序排列，不额外增列或改列名。`
+            : `只保留${countLabel}列：${columns.join('、')}；不额外增列或改列名。`,
+      );
+    }
+    for (const item of sp.pendingColumns) {
+      ruleTexts.push(
+        language === 'en'
+          ? `${item.column}: formula is not given; mark it "pending" (待定), do not guess or drop the column.`
+          : `${item.column}：计算口径未明确，先标“待定”，不得自行补口径或删列。`,
+      );
+    }
+    for (const column of sp.derivedColumns.filter((name) => !pendingNames.has(name))) {
+      ruleTexts.push(language === 'en' ? `${column}: compute and keep this column.` : `${column}：按给定口径计算并保留该列。`);
+    }
+    for (const constraint of sp.constraints) {
+      if (['columns', 'column-order', 'no-extra-columns', 'preserve-existing-structure'].includes(constraint.id)) continue;
+      if (constraint.id.startsWith('derived-')) continue;
+      if (constraint.source === 'structure') continue;
+      const enText: Record<string, string> = {
+        'keep-header': 'Keep the header row.',
+        'protect-original': 'Never overwrite the original file; write the result to a new file.',
+        'leading-zero': 'Preserve leading zeros.',
+        'new-file': 'Write the result to a new file.',
+        stack: `Use ${sp.stack ?? constraint.text.replace(/^使用\s*/, '').replace(/\s*处理$/, '')} to process the CSV.`,
+      };
+      ruleTexts.push(constraint.id === 'stack' ? (language === 'en' ? enText.stack : constraint.text + '。') : (language === 'en' ? enText[constraint.id] ?? constraint.text : `${constraint.text}。`));
+    }
+    if (sp.existingStructure !== 'none') {
+      ruleTexts.push(
+        language === 'en'
+          ? 'Keep the existing header, column order and existing rows; only fill gaps, do not stack generic sections.'
+          : '保留已有表头、列顺序与已有内容，只补充缺漏，不叠加通用章节。',
+      );
+    }
+    if (ruleTexts.length === 0) {
+      ruleTexts.push(language === 'en' ? 'Keep input columns in order; do not add columns.' : '沿用输入已有列名与列顺序，不额外增列。');
+    }
+    const specTexts = language === 'en'
+      ? [
+          'Before delivery, check column names, count, order, pending marks and all constraints above; output only the table/CSV and a brief note when requested.',
+          'When the input already contains a Markdown table, CSV data or an explicit outline, fill only the missing parts.',
+        ]
+      : [
+          '交付前逐项核对列名、列数、列顺序、待定标识与上述约束；只输出表格与必要的简要说明，不追加额外章节。',
+          '输入已有 Markdown 表格、CSV 数据或显式提纲时只补缺漏，不机械叠加通用章节。',
+        ];
+    items = [
+      ...boundaryTexts.map((text) => ({ kind: 'boundary' as const, text })),
+      ...ruleTexts.map((text) => ({ kind: 'rule' as const, text })),
+      ...specTexts.map((text) => ({ kind: 'spec' as const, text })),
+    ];
+  } else if (isTranslation) {
     // B05：翻译只保留忠实传达约束，不套写作的结构/语气/售后规范
     const boundaryTexts = language === 'en'
       ? [
@@ -175,7 +251,29 @@ export function buildConstraintPack(rawText: string, config: ResolvedConfig): Co
   const rules = items.filter((item) => item.kind === 'rule' || item.kind === 'assume' || item.kind === 'gap');
   const specs = items.filter((item) => item.kind === 'spec');
 
-  const constraintText = language === 'en'
+  const constraintText = isSpreadsheet
+    ? language === 'en'
+      ? [
+          '【Boundary】',
+          ...boundary.map((item) => `- ${item.text}`),
+          '',
+          '【Requirements】',
+          ...rules.map((item) => `- ${item.text}`),
+          '',
+          '【Delivery checks】',
+          ...specs.map((item) => `- ${item.text}`),
+        ].join('\n')
+      : [
+          '【边界】',
+          ...boundary.map((item) => `- ${item.text}`),
+          '',
+          '【要求】',
+          ...rules.map((item) => `- ${item.text}`),
+          '',
+          '【交付校验】',
+          ...specs.map((item) => `- ${item.text}`),
+        ].join('\n')
+    : language === 'en'
     ? [
         '【Execution boundary】',
         ...boundary.map((item) => `- ${item.text}`),

@@ -27,6 +27,7 @@ import { buildConstraintPack } from '../core/constraints.js';
 import { createEnhancerEngine } from '../core/engine.js';
 import { planConstraintNoticeDetailed } from '../core/notice.js';
 import { preprocess } from '../core/preprocess.js';
+import { checkDeliveryConstraints } from '../core/guard.js';
 import { runPipeline } from '../core/pipeline.js';
 import { buildCompressMessages, buildRewriteMessages, dedupeDeliveryFormLines, localRewrite, measureSpecLength, missingSectionTitleAnchors, parseCharCap, restoreWholeWordTitles, sectionTitleAnchors, trimSpecToCap, type RewriteOutcome, type TaskScene } from '../core/rewrite.js';
 import { schemaForScene } from '../core/spec-schema.js';
@@ -2673,9 +2674,18 @@ function finalizeRewrite(args: {
           prepared.constraintText,
           scene,
           classification.language,
+          { decision: prepared.decision },
         )
       : null;
   const finalText = hardened?.text ?? finalOutcome.text;
+  // B10：最终交付出口统一逐项比对约束；裁剪/流合并/回退/编辑后都在这里重算
+  const deliveryCheck =
+    hardened?.deliveryCheck ??
+    checkDeliveryConstraints({
+      sourceText: prepared.sourceText,
+      finalText,
+      decision: prepared.decision,
+    });
   const questionBundle = normalizeRewriteQuestions(finalText, scene, {
     decision: prepared.decision,
   });
@@ -2794,6 +2804,9 @@ function finalizeRewrite(args: {
     assumptions: questionBundle.assumptions,
     intent: classification.intent,
     scene,
+    deliveryCheck,
+    blocked: deliveryCheck.blocked,
+    manualReview: deliveryCheck.manualReview,
     tierMeta: {
       requested: requestedTier,
       applied: appliedTier,
@@ -2891,6 +2904,7 @@ async function executeRewrite(args: {
       prepared.constraintText,
       prepared.scene,
       prepared.classification.language,
+      { decision: prepared.decision },
     );
     if (first.underMin && !run.visibleStarted) {
       let retryRun: Awaited<ReturnType<typeof runRewriteChannels>> | undefined;
@@ -2916,6 +2930,7 @@ async function executeRewrite(args: {
           prepared.constraintText,
           prepared.scene,
           prepared.classification.language,
+          { decision: prepared.decision },
         );
         finalOutcome = secondOutcome;
         failure = retryRun?.failure;

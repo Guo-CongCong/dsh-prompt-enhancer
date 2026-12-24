@@ -73,7 +73,7 @@ export function detectSpecForm(rawText: string, scene?: SpecSceneInput): SpecFor
   return 'finished';
 }
 
-export const SPEC_SCENES = ['code', 'writing', 'analysis', 'life', 'translation', 'research'] as const;
+export const SPEC_SCENES = ['code', 'writing', 'analysis', 'life', 'translation', 'research', 'spreadsheet'] as const;
 export type SpecScene = (typeof SPEC_SCENES)[number];
 /** 接受 TaskScene 与未知字符串；未知值统一回退 code */
 export type SpecSceneInput = string;
@@ -140,6 +140,16 @@ const SCHEMAS: Record<SpecScene, Record<'zh' | 'en', SpecSchema>> = {
       sections: ['Question', 'Scope', 'Candidate coverage', 'Judgment criteria', 'Output', 'Acceptance'],
     },
   },
+  spreadsheet: {
+    zh: {
+      deliverable: '一份按给定列名、列顺序与派生口径整理好的表格或 CSV，而不是分析报告或软件工程方案',
+      sections: ['表格结构', '列定义', '列顺序', '派生与待定', '交付与校验'],
+    },
+    en: {
+      deliverable: 'a table or CSV organized with the given columns, column order and derived definitions, not an analysis report or software plan',
+      sections: ['Table structure', 'Columns', 'Column order', 'Derived & pending', 'Delivery & checks'],
+    },
+  },
 };
 
 /**
@@ -148,7 +158,14 @@ const SCHEMAS: Record<SpecScene, Record<'zh' | 'en', SpecSchema>> = {
  */
 export function schemaForScene(scene: SpecSceneInput | undefined, language: Language = 'zh'): SpecSchema {
   let key: SpecScene = 'code';
-  if (scene === 'writing' || scene === 'analysis' || scene === 'life' || scene === 'translation' || scene === 'research') {
+  if (
+    scene === 'writing' ||
+    scene === 'analysis' ||
+    scene === 'life' ||
+    scene === 'translation' ||
+    scene === 'research' ||
+    scene === 'spreadsheet'
+  ) {
     key = scene;
   }
   return SCHEMAS[key][language === 'en' ? 'en' : 'zh'];

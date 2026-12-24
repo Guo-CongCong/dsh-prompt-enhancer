@@ -15,6 +15,8 @@ import {
   type DeliverableKind,
 } from '../core/rewrite.js';
 import { anchorCoverageFor } from '../eval/refine.js';
+import { checkDeliveryConstraints, type DeliveryCheckResult } from '../core/guard.js';
+import type { TaskDecision } from '../core/classify.js';
 import type { Language } from '../types.js';
 
 export interface ExpandHardeningResult {
@@ -29,6 +31,12 @@ export interface ExpandHardeningResult {
   trimmed: boolean;
   trimFailed: boolean;
   underMin: boolean;
+  /** B10：硬化/裁剪后的逐项交付校验（裁剪后必须再次比对） */
+  deliveryCheck?: DeliveryCheckResult;
+}
+
+export interface ExpandHardeningOptions {
+  decision?: TaskDecision;
 }
 
 function sectionCoverage(text: string, sections: string[]): number {
@@ -48,6 +56,7 @@ export function hardenExpandOutput(
   constraintText: string,
   scene: string,
   language: Language,
+  options: ExpandHardeningOptions = {},
 ): ExpandHardeningResult {
   const fromSource = explicitSectionList(sourceText);
   const explicit = fromSource.length > 0 ? fromSource : explicitSectionList(constraintText);
@@ -94,6 +103,12 @@ export function hardenExpandOutput(
 
   if (sectionCoverage(outText, sections) < 0.8) trimFailed = true;
   const underMin = after < minChars;
+  // B10：裁剪/归一行内标题之后重新逐条比对约束，结果随硬化结果一起返回
+  const deliveryCheck = checkDeliveryConstraints({
+    sourceText,
+    finalText: outText,
+    decision: options.decision,
+  });
   return {
     text: outText,
     sections,
@@ -106,5 +121,6 @@ export function hardenExpandOutput(
     trimmed,
     trimFailed,
     underMin,
+    deliveryCheck,
   };
 }

@@ -1,5 +1,6 @@
 import type { IntentKind, Language, Tier } from '../types.js';
 import { countFences, detectLanguage } from './text.js';
+import { detectExistingStructure, type ExistingStructureKind } from './outline.js';
 
 export interface ClassifyInput {
   text: string;
@@ -23,6 +24,7 @@ export type TaskScene =
   | 'life'
   | 'translation'
   | 'research'
+  | 'spreadsheet'
   | 'generic';
 
 export type TaskDeliverable =
@@ -34,10 +36,22 @@ export type TaskDeliverable =
   | 'message'
   | 'translation'
   | 'research_report'
+  | 'spreadsheet'
   | 'software_artifact'
   | 'general_answer';
 
-export type TaskOperation = 'translate' | 'develop' | 'analyze' | 'write' | 'research' | 'reply' | 'debug' | 'answer';
+export type TaskOperation =
+  | 'translate'
+  | 'develop'
+  | 'analyze'
+  | 'write'
+  | 'research'
+  | 'reply'
+  | 'debug'
+  | 'answer'
+  | 'organize'
+  | 'clean'
+  | 'structure';
 
 export interface TaskEvidence {
   code: string;
@@ -71,6 +85,38 @@ export interface TaskKnownFields {
   channel?: string;
 }
 
+export interface SpreadsheetConstraint {
+  id: string;
+  /** must：必须保留/执行；must_not：禁止/不得做某事 */
+  direction: 'must' | 'must_not';
+  text: string;
+  source: 'original' | 'structure';
+}
+
+/** B09：表格 / 电子表格任务的结构化列、列序、派生项与约束 */
+export interface SpreadsheetTaskInfo {
+  operation: 'organize' | 'clean' | 'structure';
+  columns: string[];
+  /** 列顺序必须按原给定 */
+  preserveOrder: boolean;
+  /** 需要计算的派生列（如利润、利润率） */
+  derivedColumns: string[];
+  /** 口径未定/暂不填写的列 */
+  pendingColumns: Array<{ column: string; reason: string }>;
+  /** 输入已有结构类型 */
+  existingStructure: ExistingStructureKind;
+  /** 已有结构原文块 */
+  existingBlock: string;
+  /** 已有列（Markdown 表头 / CSV 首行 / 提纲项） */
+  structureColumns: string[];
+  /** 已有结构时只补缺漏，不叠加通用章节 */
+  fillOnlyMissing: boolean;
+  format: 'table' | 'csv' | 'markdown' | 'unknown';
+  stack?: string;
+  explanationRequested: boolean;
+  constraints: SpreadsheetConstraint[];
+}
+
 export interface TaskDecision {
   schemaVersion: 1;
   sourceText: string;
@@ -83,6 +129,7 @@ export interface TaskDecision {
   /** 触发依据：意图规则、场景规则、动作+交付物共现或语境线索 */
   evidence: TaskEvidence[];
   translation?: TranslationTaskInfo;
+  spreadsheet?: SpreadsheetTaskInfo;
   known: TaskKnownFields;
 }
 
@@ -468,6 +515,166 @@ export function extractKnownFields(rawText: string): TaskKnownFields {
   return known;
 }
 
+function cleanColumnNames(input: string): string[] {
+  return input
+    .split(/、|\||,|，|\/|→|->/)
+    .map((item) =>
+      item
+        .replace(/^[\s"'`“”‘’【】[\]]+/, '')
+        .replace(/[\s"'`“”‘’【】[\].。；;]+$/, '')
+        .trim(),
+    )
+    .filter((item) => item.length > 0 && item.length <= 20 && !/^(?:这|共|第)?[一二两三四五六七八九十\d]+列$/.test(item));
+}
+
+function parseColumnCount(text: string): number {
+  const match = text.match(/(?:这|共)?\s*([一二两三四五六七八九十\d]+)\s*列/);
+  if (!match) return 0;
+  const raw = match[1];
+  if (/^\d+$/.test(raw)) return Number(raw);
+  const digits: Record<string, number> = { 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10 };
+  return digits[raw] ?? 0;
+}
+
+/**
+ * B09：表格 / CSV 任务识别与列、列序、派生项、待定项提取。
+ * 返回 undefined 表示不是表格/电子表格任务（普通分析、普通 CSV 读取不受影响）。
+ */
+export function extractSpreadsheetInfo(rawText: string): SpreadsheetTaskInfo | undefined {
+  const raw = String(rawText ?? '');
+  if (raw.trim().length === 0) return undefined;
+  const existing = detectExistingStructure(raw);
+  const tableAction =
+    /(?:整理|汇总|转换|转|输出|生成|制作|做|变成|整理成)(?:成|为|一份|一张|一个)?\s*(?:表格|电子表格|数据表)/.test(raw) ||
+    /(?:清洗|清理|规范化)[^。；;\n]{0,14}(?:csv|CSV|表格)/.test(raw) ||
+    /(?:csv|CSV)[^。；;\n]{0,14}(?:清洗|清理|规范化)/.test(raw);
+  const editExisting =
+    existing.kind !== 'none' &&
+    /(?:表格|CSV|csv|表头|列名|列顺序|字段)/.test(raw) &&
+    /(?:整理|清洗|排序|去重|补|填|合并|保留|修改|更新|转换|转成|输出|调整|按)/.test(raw);
+  if (!tableAction && !editExisting) return undefined;
+
+  const known = extractKnownFields(raw);
+  const stack = known.stack;
+
+  // 1) 显式列名列表：按顺序保留 A、B、C 这五列 / 只保留 A、B、C 三列
+  let columns: string[] = [];
+  const listPatterns: RegExp[] = [
+    /(?:按顺序保留|原顺序保留|只保留|保留|包含|列(?:名|顺序)?\s*(?:为|是|包括|包含)?\s*[：:]?)\s*([^。；;！!？?\n]{2,100}?)\s*(?:这|共)?\s*[一二两三四五六七八九十\d]+\s*列/,
+    /(?:列名|列顺序|字段)\s*(?:为|是|包括|包含|[：:])\s*([^\n。；;]{2,80})/,
+  ];
+  for (const pattern of listPatterns) {
+    const match = raw.match(pattern);
+    if (!match) continue;
+    const parsed = cleanColumnNames(match[1]);
+    if (parsed.length >= 2) {
+      columns = parsed;
+      break;
+    }
+  }
+  if (columns.length === 0 && (existing.kind === 'markdown_table' || existing.kind === 'csv')) {
+    columns = existing.columns.filter((item) => item.length > 0);
+  }
+
+  const preserveOrder = /(?:按顺序|原顺序|顺序不变|按给定顺序|保持[^。；;\n]{0,6}顺序|依次)/.test(raw);
+  const derivedColumns = columns.filter((column) =>
+    /利润|毛利|转化率|点击率|ACOS|ROI|CTR|CPC|成本|费用|合计|总计/i.test(column),
+  );
+  const pendingColumns: Array<{ column: string; reason: string }> = [];
+  for (const sentence of raw.split(/[。；;\n]/)) {
+    if (!/(?:待定|还没有|尚无|暂不|先不写|未提供|未知)/.test(sentence)) continue;
+    const mentioned = columns.filter((column) => sentence.includes(column));
+    if (mentioned.length > 0) {
+      for (const column of mentioned) pendingColumns.push({ column, reason: sentence.trim() });
+    } else if (derivedColumns.length > 0) {
+      pendingColumns.push({ column: derivedColumns[derivedColumns.length - 1], reason: sentence.trim() });
+    }
+  }
+  const pendingSet = new Set(pendingColumns.map((item) => item.column));
+
+  const constraints: SpreadsheetConstraint[] = [];
+  if (columns.length > 0) {
+    constraints.push({
+      id: 'columns',
+      direction: 'must',
+      text: preserveOrder
+        ? `按原顺序保留 ${columns.join('、')}（共${columns.length}列）`
+        : `保留指定列：${columns.join('、')}（共${columns.length}列）`,
+      source: 'original',
+    });
+  }
+  if (preserveOrder) {
+    constraints.push({ id: 'column-order', direction: 'must', text: '列顺序与给定保持一致，不调整列序', source: 'original' });
+  }
+  if (columns.length > 0 || existing.kind !== 'none') {
+    constraints.push({
+      id: 'no-extra-columns',
+      direction: 'must_not',
+      text: '列数、列名与顺序按给定，不额外增列或改列名',
+      source: 'original',
+    });
+  }
+  for (const column of derivedColumns) {
+    constraints.push({
+      id: `derived-${column}`,
+      direction: 'must',
+      text: pendingSet.has(column)
+        ? `保留 ${column} 列；口径未明确，先标“待定”，不得猜口径或删列`
+        : `保留派生列 ${column}，按给定口径计算`,
+      source: 'original',
+    });
+  }
+  if (/必须保留表头|保留表头/.test(raw)) {
+    constraints.push({ id: 'keep-header', direction: 'must', text: '必须保留表头', source: 'original' });
+  }
+  if (/(?:禁止|不得|不要|不能)覆盖原文件|不默认原地写入/.test(raw)) {
+    constraints.push({ id: 'protect-original', direction: 'must_not', text: '禁止覆盖原文件', source: 'original' });
+  }
+  if (/保留前导[零0]/.test(raw)) {
+    constraints.push({ id: 'leading-zero', direction: 'must', text: '保留前导零', source: 'original' });
+  }
+  if (/生成新文件/.test(raw)) {
+    constraints.push({ id: 'new-file', direction: 'must', text: '生成新文件', source: 'original' });
+  }
+  if (stack) {
+    constraints.push({ id: 'stack', direction: 'must', text: `使用 ${stack} 处理`, source: 'original' });
+  }
+  if (existing.kind !== 'none') {
+    constraints.push({
+      id: 'preserve-existing-structure',
+      direction: 'must',
+      text: '保留已有表头、列顺序与已有内容，只补充缺漏',
+      source: 'structure',
+    });
+  }
+
+  const operation: SpreadsheetTaskInfo['operation'] = /(?:清洗|清理|规范化)/.test(raw)
+    ? 'clean'
+    : existing.kind !== 'none' && !tableAction
+      ? 'structure'
+      : 'organize';
+  const format: SpreadsheetTaskInfo['format'] = /csv|csv/i.test(raw)
+    ? 'csv'
+    : existing.kind === 'markdown_table'
+      ? 'markdown'
+      : 'table';
+  return {
+    operation,
+    columns,
+    preserveOrder,
+    derivedColumns,
+    pendingColumns,
+    existingStructure: existing.kind,
+    existingBlock: existing.block,
+    structureColumns: existing.columns,
+    fillOnlyMissing: existing.kind !== 'none',
+    format,
+    ...(stack ? { stack } : {}),
+    explanationRequested: /(?:简要说明|说明)/.test(raw),
+    constraints,
+  };
+}
+
 function deliverableFor(scene: TaskScene, intent: IntentKind): TaskDeliverable {
   switch (scene) {
     case 'game':
@@ -478,6 +685,8 @@ function deliverableFor(scene: TaskScene, intent: IntentKind): TaskDeliverable {
       return 'crawler';
     case 'analysis':
       return 'analysis_result';
+    case 'spreadsheet':
+      return 'spreadsheet';
     case 'writing':
       return 'writing_document';
     case 'life':
@@ -494,6 +703,7 @@ function deliverableFor(scene: TaskScene, intent: IntentKind): TaskDeliverable {
 function operationFor(scene: TaskScene, intent: IntentKind): TaskOperation {
   if (scene === 'translation' || intent === 'translation') return 'translate';
   if (scene === 'crud' || scene === 'game' || scene === 'crawler') return 'develop';
+  if (scene === 'spreadsheet') return 'organize';
   if (scene === 'analysis' || intent === 'analysis') return 'analyze';
   if (scene === 'writing' || intent === 'writing') return 'write';
   if (scene === 'life') return 'reply';
@@ -543,6 +753,15 @@ function decideScene(
   }
 
   const positive = maskNegatedDevelopment(rawText);
+  const spreadsheet = extractSpreadsheetInfo(rawText);
+  if (spreadsheet) {
+    evidence.push({
+      code: 'scene.spreadsheet.table',
+      matched: `${spreadsheet.operation}:${spreadsheet.existingStructure}`,
+      source: 'text',
+    });
+    return { scene: 'spreadsheet', evidence };
+  }
   if (intent !== 'analysis') {
     const game = rawText.match(/(?:贪吃蛇|俄罗斯方块|扫雷|2048|五子棋|井字棋|小游戏|游戏|game)/i);
     const gameAction = /(?:做|写|开发|搭建|实现|制作)(?:一个|一款|套|个)?[^。；;！？\n]{0,16}(?:贪吃蛇|俄罗斯方块|扫雷|2048|五子棋|井字棋|小游戏|游戏|game)/i.test(positive);
@@ -608,6 +827,7 @@ export function decideTask(text: string, options: DecideTaskOptions = {}): TaskD
   const language = options.language ?? detectLanguage(sourceText);
   const translation = intent === 'translation' || TRANSLATION_ACTION_RE.test(sourceText) ? extractTranslationInfo(sourceText) : undefined;
   const { scene, evidence } = decideScene(sourceText, intent, translation);
+  const spreadsheet = scene === 'spreadsheet' ? extractSpreadsheetInfo(sourceText) : undefined;
   const known = extractKnownFields(sourceText);
   // 翻译任务的“目标语言”比正文里第一个语言词更权威（如“把下面这句英文翻译成中文”）
   if (translation?.targetLabel) known.language = translation.targetLabel;
@@ -621,11 +841,12 @@ export function decideTask(text: string, options: DecideTaskOptions = {}): TaskD
     intent,
     scene,
     deliverable: deliverableFor(scene, intent),
-    operation: operationFor(scene, intent),
+    operation: spreadsheet ? spreadsheet.operation : operationFor(scene, intent),
     language,
     confidence,
     evidence: allEvidence,
     ...(translation ? { translation } : {}),
+    ...(spreadsheet ? { spreadsheet } : {}),
     known,
   };
 }

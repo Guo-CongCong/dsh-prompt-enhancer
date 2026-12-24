@@ -71,6 +71,101 @@ function zhBlock(title: string, lines: string[]): string {
 
 export type { TaskScene, TaskDecision } from './classify.js';
 
+const CN_COUNTS = ['零', '一', '二', '三', '四', '五', '六', '七', '八', '九', '十'];
+
+/** B09：表格 / CSV 任务的真实表格模板（不是分析报告，也不是软件工程方案） */
+function buildSpreadsheetTemplate(topic: string, language: Language, context?: SceneContext): string {
+  const sp = context?.decision?.spreadsheet;
+  const columns = sp?.columns ?? [];
+  const structureColumns = sp?.structureColumns ?? [];
+  const effectiveColumns = columns.length > 0 ? columns : structureColumns;
+  const colText = effectiveColumns.join('、');
+  const countLabel = CN_COUNTS[effectiveColumns.length] ?? String(effectiveColumns.length);
+  const pending = sp?.pendingColumns ?? [];
+  const pendingNames = new Set(pending.map((item) => item.column));
+  const derived = (sp?.derivedColumns ?? []).filter((column) => !pendingNames.has(column));
+  const constraints = sp?.constraints ?? [];
+  const stack = sp?.stack;
+  const isCsv = sp?.format === 'csv' || sp?.operation === 'clean';
+  const existing = sp?.existingStructure ?? 'none';
+  const hasExisting = existing !== 'none';
+  const explanation = sp?.explanationRequested ?? false;
+  const existingLabel =
+    existing === 'markdown_table' ? 'Markdown 表格' : existing === 'csv' ? 'CSV 数据' : existing === 'outline' ? '显式提纲' : '';
+
+  if (language === 'en') {
+    const lines: string[] = [`Handle this spreadsheet/CSV task:\n${topic}`, ''];
+    lines.push('Table structure');
+    if (effectiveColumns.length > 0) {
+      lines.push(`- Keep these ${effectiveColumns.length} columns in order: ${colText}.`);
+    } else {
+      lines.push('- Keep the input columns in their original order; do not add or rename columns.');
+    }
+    if (sp?.preserveOrder) lines.push('- Preserve the given column order exactly.');
+    if (hasExisting) {
+      lines.push(`- Existing ${existingLabel} detected (${effectiveColumns.join(', ')}): keep its header, column order and existing rows; only fill gaps, do not stack generic sections.`);
+    }
+    lines.push('');
+    lines.push('Columns and constraints');
+    for (const column of derived) lines.push(`- ${column}: compute and keep this derived column.`);
+    for (const item of pending) lines.push(`- ${item.column}: definition is pending; mark it "pending" (待定) and do not guess the formula or drop the column.`);
+    if (constraints.some((item) => item.id === 'keep-header')) lines.push('- Keep the header row.');
+    if (constraints.some((item) => item.id === 'protect-original')) lines.push('- Never overwrite the original file.');
+    if (constraints.some((item) => item.id === 'leading-zero')) lines.push('- Preserve leading zeros.');
+    if (constraints.some((item) => item.id === 'new-file')) lines.push('- Write the result to a new file.');
+    if (stack) lines.push(`- Use ${stack} for the CSV processing.`);
+    lines.push('');
+    lines.push('Delivery & checks');
+    lines.push(
+      isCsv
+        ? '- Output a script that reads the input CSV and writes the cleaned result to a new file; keep the header, leading zeros and original file untouched.'
+        : `- Output a Markdown table whose header row is exactly: ${colText || 'the given columns in order'}.${explanation ? ' Add a brief note (1-2 sentences) after the table.' : ''}`,
+    );
+    lines.push('- Output only the table/CSV result and its brief note; do not add unrelated sections or software plans.');
+    lines.push('- Check before delivery: column names, count and order match; pending items stay marked; all constraints above still hold.');
+    return lines.join('\n');
+  }
+
+  const lines: string[] = [`请处理以下表格任务：\n${topic}`, ''];
+  lines.push('表格结构');
+  if (effectiveColumns.length > 0) {
+    lines.push(`- 列名与顺序：${colText}（共${countLabel}列，顺序不变，按原顺序保留，不额外增列或改列名）`);
+  } else {
+    lines.push('- 列名与顺序：沿用输入已有表头和列顺序，不改列名，不额外增列');
+  }
+  if (hasExisting) {
+    lines.push(`- 已有${existingLabel}：列名 ${effectiveColumns.join('、')}；保留已有表头、列顺序与已有内容，只补充缺漏`);
+    lines.push('- 不叠加通用章节或软件工程方案，不改写已有行，不机械重排');
+  }
+  lines.push('');
+  lines.push('列约束与派生项');
+  for (const column of derived) lines.push(`- ${column}：按给定口径计算并保留该列`);
+  for (const item of pending) {
+    lines.push(`- ${item.column}：计算口径未明确，先标“待定”，不得自行补口径或删除该列`);
+  }
+  if (effectiveColumns.length > 0) lines.push('- 列数、列名与顺序均按给定，不额外增列，不改变列顺序');
+  if (constraints.some((item) => item.id === 'keep-header')) lines.push('- 必须保留表头');
+  if (constraints.some((item) => item.id === 'protect-original')) lines.push('- 禁止覆盖原文件，也不得改写原文件');
+  if (constraints.some((item) => item.id === 'leading-zero')) lines.push('- 保留前导零（订单号等字段按文本保留）');
+  if (constraints.some((item) => item.id === 'new-file')) lines.push('- 生成新文件保存处理结果');
+  if (stack) lines.push(`- 使用 ${stack} 处理该 CSV 文件`);
+  if (constraints.some((item) => item.id === 'preserve-existing-structure')) {
+    lines.push('- 保留已有表头、列顺序与已有内容，只补充缺漏');
+  }
+  lines.push('');
+  lines.push('交付与校验');
+  if (isCsv) {
+    lines.push('- 使用 Python 清洗订单 CSV 文件，输出可直接运行的 Python 脚本与清洗后的 CSV 新文件；保留原表头与前导零');
+    lines.push('- 原文件保持原样，不在原文件上改写；处理结果写入新文件');
+  } else {
+    lines.push(`- 直接输出 Markdown 表格；第一行表头依次为：${effectiveColumns.length > 0 ? effectiveColumns.join(' | ') : '按给定列名与顺序'}`);
+    if (explanation) lines.push('- 表格后补 1–2 句简要说明，说明列与待确认项，不增加额外列');
+    lines.push('- 仅输出表格本身，不追加无关章节或软件工程方案');
+  }
+  lines.push('- 交付前逐项核对：列名、列数与列顺序一致；待定标识保留；上述约束全部满足');
+  return lines.join('\n');
+}
+
 const SCENES: Scene[] = [
   {
     name: 'game',
@@ -170,6 +265,10 @@ const SCENES: Scene[] = [
             zhBlock('交付', ['抓取、解析、落库三层分离', '每次运行输出计数：抓取 / 解析 / 入库 / 失败']),
             zhBlock('验收', [`${TODO}怎样算完成，例如 100 条入库且无重复]`]),
           ].join('\n\n'),
+  },
+  {
+    name: 'spreadsheet',
+    build: (topic, language, context) => buildSpreadsheetTemplate(topic, language, context),
   },
   {
     name: 'analysis',

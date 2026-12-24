@@ -171,6 +171,7 @@ const SECTIONS_STRUCTURE_ZH: Record<IntentKind, string> = {
 
 /** 开发者角色：按任务类型给最接近的工程身份，不编造公司或职级 */
 function naturalRole(input: RenderInput): string {
+  if (taskOf(input).scene === 'spreadsheet') return '表格整理专员';
   const stack = input.contextApproved ? input.context?.stackTags?.[0] : undefined;
   const engineer = stack ? `资深 ${stack} 工程师` : '资深软件工程师';
   switch (intentOf(input)) {
@@ -219,6 +220,45 @@ const NATURAL_RULES_ZH: Record<IntentKind, string[]> = {
   general_qa: ['请先给一句话结论，再展开依据；不确定的地方明确说明。'],
   chat: [],
 };
+
+function spreadsheetRules(input: RenderInput): { zh: string[]; en: string[] } {
+  const sp = taskOf(input).spreadsheet;
+  if (!sp) return { zh: [], en: [] };
+  const columns = sp.columns.length > 0 ? sp.columns : sp.structureColumns;
+  const cn = ['零', '一', '二', '三', '四', '五', '六', '七', '八', '九', '十'];
+  const countLabel = cn[columns.length] ?? String(columns.length);
+  const pending = new Set(sp.pendingColumns.map((item) => item.column));
+  const zh: string[] = [];
+  const en: string[] = [];
+  if (columns.length > 0) {
+    zh.push(`请按原顺序保留${countLabel}列：${columns.join('、')}；列数、列名与顺序均按给定，不额外增列。`);
+    en.push(`Keep these ${columns.length} columns in the given order: ${columns.join(', ')}; do not add or reorder columns.`);
+  } else {
+    zh.push('沿用输入已有表头与列顺序，不额外增列或改列名。');
+    en.push('Keep the input header and column order; do not add or rename columns.');
+  }
+  for (const item of sp.pendingColumns) {
+    zh.push(`${item.column}：计算口径未明确，先标“待定”，不得自行补口径或删列。`);
+    en.push(`${item.column}: formula is pending; mark it "pending" (待定), do not guess or drop the column.`);
+  }
+  for (const column of sp.derivedColumns.filter((name) => !pending.has(name))) {
+    zh.push(`${column}：按给定口径计算并保留该列。`);
+    en.push(`${column}: compute and keep this column.`);
+  }
+  const ids = new Set(sp.constraints.map((item) => item.id));
+  if (ids.has('keep-header')) { zh.push('必须保留表头。'); en.push('Keep the header row.'); }
+  if (ids.has('protect-original')) { zh.push('禁止覆盖原文件，也不得改写原文件。'); en.push('Never overwrite the original file; write the result to a new file.'); }
+  if (ids.has('leading-zero')) { zh.push('保留前导零。'); en.push('Preserve leading zeros.'); }
+  if (ids.has('new-file')) { zh.push('生成新文件保存处理结果。'); en.push('Write the result to a new file.'); }
+  if (sp.stack) { zh.push(`使用 ${sp.stack} 处理该 CSV 文件。`); en.push(`Use ${sp.stack} for the CSV processing.`); }
+  if (sp.existingStructure !== 'none') {
+    zh.push('保留已有表头、列顺序与已有内容，只补缺漏，不叠加通用章节。');
+    en.push('Keep the existing header, column order and rows; only fill gaps, do not stack generic sections.');
+  }
+  zh.push('交付前逐项核对列名、列数、列顺序与上述约束；只输出表格结果与必要说明，不追加额外章节或软件工程方案。');
+  en.push('Check columns, count, order and all constraints before delivery; output only the table/CSV result and a brief note when requested.');
+  return { zh, en };
+}
 
 const NATURAL_RULES_EN: Record<IntentKind, string[]> = {
   code_debug: [
@@ -298,6 +338,7 @@ function naturalAssumptions(input: RenderInput): string {  const text = input.ra
 }
 
 function naturalRoleEn(input: RenderInput): string {
+  if (taskOf(input).scene === 'spreadsheet') return 'spreadsheet specialist';
   const stack = input.contextApproved ? input.context?.stackTags?.[0] : undefined;
   const engineer = stack ? `senior ${stack} engineer` : 'senior software engineer';
   switch (intentOf(input)) {
@@ -341,9 +382,11 @@ function renderNaturalZh(input: RenderInput, raw: string, placeholders: Placehol
   }
   const role = naturalRole(input);
   const intent = intentOf(input);
+  const isSheet = taskOf(input).scene === 'spreadsheet';
   const blocks = [`你是一名${role}。请完成下面这项任务：`, raw];
-  const rules = [...NATURAL_RULES_ZH[intent]];
-  if (input.tier === 'deep' && intent !== 'translation') {
+  const sheetRules = isSheet ? spreadsheetRules(input).zh : [];
+  const rules = sheetRules.length > 0 ? [...sheetRules] : [...NATURAL_RULES_ZH[intent]];
+  if (input.tier === 'deep' && intent !== 'translation' && !isSheet) {
     rules.unshift('请先用一句话复述你的理解，如有歧义先提出一个澄清问题；分步给出方案，标注每步的输入、产出与风险，最后给出自检清单。');
   }
   if (rules.length > 0) blocks.push(input.language === 'en' ? rules.join(' ') : rules.join('\n'));
@@ -367,10 +410,12 @@ function renderNaturalEn(input: RenderInput, raw: string, placeholders: Placehol
   }
   const role = naturalRoleEn(input);
   const intent = intentOf(input);
+  const isSheet = taskOf(input).scene === 'spreadsheet';
   const article = /^[aeiou]/i.test(role) ? 'an' : 'a';
   const blocks = [`You are ${article} ${role}. Complete the task below:`, raw];
-  const rules = [...NATURAL_RULES_EN[intent]];
-  if (input.tier === 'deep' && intent !== 'translation') {
+  const sheetRules = isSheet ? spreadsheetRules(input).en : [];
+  const rules = sheetRules.length > 0 ? [...sheetRules] : [...NATURAL_RULES_EN[intent]];
+  if (input.tier === 'deep' && intent !== 'translation' && !isSheet) {
     rules.unshift('Restate your understanding in one sentence, ask one clarifying question if ambiguous, then give the plan step by step with inputs, outputs and risks, and finish with a self-check.');
   }
   if (rules.length > 0) blocks.push(input.language === 'en' ? rules.join(' ') : rules.join('\n'));
@@ -526,6 +571,13 @@ function renderSectionsEn(input: RenderInput, raw: string, slots: Slot[], placeh
 }
 
 function lightLine(input: RenderInput): string {
+  if (taskOf(input).scene === 'spreadsheet') {
+    const sheet = spreadsheetRules(input);
+    const lines = input.language === 'en' ? sheet.en : sheet.zh;
+    return input.language === 'en'
+      ? `Requirements: ${lines.join(' ')}`
+      : `要求：${lines.join('')}`;
+  }
   if (input.language === 'en') {
     return intentOf(input) === 'translation'
       ? 'Requirement: translate faithfully; add or remove nothing; keep every negation and limitation; preserve the original formatting.'
@@ -773,8 +825,13 @@ export function renderFromSlots(input: RenderInput, slots: CloudSlots): RenderOu
 export function renderPrompt(input: RenderInput): RenderOutput {
   const natural = input.style === 'natural';
   const intent = intentOf(input);
-  const slots = natural ? slotsForNatural(intent, input.rawText) : slotsForSections(intent, input.rawText);
-  const cap = natural ? (input.tier === 'light' ? 0 : 3) : input.tier === 'light' ? 0 : input.tier === 'deep' ? 3 : 2;
+  const isSheet = taskOf(input).scene === 'spreadsheet';
+  const slots = isSheet
+    ? []
+    : natural
+      ? slotsForNatural(intent, input.rawText)
+      : slotsForSections(intent, input.rawText);
+  const cap = isSheet ? 0 : natural ? (input.tier === 'light' ? 0 : 3) : input.tier === 'light' ? 0 : input.tier === 'deep' ? 3 : 2;
   const placeholders = placeholdersFrom(slots, cap, input.language);
 
   const build = (raw: string): string => {
