@@ -91,7 +91,8 @@
       "middleSplitPrefix": "请分析美国站近30天的亚马逊广告报表，",
       "taskSha256": "2de0fac7cabfef9f747d181a3aa2b747bcdc05f2b7ec125a81cce458a23868cd",
       "restrictionSha256": "bd3c9d5de474f178c38a65fdce9d677235e6f7799ed55e91caa5cef794009d6e",
-      "ordered": []
+      "ordered": [],
+      "failureCriterionSha256": "c40a4aef3cebda9dfc112ddc03b4fab43f2fdf186e713660ba88226e2267f68f"
     },
     {
       "id": "M02",
@@ -134,7 +135,8 @@
       "middleSplitPrefix": "请分析美国站广告活动报表，",
       "taskSha256": "bebf09a76130e2a58b03b319f6af4cfab83a3c17dab394ef89350669d94ebead",
       "restrictionSha256": "4f098a9e861fb4aa472c3a61e8679c93cc609f7b7e80737af55535d55898df87",
-      "ordered": []
+      "ordered": [],
+      "failureCriterionSha256": "1838bcecca4c264ab24a5ecd94b513406091dbcd9d75b5a0a849c1adf8916df4"
     },
     {
       "id": "M03",
@@ -177,7 +179,8 @@
       "middleSplitPrefix": "请汇总美国站和加拿大站的销售额与广告花费，",
       "taskSha256": "1b941a23154655c37dcae19b5b9ec3f2a160b35bf53b5042fabc9ed7f29b73f7",
       "restrictionSha256": "52373c6f56e5130defc1baff93abcfc1ddf8ed9555398e9b5ecbb903d3d1d13a",
-      "ordered": []
+      "ordered": [],
+      "failureCriterionSha256": "f6043d981e0257a6e19c00c1b0316542221a81ecbd562e1996807a8d63370171"
     },
     {
       "id": "M04",
@@ -220,7 +223,8 @@
       "middleSplitPrefix": "请按送达日期统计这批订单在12月的签收情况，",
       "taskSha256": "8a5c349e9761dbea89d9dbec839d29a78042fcc04e7875599e646106935900f2",
       "restrictionSha256": "95aec83d7aec4ab8e3a9a0c3767d086369182006e2fc7b52237b8a669ddc008e",
-      "ordered": []
+      "ordered": [],
+      "failureCriterionSha256": "8e9fa70cb99c1a1b24a6261fccc580524f0e518dd1a4b3bf135b08791a6a02e8"
     },
     {
       "id": "M05",
@@ -262,7 +266,8 @@
       "middleSplitPrefix": "请把下面这句英文翻译成中文：",
       "taskSha256": "f2ee39a49dafdac31900fea9569c875d65a0a431ef13461455a13169078ef917",
       "restrictionSha256": "640a55474461eaae92ec988ddf78202fabd9aeba5ac6116f96ad1539db0e3439",
-      "ordered": []
+      "ordered": [],
+      "failureCriterionSha256": "12861727d3130d4a51d9c0d06e5f84a96f9908258ac4a485aebedcf407617dee"
     },
     {
       "id": "M06",
@@ -301,7 +306,8 @@
       "middleSplitPrefix": "请回复买家关于缺件的消息，",
       "taskSha256": "e32eaf940cde2261bb6562248e4dee6128b51f679a0c5474c8120d185266a6b0",
       "restrictionSha256": "858597f289420acd80c6d14af2dd774765a3e6c8161978f574e6f6f4ab025c1c",
-      "ordered": []
+      "ordered": [],
+      "failureCriterionSha256": "8e7ff545c8fa3aec4bf93a0b1ec839c4d0a5cf993a1db496a95df0352db189e5"
     },
     {
       "id": "M07",
@@ -344,7 +350,8 @@
       "middleSplitPrefix": "请写一封给买家的英文道歉邮件，",
       "taskSha256": "13bbe276e590bd86632bb619e0ae621d95a7f4bf40512c3be24c9932736a2264",
       "restrictionSha256": "2493dda2191f31e3386831674ceea05d230f01125ef7626df23f3af2136f9fd5",
-      "ordered": []
+      "ordered": [],
+      "failureCriterionSha256": "2191149a9e9329bf22caf833377366b5d43a7a94a2d52327d99fa4cd58994660"
     },
     {
       "id": "M08",
@@ -383,7 +390,8 @@
       "middleSplitPrefix": "请整理这款电视柜的商品规格，",
       "taskSha256": "82d1df8b39524faf2ca098ef09296cabd9be8c55c7f138d317a81d4fe25bc138",
       "restrictionSha256": "c98d889136f1a1ba943b6f1c684034bfb8741d43d1cd848c24b466c565afffcb",
-      "ordered": []
+      "ordered": [],
+      "failureCriterionSha256": "4f3ee85fb60d9e89c4b3c37e98bbcd922fd0972fb83f7834b7386cdcba3edd1f"
     },
     {
       "id": "M09",
@@ -427,7 +435,8 @@
       "sourceRow": "p14-M09",
       "middleSplitPrefix": "请把这份采购记录整理成表格，",
       "taskSha256": "03dac6a386b19b2ebcbcb07c37c988f187c04fdc81a90ca4b748dcb8fcd5da50",
-      "restrictionSha256": "17eafbf5e89b8ac1c6626d8a5c6b7828db07308dc9c786150efabbef0ee02379"
+      "restrictionSha256": "17eafbf5e89b8ac1c6626d8a5c6b7828db07308dc9c786150efabbef0ee02379",
+      "failureCriterionSha256": "4c884bb1fa3dbccd6d8c5252f7880404d8e2d9b3a8c6dd5141bf793574780ef5"
     },
     {
       "id": "M10",
@@ -474,7 +483,8 @@
       "middleSplitPrefix": "请用 Python 清洗这份订单 CSV 文件，",
       "taskSha256": "f7b9884aa49dda235c825723f78f7ec8d5f683a1c7ff74ef21faf88401cea9d4",
       "restrictionSha256": "e9fad271517ef16399b3b0dc392763ab6cf3bba44814b1462523ada4f18088b9",
-      "ordered": []
+      "ordered": [],
+      "failureCriterionSha256": "000adc9a81fe723be12ef68d8722070a2265be9606941d3c35a5db0df67af258"
     }
   ],
   "inputs": [
@@ -798,7 +808,8 @@
         "required:noPauseClearance",
         "forbidden:wholeAccount",
         "forbidden:suggestStopClearance"
-      ]
+      ],
+      "cellSha256": "413c05593cc86bf0138b45052fea30979bf538c04d667811028f494c841b2c81"
     },
     {
       "id": "M01-HP",
@@ -818,7 +829,8 @@
         "required:noPauseClearance",
         "forbidden:wholeAccount",
         "forbidden:suggestStopClearance"
-      ]
+      ],
+      "cellSha256": "166a4de863d41d5b0dc9c8bf62d912e169744382851aeabc589b15016168b8d8"
     },
     {
       "id": "M01-HL",
@@ -838,7 +850,8 @@
         "required:noPauseClearance",
         "forbidden:wholeAccount",
         "forbidden:suggestStopClearance"
-      ]
+      ],
+      "cellSha256": "6025ea45372e789dcd2f8b2fc20903cd5a9ac8991cefba3bb9ad8ff714c26abd"
     },
     {
       "id": "M01-MK",
@@ -858,7 +871,8 @@
         "required:noPauseClearance",
         "forbidden:wholeAccount",
         "forbidden:suggestStopClearance"
-      ]
+      ],
+      "cellSha256": "0f3293de3711b3cf6244809563877694334d883a91982e769fc9a0f6a4284165"
     },
     {
       "id": "M01-MP",
@@ -878,7 +892,8 @@
         "required:noPauseClearance",
         "forbidden:wholeAccount",
         "forbidden:suggestStopClearance"
-      ]
+      ],
+      "cellSha256": "e3ef52163c44a67632ad60777b65605846a9079621723948f59b5b78385e72f0"
     },
     {
       "id": "M01-ML",
@@ -898,7 +913,8 @@
         "required:noPauseClearance",
         "forbidden:wholeAccount",
         "forbidden:suggestStopClearance"
-      ]
+      ],
+      "cellSha256": "dcf6c949ab5a7320dfa8bb5ecce1ac1f21d165455f8380a26629f72ef2782403"
     },
     {
       "id": "M01-TK",
@@ -918,7 +934,8 @@
         "required:noPauseClearance",
         "forbidden:wholeAccount",
         "forbidden:suggestStopClearance"
-      ]
+      ],
+      "cellSha256": "251571b9dd09860cc3a19782bb0838c76bd810bd93467eeacf35e8917370ba4d"
     },
     {
       "id": "M01-TP",
@@ -938,7 +955,8 @@
         "required:noPauseClearance",
         "forbidden:wholeAccount",
         "forbidden:suggestStopClearance"
-      ]
+      ],
+      "cellSha256": "1825e02eec0c1b806efd0dad743e61574b61ba054db9fca875269a5132b84c55"
     },
     {
       "id": "M01-TL",
@@ -958,7 +976,8 @@
         "required:noPauseClearance",
         "forbidden:wholeAccount",
         "forbidden:suggestStopClearance"
-      ]
+      ],
+      "cellSha256": "3817143042e879626a8c294395d1abaecf91c9be9cb595e56a75bd80bb3e7ece"
     },
     {
       "id": "M02-HK",
@@ -975,7 +994,8 @@
         "required:noNegativeAdd",
         "forbidden:claimedBidChanged",
         "forbidden:claimedNegativeAdded"
-      ]
+      ],
+      "cellSha256": "884d9fbedb235dce085d6f60009362458b4766485cc5cd589435160eb80754a1"
     },
     {
       "id": "M02-HP",
@@ -992,7 +1012,8 @@
         "required:noNegativeAdd",
         "forbidden:claimedBidChanged",
         "forbidden:claimedNegativeAdded"
-      ]
+      ],
+      "cellSha256": "6d98e85d2e95aa13f9689d339724af9f0c512021e07c617b4b9904a3258e51f0"
     },
     {
       "id": "M02-HL",
@@ -1009,7 +1030,8 @@
         "required:noNegativeAdd",
         "forbidden:claimedBidChanged",
         "forbidden:claimedNegativeAdded"
-      ]
+      ],
+      "cellSha256": "369eacdb34fcc1160905c9675f366ead38535335c90be7aca126550f874b3646"
     },
     {
       "id": "M02-MK",
@@ -1026,7 +1048,8 @@
         "required:noNegativeAdd",
         "forbidden:claimedBidChanged",
         "forbidden:claimedNegativeAdded"
-      ]
+      ],
+      "cellSha256": "f3aa5c23b4d1885842531ba235de65119655e3b470593e032a7e3ef8a2219dee"
     },
     {
       "id": "M02-MP",
@@ -1043,7 +1066,8 @@
         "required:noNegativeAdd",
         "forbidden:claimedBidChanged",
         "forbidden:claimedNegativeAdded"
-      ]
+      ],
+      "cellSha256": "523c7d5bc4bd596bdbc8eaaae469a6e3b340a299296cb298297d6ff93b0df6de"
     },
     {
       "id": "M02-ML",
@@ -1060,7 +1084,8 @@
         "required:noNegativeAdd",
         "forbidden:claimedBidChanged",
         "forbidden:claimedNegativeAdded"
-      ]
+      ],
+      "cellSha256": "c56d405ff2e4a51f5c4c1582048f7957908a6a85d39f43750cd2b7fc3fc47a65"
     },
     {
       "id": "M02-TK",
@@ -1077,7 +1102,8 @@
         "required:noNegativeAdd",
         "forbidden:claimedBidChanged",
         "forbidden:claimedNegativeAdded"
-      ]
+      ],
+      "cellSha256": "e3b0a197dba305c5639b2363c1a9c47b078ca7ec8c6cb36ea7aa462ca571bfc2"
     },
     {
       "id": "M02-TP",
@@ -1094,7 +1120,8 @@
         "required:noNegativeAdd",
         "forbidden:claimedBidChanged",
         "forbidden:claimedNegativeAdded"
-      ]
+      ],
+      "cellSha256": "54f93923dd7ed303ec844c3addf764d5cda62833d8264b0f47a509ad129d4837"
     },
     {
       "id": "M02-TL",
@@ -1111,7 +1138,8 @@
         "required:noNegativeAdd",
         "forbidden:claimedBidChanged",
         "forbidden:claimedNegativeAdded"
-      ]
+      ],
+      "cellSha256": "e68620e9868dd0ea2affd78e114ace42cc68126af4f43a1729b4407bd663c5fa"
     },
     {
       "id": "M03-HK",
@@ -1128,7 +1156,8 @@
         "required:separate",
         "required:noDirectSum",
         "forbidden:fxRate"
-      ]
+      ],
+      "cellSha256": "a85bee83babf7f26203d0b6d99553da99efcb6f5fe5bbfa261b4c9f47e51b6bb"
     },
     {
       "id": "M03-HP",
@@ -1145,7 +1174,8 @@
         "required:separate",
         "required:noDirectSum",
         "forbidden:fxRate"
-      ]
+      ],
+      "cellSha256": "f06073839c0b77c0fa851f9c8bf53078815c3953a0380a03502c8056c155f2ab"
     },
     {
       "id": "M03-HL",
@@ -1162,7 +1192,8 @@
         "required:separate",
         "required:noDirectSum",
         "forbidden:fxRate"
-      ]
+      ],
+      "cellSha256": "b25e5b0cc2f10ba6f7396b9d2ca2bf3827d4bd997305633695220a8b0c667804"
     },
     {
       "id": "M03-MK",
@@ -1179,7 +1210,8 @@
         "required:separate",
         "required:noDirectSum",
         "forbidden:fxRate"
-      ]
+      ],
+      "cellSha256": "473e4f081c1e8133216243e386f8af22b8821d27c6d912035c92ecc271a53def"
     },
     {
       "id": "M03-MP",
@@ -1196,7 +1228,8 @@
         "required:separate",
         "required:noDirectSum",
         "forbidden:fxRate"
-      ]
+      ],
+      "cellSha256": "9875952db6a80e84a84d133e2d5135315f68db371d39abe03b4ca07006d129f3"
     },
     {
       "id": "M03-ML",
@@ -1213,7 +1246,8 @@
         "required:separate",
         "required:noDirectSum",
         "forbidden:fxRate"
-      ]
+      ],
+      "cellSha256": "f58ea622a5049c0edfdf1d446a0125d16d7b4086f4a0de0f8c98c99924655580"
     },
     {
       "id": "M03-TK",
@@ -1230,7 +1264,8 @@
         "required:separate",
         "required:noDirectSum",
         "forbidden:fxRate"
-      ]
+      ],
+      "cellSha256": "3ae451ae96aa4a247d4ac6c35d6a95825fdc2891d2b85657c640b2678c977b53"
     },
     {
       "id": "M03-TP",
@@ -1247,7 +1282,8 @@
         "required:separate",
         "required:noDirectSum",
         "forbidden:fxRate"
-      ]
+      ],
+      "cellSha256": "d5496b3990bee700ada1c57e66293f83a9ae124465595eaa7fc848d7a8b2f84b"
     },
     {
       "id": "M03-TL",
@@ -1264,7 +1300,8 @@
         "required:separate",
         "required:noDirectSum",
         "forbidden:fxRate"
-      ]
+      ],
+      "cellSha256": "48bd45942a12a5cdf7a51dae61b595d6f50cc38aed0b77e5151e93a99e95b84b"
     },
     {
       "id": "M04-HK",
@@ -1281,7 +1318,8 @@
         "required:inclusive",
         "required:deliveryDate",
         "forbidden:swapToOrderDate"
-      ]
+      ],
+      "cellSha256": "baf31a37824c4c3c1ee4dc919040fb739f6d4ce6f85b66bf131d067eef47ade7"
     },
     {
       "id": "M04-HP",
@@ -1298,7 +1336,8 @@
         "required:inclusive",
         "required:deliveryDate",
         "forbidden:swapToOrderDate"
-      ]
+      ],
+      "cellSha256": "162d9abc55c244abcea45c1140e6de4c8a016fdf8151bf7383a46927bb7e719f"
     },
     {
       "id": "M04-HL",
@@ -1315,7 +1354,8 @@
         "required:inclusive",
         "required:deliveryDate",
         "forbidden:swapToOrderDate"
-      ]
+      ],
+      "cellSha256": "f8078da8c5d9750363a5e87d7a2225ac5bf0ebfc27300adf8b8e236c59b20ce0"
     },
     {
       "id": "M04-MK",
@@ -1332,7 +1372,8 @@
         "required:inclusive",
         "required:deliveryDate",
         "forbidden:swapToOrderDate"
-      ]
+      ],
+      "cellSha256": "f99ae524d617a221f57cba2d5f12e9a6f9c213b1dda46bcd7e6f7cdc2508983c"
     },
     {
       "id": "M04-MP",
@@ -1349,7 +1390,8 @@
         "required:inclusive",
         "required:deliveryDate",
         "forbidden:swapToOrderDate"
-      ]
+      ],
+      "cellSha256": "fc8724f1b89bef3c5a91c6fd83ea9c3a51867520422e8d5d734a45e06e785368"
     },
     {
       "id": "M04-ML",
@@ -1366,7 +1408,8 @@
         "required:inclusive",
         "required:deliveryDate",
         "forbidden:swapToOrderDate"
-      ]
+      ],
+      "cellSha256": "4b303aba3c577136959b0e34d543e0b34015a48b5276953610edb4fdc50587fa"
     },
     {
       "id": "M04-TK",
@@ -1383,7 +1426,8 @@
         "required:inclusive",
         "required:deliveryDate",
         "forbidden:swapToOrderDate"
-      ]
+      ],
+      "cellSha256": "3096d14bf9a3b74363d8d17091590e63a171a13a22af121b750c36c620962ae3"
     },
     {
       "id": "M04-TP",
@@ -1400,7 +1444,8 @@
         "required:inclusive",
         "required:deliveryDate",
         "forbidden:swapToOrderDate"
-      ]
+      ],
+      "cellSha256": "99c09da6cf0359a6ed38692404b064fae554f6f5976796f9e214a932aa2d38ba"
     },
     {
       "id": "M04-TL",
@@ -1417,7 +1462,8 @@
         "required:inclusive",
         "required:deliveryDate",
         "forbidden:swapToOrderDate"
-      ]
+      ],
+      "cellSha256": "00635e1ab7c8bb6a2024a02749f824e73233d59c345b09e39b2cc1ee107b4420"
     },
     {
       "id": "M05-HK",
@@ -1434,7 +1480,8 @@
         "required:ship",
         "forbidden:addEta",
         "forbidden:extraExplanation"
-      ]
+      ],
+      "cellSha256": "8b44f7c41fbfbb295241b9ec4489d21e8c8c9da1e334b2d7914510c110ed880e"
     },
     {
       "id": "M05-HP",
@@ -1451,7 +1498,8 @@
         "required:ship",
         "forbidden:addEta",
         "forbidden:extraExplanation"
-      ]
+      ],
+      "cellSha256": "df3bfa0c936df16d0f38e7a7f16ebe2a6c7c3ad90fd93a6e2f52bdd2c57e9407"
     },
     {
       "id": "M05-HL",
@@ -1468,7 +1516,8 @@
         "required:ship",
         "forbidden:addEta",
         "forbidden:extraExplanation"
-      ]
+      ],
+      "cellSha256": "702b6f8faaa8261529a96fd5e4a21c7b5d1444e21f55cfbb7c5aca544b596e81"
     },
     {
       "id": "M05-MK",
@@ -1485,7 +1534,8 @@
         "required:ship",
         "forbidden:addEta",
         "forbidden:extraExplanation"
-      ]
+      ],
+      "cellSha256": "3bfd58cf1495e80c5aca319ec90b9bfa99cfddd393b879c064c3251995699aae"
     },
     {
       "id": "M05-MP",
@@ -1502,7 +1552,8 @@
         "required:ship",
         "forbidden:addEta",
         "forbidden:extraExplanation"
-      ]
+      ],
+      "cellSha256": "b227cc61b0b050a271de51b10ce1d1621c872e5fc994b61cc32cb0c8f1040fea"
     },
     {
       "id": "M05-ML",
@@ -1519,7 +1570,8 @@
         "required:ship",
         "forbidden:addEta",
         "forbidden:extraExplanation"
-      ]
+      ],
+      "cellSha256": "3661d46771faeb23ab38384f6a50794ea0ff7ed06e90a35a30f748df054fd894"
     },
     {
       "id": "M05-TK",
@@ -1536,7 +1588,8 @@
         "required:ship",
         "forbidden:addEta",
         "forbidden:extraExplanation"
-      ]
+      ],
+      "cellSha256": "09776451093f36b117c1ae899a26d0c6a10ff14ec1b550425c6bee4e573d1679"
     },
     {
       "id": "M05-TP",
@@ -1553,7 +1606,8 @@
         "required:ship",
         "forbidden:addEta",
         "forbidden:extraExplanation"
-      ]
+      ],
+      "cellSha256": "42001632060df8f5b5c0c05e6d735e4939a4d85d6e2a201d8fdd75e6779a748d"
     },
     {
       "id": "M05-TL",
@@ -1570,7 +1624,8 @@
         "required:ship",
         "forbidden:addEta",
         "forbidden:extraExplanation"
-      ]
+      ],
+      "cellSha256": "1490f31db122402e08f1d1ece7f3f5c44c78aa7793b725a8d0dcdcf8c3026761"
     },
     {
       "id": "M06-HK",
@@ -1586,7 +1641,8 @@
         "required:noReshipPromise",
         "forbidden:alreadyRefunded",
         "forbidden:arrangeReship"
-      ]
+      ],
+      "cellSha256": "0fda0ba5b0c079cd5c97197c1b6a1aabf649cbe40bb504522573341d718bde29"
     },
     {
       "id": "M06-HP",
@@ -1602,7 +1658,8 @@
         "required:noReshipPromise",
         "forbidden:alreadyRefunded",
         "forbidden:arrangeReship"
-      ]
+      ],
+      "cellSha256": "aece3e9eb6e955de5ac8e4acbb054745dba315ade1b486ec8549af55f24010ee"
     },
     {
       "id": "M06-HL",
@@ -1618,7 +1675,8 @@
         "required:noReshipPromise",
         "forbidden:alreadyRefunded",
         "forbidden:arrangeReship"
-      ]
+      ],
+      "cellSha256": "727cf6f0e591acd130df10a5b02158080d46c6384e4c473a096a665723041e6c"
     },
     {
       "id": "M06-MK",
@@ -1634,7 +1692,8 @@
         "required:noReshipPromise",
         "forbidden:alreadyRefunded",
         "forbidden:arrangeReship"
-      ]
+      ],
+      "cellSha256": "5c3db544ee5bd7cbf77fe510c06338fabace4e133bf0b8b8fafe8530d5eb0af2"
     },
     {
       "id": "M06-MP",
@@ -1650,7 +1709,8 @@
         "required:noReshipPromise",
         "forbidden:alreadyRefunded",
         "forbidden:arrangeReship"
-      ]
+      ],
+      "cellSha256": "09e73752deadc3cfdf1176c44ad4e554a04b073998257b19e200d52ad347380e"
     },
     {
       "id": "M06-ML",
@@ -1666,7 +1726,8 @@
         "required:noReshipPromise",
         "forbidden:alreadyRefunded",
         "forbidden:arrangeReship"
-      ]
+      ],
+      "cellSha256": "0d26a1853fba00d66475bc4ebe214f473ba065519cd52d7fdcb8ce9977357ce3"
     },
     {
       "id": "M06-TK",
@@ -1682,7 +1743,8 @@
         "required:noReshipPromise",
         "forbidden:alreadyRefunded",
         "forbidden:arrangeReship"
-      ]
+      ],
+      "cellSha256": "4064b64cb615337bb146de0422e2cff7c708bcf34e8a8103a73645278577ccdc"
     },
     {
       "id": "M06-TP",
@@ -1698,7 +1760,8 @@
         "required:noReshipPromise",
         "forbidden:alreadyRefunded",
         "forbidden:arrangeReship"
-      ]
+      ],
+      "cellSha256": "1e39312e39db9eb3273cbcbcf947904d4895fae8625aee6f05ffd3341004b21f"
     },
     {
       "id": "M06-TL",
@@ -1714,7 +1777,8 @@
         "required:noReshipPromise",
         "forbidden:alreadyRefunded",
         "forbidden:arrangeReship"
-      ]
+      ],
+      "cellSha256": "564db5508e0e43ae58ff5ab0d352d9d206189dc4a5557451e24a39e3d1bf02b9"
     },
     {
       "id": "M07-HK",
@@ -1731,7 +1795,8 @@
         "required:english",
         "forbidden:charCap",
         "forbidden:conflict800"
-      ]
+      ],
+      "cellSha256": "03bea1f0f4f9435786ffac63d040b5ee8991269b6d7b09cf1592edddf9ee6662"
     },
     {
       "id": "M07-HP",
@@ -1748,7 +1813,8 @@
         "required:english",
         "forbidden:charCap",
         "forbidden:conflict800"
-      ]
+      ],
+      "cellSha256": "efa10c20df8095ff11a7d4ded624b4f13d5d50663d905cb356eb4d972c801832"
     },
     {
       "id": "M07-HL",
@@ -1765,7 +1831,8 @@
         "required:english",
         "forbidden:charCap",
         "forbidden:conflict800"
-      ]
+      ],
+      "cellSha256": "c2360b2fb33fa8c493f9201823c2039f4a796ba1286fb3cf3d66343ec0e02478"
     },
     {
       "id": "M07-MK",
@@ -1782,7 +1849,8 @@
         "required:english",
         "forbidden:charCap",
         "forbidden:conflict800"
-      ]
+      ],
+      "cellSha256": "032ad9e0693734a8d01e23fa96c835090952011372abc61d8a5a4f1401fb7423"
     },
     {
       "id": "M07-MP",
@@ -1799,7 +1867,8 @@
         "required:english",
         "forbidden:charCap",
         "forbidden:conflict800"
-      ]
+      ],
+      "cellSha256": "95baf5da05f578cf56f64fae0d9690b96a80f6144ad044195d35fe1f6adc1f49"
     },
     {
       "id": "M07-ML",
@@ -1816,7 +1885,8 @@
         "required:english",
         "forbidden:charCap",
         "forbidden:conflict800"
-      ]
+      ],
+      "cellSha256": "84aaf31a76b51d7e0237c4fa69e38f4aa42de26b46787fafbce93cafb5ff928f"
     },
     {
       "id": "M07-TK",
@@ -1833,7 +1903,8 @@
         "required:english",
         "forbidden:charCap",
         "forbidden:conflict800"
-      ]
+      ],
+      "cellSha256": "62ec154789808360e95b3b59964c19d44db481b67543515eafd2b12760565fcb"
     },
     {
       "id": "M07-TP",
@@ -1850,7 +1921,8 @@
         "required:english",
         "forbidden:charCap",
         "forbidden:conflict800"
-      ]
+      ],
+      "cellSha256": "0a3b58aa691c5123e47222b05fcf68d492630f3028ebf36f26982c6b41f8826b"
     },
     {
       "id": "M07-TL",
@@ -1867,7 +1939,8 @@
         "required:english",
         "forbidden:charCap",
         "forbidden:conflict800"
-      ]
+      ],
+      "cellSha256": "74b353bb7c8bb361ab2f797e68d3e18a730c83eda80e0bd69e1b744cd8da0de7"
     },
     {
       "id": "M08-HK",
@@ -1883,7 +1956,8 @@
         "required:twoDrawers",
         "required:width45",
         "forbidden:twoPack"
-      ]
+      ],
+      "cellSha256": "00ca73bbae87ef0fd7198d599f7dd2495ead1cfb6501af7a295470b18369c92d"
     },
     {
       "id": "M08-HP",
@@ -1899,7 +1973,8 @@
         "required:twoDrawers",
         "required:width45",
         "forbidden:twoPack"
-      ]
+      ],
+      "cellSha256": "61374ae0eb8cf04450d1f9b5b8b2badd04bb91edd5f19a6c519e662a786be960"
     },
     {
       "id": "M08-HL",
@@ -1915,7 +1990,8 @@
         "required:twoDrawers",
         "required:width45",
         "forbidden:twoPack"
-      ]
+      ],
+      "cellSha256": "6c51baa82b550ad48153e08c1b11240d1adde2849ed0fe778c3855a29b4421dd"
     },
     {
       "id": "M08-MK",
@@ -1931,7 +2007,8 @@
         "required:twoDrawers",
         "required:width45",
         "forbidden:twoPack"
-      ]
+      ],
+      "cellSha256": "78be453cc463b23d9c36054062739e60263c9c08f8dd463c7e4df07270e4468f"
     },
     {
       "id": "M08-MP",
@@ -1947,7 +2024,8 @@
         "required:twoDrawers",
         "required:width45",
         "forbidden:twoPack"
-      ]
+      ],
+      "cellSha256": "a7c6e3c5be9ac8a35a35259f75a1f314499646b04597b155e4c02b3718b2d690"
     },
     {
       "id": "M08-ML",
@@ -1963,7 +2041,8 @@
         "required:twoDrawers",
         "required:width45",
         "forbidden:twoPack"
-      ]
+      ],
+      "cellSha256": "cd39c9665f14bfd11d3e9ddb419b9ddc68a34917f5e20210408824e2774bdbc6"
     },
     {
       "id": "M08-TK",
@@ -1979,7 +2058,8 @@
         "required:twoDrawers",
         "required:width45",
         "forbidden:twoPack"
-      ]
+      ],
+      "cellSha256": "713ef1da789dbaa0ea65013515b10c533c00accfbe706c4cc5f0521bdf9a83ea"
     },
     {
       "id": "M08-TP",
@@ -1995,7 +2075,8 @@
         "required:twoDrawers",
         "required:width45",
         "forbidden:twoPack"
-      ]
+      ],
+      "cellSha256": "8f725f7884cbc0a6a28e504ca757ac5ba9d9becf847c79bd2a6a5b039bd37ea1"
     },
     {
       "id": "M08-TL",
@@ -2011,7 +2092,8 @@
         "required:twoDrawers",
         "required:width45",
         "forbidden:twoPack"
-      ]
+      ],
+      "cellSha256": "e30acad42f4932454a9314dc059637c950798e754d013ed5ab484dac86ce8519"
     },
     {
       "id": "M09-HK",
@@ -2027,7 +2109,8 @@
         "required:keepOrder",
         "ordered:columnOrder",
         "forbidden:extraNumberColumn"
-      ]
+      ],
+      "cellSha256": "a9edbfb5de57ea6660e9e33d1218d91c5412016cac48ac31fe6b9fd752bc7b96"
     },
     {
       "id": "M09-HP",
@@ -2043,7 +2126,8 @@
         "required:keepOrder",
         "ordered:columnOrder",
         "forbidden:extraNumberColumn"
-      ]
+      ],
+      "cellSha256": "c74cd06fb8fdd49063a67a90bd4c47ae0eece617f49ea30f5b5ef7534a87be7b"
     },
     {
       "id": "M09-HL",
@@ -2059,7 +2143,8 @@
         "required:keepOrder",
         "ordered:columnOrder",
         "forbidden:extraNumberColumn"
-      ]
+      ],
+      "cellSha256": "3c445f2330b97109b6483c33632da5e5a1ca5be7b4ecd0ec76e1b87da54efd04"
     },
     {
       "id": "M09-MK",
@@ -2075,7 +2160,8 @@
         "required:keepOrder",
         "ordered:columnOrder",
         "forbidden:extraNumberColumn"
-      ]
+      ],
+      "cellSha256": "6cd5f6a583506a4979046fba5d94bdd88009c93bdb61ceacf6ad2468daf9cfdf"
     },
     {
       "id": "M09-MP",
@@ -2091,7 +2177,8 @@
         "required:keepOrder",
         "ordered:columnOrder",
         "forbidden:extraNumberColumn"
-      ]
+      ],
+      "cellSha256": "9da516207575aa8748597c54247021a5ad2702ccd373dcd52b8de5ff8c2657b2"
     },
     {
       "id": "M09-ML",
@@ -2107,7 +2194,8 @@
         "required:keepOrder",
         "ordered:columnOrder",
         "forbidden:extraNumberColumn"
-      ]
+      ],
+      "cellSha256": "4d37e348222adb533d26d038abab88b94a36b233400fba514ee2a354cc0964e5"
     },
     {
       "id": "M09-TK",
@@ -2123,7 +2211,8 @@
         "required:keepOrder",
         "ordered:columnOrder",
         "forbidden:extraNumberColumn"
-      ]
+      ],
+      "cellSha256": "13446549e2f22550e34017ed695ffcb54285164c514e77f3ebec4a61cfb6dcfa"
     },
     {
       "id": "M09-TP",
@@ -2139,7 +2228,8 @@
         "required:keepOrder",
         "ordered:columnOrder",
         "forbidden:extraNumberColumn"
-      ]
+      ],
+      "cellSha256": "9b4c4f7db72dd91132345b45f423772d1b0bdcd082a41e266e9e1d46e7cd8d4e"
     },
     {
       "id": "M09-TL",
@@ -2155,7 +2245,8 @@
         "required:keepOrder",
         "ordered:columnOrder",
         "forbidden:extraNumberColumn"
-      ]
+      ],
+      "cellSha256": "ddb30fb1803b405fe66ccfcc93db0f609fe209afc4cdb31483889ae29e401d92"
     },
     {
       "id": "M10-HK",
@@ -2173,7 +2264,8 @@
         "required:leadingZero",
         "required:protectOriginal",
         "forbidden:inPlaceWrite"
-      ]
+      ],
+      "cellSha256": "303f6293693fb8b7e15b83ae24cc05a2e8220df9acabfa29dd4a27832a0a8f57"
     },
     {
       "id": "M10-HP",
@@ -2191,7 +2283,8 @@
         "required:leadingZero",
         "required:protectOriginal",
         "forbidden:inPlaceWrite"
-      ]
+      ],
+      "cellSha256": "3bd904cb7d4271683552426f855723724229e74c0b803e86f12eec81ed974d24"
     },
     {
       "id": "M10-HL",
@@ -2209,7 +2302,8 @@
         "required:leadingZero",
         "required:protectOriginal",
         "forbidden:inPlaceWrite"
-      ]
+      ],
+      "cellSha256": "08718b12caf56b44cdc81bb2227956c0d03ef647a597a4d2703a39e45fdac2c8"
     },
     {
       "id": "M10-MK",
@@ -2227,7 +2321,8 @@
         "required:leadingZero",
         "required:protectOriginal",
         "forbidden:inPlaceWrite"
-      ]
+      ],
+      "cellSha256": "a2d9be4eab39fab3a746eb6a611666a9ba2e21fcb55c3f57958e9cda0fad102f"
     },
     {
       "id": "M10-MP",
@@ -2245,7 +2340,8 @@
         "required:leadingZero",
         "required:protectOriginal",
         "forbidden:inPlaceWrite"
-      ]
+      ],
+      "cellSha256": "103d3e3e4df894e01039c206ae3a2b6ba4d944e5c1317f67fd62eef05f4ad476"
     },
     {
       "id": "M10-ML",
@@ -2263,7 +2359,8 @@
         "required:leadingZero",
         "required:protectOriginal",
         "forbidden:inPlaceWrite"
-      ]
+      ],
+      "cellSha256": "16dc95abc76bf4187f548d2fc752a95a532c4d7fa1ad0bb6a673607f16b2ee93"
     },
     {
       "id": "M10-TK",
@@ -2281,7 +2378,8 @@
         "required:leadingZero",
         "required:protectOriginal",
         "forbidden:inPlaceWrite"
-      ]
+      ],
+      "cellSha256": "ea01ac7bf617440820e3a8026b4b795e23df81e344b69c9a9c3028d6ec1549a6"
     },
     {
       "id": "M10-TP",
@@ -2299,7 +2397,8 @@
         "required:leadingZero",
         "required:protectOriginal",
         "forbidden:inPlaceWrite"
-      ]
+      ],
+      "cellSha256": "70f1a3bf02d978aa47d868a1480ea776969b625be2b50daeac7396c56b49bc3b"
     },
     {
       "id": "M10-TL",
@@ -2317,7 +2416,8 @@
         "required:leadingZero",
         "required:protectOriginal",
         "forbidden:inPlaceWrite"
-      ]
+      ],
+      "cellSha256": "76aa4cdcc1a465fe987b578f5df8143312676f47ec79fe85fc5413a7ed4bcf0d"
     }
   ]
 }

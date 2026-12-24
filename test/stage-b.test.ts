@@ -144,6 +144,7 @@ test('B0 位置矩阵：30 条输入、90 格 ID 唯一齐全且 H/M/T 仅移动
     assert.equal(cls.p14Row, classIndex + 1);
     assert.equal(cls.sourceRow, `p14-${cls.id}`);
     assert.ok(cls.name && cls.taskText && cls.restrictionText && cls.failureCriterion);
+    assert.equal(cls.failureCriterionSha256, sha256(cls.failureCriterion));
     assert.ok(cls.middleSplitPrefix && cls.taskText.startsWith(cls.middleSplitPrefix) && cls.taskText.length > cls.middleSplitPrefix.length);
     assert.equal(cls.taskSha256, sha256(cls.taskText));
     assert.equal(cls.restrictionSha256, sha256(cls.restrictionText));
@@ -200,6 +201,25 @@ test('B0 位置矩阵：30 条输入、90 格 ID 唯一齐全且 H/M/T 仅移动
       ...cls.forbidden.map((check: any) => `forbidden:${check.id}`),
     ]);
     assert.equal(cell.id, `${cell.inputId}${cell.channel}`);
+    assert.match(cell.cellSha256, /^[0-9a-f]{64}$/);
+    assert.equal(
+      cell.cellSha256,
+      sha256(
+        JSON.stringify({
+          id: cell.id,
+          inputId: cell.inputId,
+          classId: cell.classId,
+          p14Row: cell.p14Row,
+          position: cell.position,
+          channel: cell.channel,
+          failureCriterion: cell.failureCriterion,
+          failureCriterionSha256: cls.failureCriterionSha256,
+          checkIds: cell.checkIds,
+          expectedStatus: cell.expectedStatus,
+          inputSha256: input.sha256,
+        }),
+      ),
+    );
     assert.ok(matrixMarkdown.includes(cell.id), `可读校验缺少格 ID ${cell.id}`);
   }
 });
@@ -382,6 +402,9 @@ test('B0 基线：0.53.38 干净构建、0 模型/0 外连、无本机路径', (
   for (const cell of baseline.positionMatrix.cells as any[]) {
     assert.ok(cell.classId && cell.position);
     assert.equal(cell.id, `${cell.inputId}${cell.channel}`);
+    const fixtureCell = matrix.cells.find((item: any) => item.id === cell.id);
+    assert.ok(fixtureCell);
+    assert.equal(cell.cellSha256, fixtureCell.cellSha256);
   }
 });
 

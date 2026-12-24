@@ -394,6 +394,11 @@ try {
     // 矩阵格 ID 为 <inputId><channel>（如 M01-HK）；回归格 ID 为 R01-K。
     if (input.group === 'positionMatrix') {
       for (const cell of cells) cell.id = `${input.id}${cell.channel}`;
+      for (const cell of cells) {
+        const fixtureCell = matrix.cells.find((item) => item.id === cell.id);
+        if (!fixtureCell?.cellSha256) throw new Error(`位置矩阵格缺少 cellSha256：${cell.id}`);
+        cell.cellSha256 = fixtureCell.cellSha256;
+      }
     }
     for (const cell of cells) {
       if (input.group === 'regression') regressionCells.push(cell);
