@@ -274,7 +274,8 @@ export interface DeliveryCheckInput extends DeliveryCheckOptions {
   body?: string;
 }
 
-const NEG_MARKERS = /(?:不得|不能|不要|不需要|不必|不用|不可|不应|不准|严禁|切勿|避免|禁止|无需|无须|不允许|不支持|不承诺|不默认|不再|不写|不附|不添加|不自行|不改写|不覆盖|不增删|不额外|不机械|不编造|不追加|不猜|不改变|不新增|不含|不包括|未|勿|别|no\s+|never\s+|do not\s+|don't\s+|without\s+)/i;
+// B3-fix-2：去掉裸单字“未/别”的全局子串匹配，只识别明确否定短语；对“未+动词”做词边界排除，对“别+动词”加前缀排除，避免把“未来/特别/分别/类别/级别/识别/差别/告别/个别/离别/辨别/鉴别/派别”等词内字当否定。
+const NEG_MARKERS = /(?:不得|不能|不要|不需要|不必|不用|不可|不应|不准|严禁|切勿|请勿|无需|无须|避免|禁止|尚未|不允许|不支持|不承诺|不默认|不再|不写|不附|不添加|不自行|不改写|不覆盖|不增删|不额外|不机械|不编造|不追加|不猜|不改变|不新增|不含|不包括|未(?!来|必|知|婚|成年|央|名|卜|遂|尝|免|酣)|(?<![特分区别类级性识差告个离辨鉴派])别(?:再|用|忘|把|让|给|急|想|去|碰|动|改|删|加|写|提|说|做|拿|带|发|附|覆盖|修改|更改|删除|添加|增加|调整|暂停|停止|保留|打开|关闭|发送|发布|上传|下载|调用|创建|新建|取消|变动|提高|降低|减少|省略|遗漏|破坏|打乱)|勿(?:[忘把将让改删动碰覆忽添加增加删除修改覆盖暂停停止保留打开关闭发送发布上传下载调用创建新建取消调整变动提高降低减少])|no\s+|never\s+|do not\s+|don't\s+|without\s+)/i;
 const HEDGE_RE = /(?:大概|大约|约莫|约\s*\d|左右|视情况|酌情|看情况|如有需要|有必要时|可能|也许|尽量|尽可能|通常|一般)/;
 const STRONG_NEG = /(?:不得|不能|不要|禁止|不可|不应|不准|严禁|切勿|禁止|避免|只|仅|必须|务必|只能)/;
 
@@ -309,12 +310,14 @@ function languageKnownSatisfied(value: string, finalNorm: string, finalCompact: 
 }
 
 function isNegatedNear(before: string, after: string): boolean {
+  const prefix = before.trim();
+  const suffix = after.trim();
   return (
-    NEG_MARKERS.test(before) ||
-    NEG_MARKERS.test(after) ||
-    /不$/.test(before) ||
-    /^不/.test(after) ||
-    /(?:被禁止|不允许|不被允许|不予)/.test(after)
+    NEG_MARKERS.test(prefix) ||
+    NEG_MARKERS.test(suffix) ||
+    /不$/.test(prefix) ||
+    /^不/.test(suffix) ||
+    /(?:被禁止|不允许|不被允许|不予)/.test(suffix)
   );
 }
 
@@ -326,14 +329,109 @@ function normDeliveryText(text: string): string {
     .toLowerCase();
 }
 
+const CLAUSE_BOUNDARY_RE = /[，,。.；;、\n：:！？!?]/;
+const COMPACT_PUNCT_RE = /[，。；：:、,!?！？"'“”‘’`（）()\[\]【】「」『』《》<>·…—–-]/;
+
+// F3：仅在明确并列枚举位置归一连接词；保留“参与/及时/和平/共和国/以及时”等词内字。
+function isEnumerationConnector(text: string, start: number, end: number, connector: string): boolean {
+  let leftIndex = start - 1;
+  while (leftIndex >= 0 && /\s/.test(text[leftIndex])) leftIndex--;
+  let rightIndex = end;
+  while (rightIndex < text.length && /\s/.test(text[rightIndex])) rightIndex++;
+  if (leftIndex < 0 || rightIndex >= text.length) return false;
+  const left = text[leftIndex];
+  const right = text[rightIndex];
+  if (CLAUSE_BOUNDARY_RE.test(left) || CLAUSE_BOUNDARY_RE.test(right) || /[()（）\[\]【】「」『』《》]/.test(left + right)) return false;
+  if (connector === '以及') return right !== '时';
+  if (connector === '和') {
+    if ('共总温柔附暖'.includes(left)) return false;
+    if ('平谐蔼解缓暖风尚面声气好'.includes(right)) return false;
+  }
+  if (connector === '与') {
+    if ('参赠给'.includes(left)) return false;
+    if ('会其日俱'.includes(right)) return false;
+  }
+  if (connector === '及') {
+    if ('波普涉顾危企来以埃触'.includes(left)) return false;
+    if (right === '时') return false;
+  }
+  return true;
+}
+
+interface CompactDeliveryMap {
+  compact: string;
+  map: number[];
+  endMap: number[];
+}
+
+function buildCompactWithMapFromNorm(norm: string): CompactDeliveryMap {
+  const skip = new Uint8Array(norm.length);
+  for (const match of norm.matchAll(/(以及|和|与|及)/g)) {
+    const start = match.index ?? 0;
+    const end = start + match[0].length;
+    if (isEnumerationConnector(norm, start, end, match[0])) {
+      for (let i = start; i < end; i++) skip[i] = 1;
+    }
+  }
+  const compact: string[] = [];
+  const map: number[] = [];
+  const endMap: number[] = [];
+  for (let i = 0; i < norm.length; i++) {
+    if (skip[i]) continue;
+    const ch = norm[i];
+    if (ch === '附' && !skip[i + 1] && norm[i + 1] === '带') {
+      skip[i + 1] = 1;
+      compact.push('附');
+      map.push(i);
+      endMap.push(i + 2);
+      continue;
+    }
+    if (/\s/.test(ch)) continue;
+    if (COMPACT_PUNCT_RE.test(ch)) continue;
+    compact.push(ch);
+    map.push(i);
+    endMap.push(i + 1);
+  }
+  return { compact: compact.join(''), map, endMap };
+}
+
+function compactDeliveryWithMap(text: string): CompactDeliveryMap {
+  return buildCompactWithMapFromNorm(normDeliveryText(text));
+}
+
 function compactDeliveryText(text: string): string {
-  return normDeliveryText(text)
-    // B3-fix：改述等价归一（附带→附、并列枚举连接词等价）。
-    .replace(/附带/g, '附')
-    .replace(/(?<=[^\s，。；;、,和与及]{2})\s*(?:以及|和|与|及)\s*(?=[^\s，。；;、,和与及]{2})/g, '')
-    .replace(/(?<=[a-z0-9%])\s+(?:以及|和|与|及)\s+(?=[a-z0-9%])/g, '')
-    .replace(/\s+/g, '')
-    .replace(/[，。；：:、,!?！？"'“”‘’`（）()\[\]【】「」『』《》<>·…—–-]/g, '');
+  return compactDeliveryWithMap(text).compact;
+}
+
+interface ClauseNegationContext {
+  before: string;
+  after: string;
+  near: string;
+  clauseStart: number;
+  clauseEnd: number;
+  origStart: number;
+  origEnd: number;
+}
+
+// F2：在保留标点的 finalNorm 上按命中位置定位所在分句；仅同分句内紧邻前后缀参与否定判断。
+function negationContextAt(
+  finalNorm: string,
+  info: CompactDeliveryMap,
+  compactHit: number,
+  compactLength: number,
+  radius = 8,
+): ClauseNegationContext {
+  const origStart = info.map[compactHit] ?? 0;
+  const lastIndex = compactHit + Math.max(1, compactLength) - 1;
+  const origEnd = info.endMap[lastIndex] ?? Math.min(finalNorm.length, origStart + 1);
+  let clauseStart = Math.min(origStart, finalNorm.length);
+  while (clauseStart > 0 && !CLAUSE_BOUNDARY_RE.test(finalNorm[clauseStart - 1])) clauseStart--;
+  let clauseEnd = Math.min(origEnd, finalNorm.length);
+  while (clauseEnd < finalNorm.length && !CLAUSE_BOUNDARY_RE.test(finalNorm[clauseEnd])) clauseEnd++;
+  const before = finalNorm.slice(Math.max(clauseStart, origStart - radius), origStart);
+  const after = finalNorm.slice(origEnd, Math.min(clauseEnd, origEnd + radius));
+  const near = finalNorm.slice(Math.max(clauseStart, origStart - 18), Math.min(clauseEnd, origEnd + 10));
+  return { before, after, near, clauseStart, clauseEnd, origStart, origEnd };
 }
 
 function escapeRe(text: string): string {
@@ -343,16 +441,32 @@ function escapeRe(text: string): string {
 /** 按句、并列连词、分号等拆成可逐段核对的片段 */
 function splitDeliverySegments(text: string): string[] {
   return text
-    .split(/(?:并且|并|且|同时|以及|，|,|；|;|。|(?<=[.!?])(?=[\u4e00-\u9fff]))/u)
+    .split(/(?:并且|并|且|同时|以及(?!时)|，|,|；|;|。|(?<=[.!?])(?=[\u4e00-\u9fff]))/u)
     .map((item) => item.trim())
     .filter((item) => item.replace(/[\s"'“”‘’]/g, '').length > 0);
 }
 
+function splitEnumerationItems(text: string): string[] {
+  const parts: string[] = [];
+  let start = 0;
+  for (const match of text.matchAll(/(以及|和|与|及|、)/g)) {
+    const index = match.index ?? 0;
+    const token = match[0];
+    const boundary = token === '、' || isEnumerationConnector(text, index, index + token.length, token);
+    if (boundary) {
+      parts.push(text.slice(start, index));
+      start = index + token.length;
+    }
+  }
+  parts.push(text.slice(start));
+  return parts;
+}
+
 function enumItemsOf(piece: string): string[] {
-  return piece
+  const normalized = piece
     .replace(/^(?:请|把|将)?(?:按顺序保留|原顺序保留|只保留|保留|包含|列出)[：:\s]*/u, '')
-    .replace(/(?:这|共)?\s*[一二两三四五六七八九十\d]+\s*列$/u, '')
-    .split(/\s*(?:、|以及|和|与|及)\s*/)
+    .replace(/(?:这|共)?\s*[一二两三四五六七八九十\d]+\s*列$/u, '');
+  return splitEnumerationItems(normalized)
     .map((item) => item.replace(/^[“”"'‘’]+|[“”"'‘’]+$/g, '').trim())
     .filter((item) => item.length > 0 && !/^(?:这|共)?[一二两三四五六七八九十\d]+列$/.test(item));
 }
@@ -449,7 +563,7 @@ function unitCandidates(finalNorm: string, unit: string, object: string): Array<
 
 function negativeAnchorOf(clause: string): string {
   return clause
-    .replace(/^(?:请|务必)?(?:不得|不能|不要|禁止|不可|不应|不准|严禁|切勿|避免|不支持|不承诺|不默认|不再|不写|不附|不添加|不能自行|不要自行|不得自行|不要默认|不自行|不要将|不能将|不得将)/u, '')
+    .replace(/^(?:请|务必)?(?:不得|不能|不要|不需要|不必|不用|禁止|不可|不应|不准|严禁|切勿|请勿|避免|不支持|不承诺|不默认|不再|不写|不附|不添加|不能自行|不要自行|不得自行|不要默认|不自行|不要将|不能将|不得将|尚未|无需|无须)/u, '')
     .replace(/[，。；;：:].*$/u, '')
     .replace(/["'“”‘’]/g, '')
     .trim();
@@ -459,6 +573,20 @@ function genericNoAddPresent(finalCompact: string): boolean {
   return /(?:不添加|不自行|不编造|不承诺|不补充|不增加|不增删|不包含|不附带|不额外|只交付译文|只做翻译|忠实翻译|不改变原有|不改变原文|do not add|don't add|no extra|nothing extra)/.test(
     finalCompact,
   );
+}
+
+function impliedLinkedTail(req: HardRequirement): string {
+  const sentence = String(req.originalSentence || req.sentence || '').trim();
+  const clause = String(req.clause || '').trim();
+  if (!sentence || !clause || !sentence.startsWith(clause)) return '';
+  const rest = sentence
+    .slice(clause.length)
+    .replace(/^[，,]\s*/u, '')
+    .replace(/[。；;！!？?]+$/u, '')
+    .trim();
+  const match = rest.match(/^(?:并|且|同时)\s*(.+)$/u);
+  const tail = match?.[1]?.trim() ?? '';
+  return compactDeliveryText(tail).length >= 2 ? tail : '';
 }
 
 function evaluateHardRequirement(req: HardRequirement, finalNorm: string, finalCompact: string): DeliveryCheckItem {
@@ -472,6 +600,7 @@ function evaluateHardRequirement(req: HardRequirement, finalNorm: string, finalC
     direction: req.direction,
     source: req.source,
   };
+  const compactInfo = buildCompactWithMapFromNorm(finalNorm);
 
   // 1) 源句含模糊/对冲词：除非原文本身是强约束且正文已强化为硬约束，否则转人工
   if (HEDGE_RE.test(clause) && !STRONG_NEG.test(clause)) {
@@ -547,6 +676,18 @@ function evaluateHardRequirement(req: HardRequirement, finalNorm: string, finalC
 
   const isNeg = req.direction === 'must_not' || req.negated || NEG_MARKERS.test(clause);
   const values = req.values.length > 0 ? req.values : req.value ? [req.value] : [];
+
+  // F3：并列尾句（如“必须保留表头，并参与活动”中的“参与活动”）同样必须保留，避免词内连接词被删后误放行。
+  const linkedTail = impliedLinkedTail(req);
+  if (linkedTail && !finalCompact.includes(compactDeliveryText(linkedTail))) {
+    return {
+      ...base,
+      id: `req-${req.id}`,
+      actual: finalCompact.includes(compactDeliveryText(clause)) ? clause : '未找到并列尾句',
+      verdict: 'missing',
+      evidence: `附加并列要求丢失：${linkedTail}`,
+    };
+  }
 
   // 5) 原文/语义覆盖：先做严格与原句核对
   if (pieceCovered(clause, finalNorm, finalCompact)) {
@@ -737,10 +878,9 @@ function evaluateHardRequirement(req: HardRequirement, finalNorm: string, finalC
       }
     }
     if (foundIndex >= 0) {
-      const before = finalCompact.slice(Math.max(0, foundIndex - 18), foundIndex);
-      const after = finalCompact.slice(foundIndex + foundAnchor.length, foundIndex + foundAnchor.length + 10);
-      const near = `${before}${foundAnchor}${after}`;
-      const negated = isNegatedNear(before, after);
+      const context = negationContextAt(finalNorm, compactInfo, foundIndex, foundAnchor.length);
+      const near = context.near || `${context.before}${foundAnchor}${context.after}`;
+      const negated = isNegatedNear(context.before, context.after);
       if (negated) {
         if (HEDGE_RE.test(near)) {
           return { ...base, id: `req-${req.id}`, actual: near, verdict: 'ambiguous', evidence: '否定约束附近出现模糊限定' };
@@ -755,14 +895,13 @@ function evaluateHardRequirement(req: HardRequirement, finalNorm: string, finalC
         evidence: `否定方向反转：${anchor} 未被否定限定`,
       };
     }
-    // 倒装/改述（如“示例不要附”“清仓款不得暂停”）：对象仍在且附近有否定词
+    // 倒装/改述（如“示例不要附”“清仓款不得暂停”）：对象仍在且同分句附近有否定词
     for (const objectCandidate of objectCandidates) {
       const hit = finalCompact.indexOf(objectCandidate);
       if (hit < 0) continue;
-      const before = finalCompact.slice(Math.max(0, hit - 12), hit);
-      const after = finalCompact.slice(hit + objectCandidate.length, hit + objectCandidate.length + 12);
-      const near = `${before}${objectCandidate}${after}`;
-      if (isNegatedNear(before, after)) {
+      const context = negationContextAt(finalNorm, compactInfo, hit, objectCandidate.length);
+      const near = context.near || `${context.before}${objectCandidate}${context.after}`;
+      if (isNegatedNear(context.before, context.after)) {
         if (HEDGE_RE.test(near)) {
           return { ...base, id: `req-${req.id}`, actual: near, verdict: 'ambiguous', evidence: '否定约束附近出现模糊限定' };
         }
@@ -793,8 +932,9 @@ function evaluateHardRequirement(req: HardRequirement, finalNorm: string, finalC
   const objectCompact = compactDeliveryText(object);
   const objectIndex = objectCompact.length >= 2 ? finalCompact.indexOf(objectCompact) : -1;
   if (objectIndex >= 0) {
-    const beforeObject = finalCompact.slice(Math.max(0, objectIndex - 12), objectIndex);
-    if (NEG_MARKERS.test(beforeObject) || /不$/.test(beforeObject)) {
+    const objectContext = negationContextAt(finalNorm, compactInfo, objectIndex, objectCompact.length);
+    const beforeObject = objectContext.before;
+    if (isNegatedNear(beforeObject, '')) {
       return {
         ...base,
         id: `req-${req.id}`,
@@ -1037,7 +1177,8 @@ function evaluateExceptionScopes(sourceText: string, finalNorm: string, finalCom
       if (key.length < 2 || seen.has(key)) continue;
       seen.add(key);
       const tokens = exception
-        .split(/[、,，和与及或以及\s]+/u)
+        .split(/[、,，或\s]+/u)
+        .flatMap((part) => splitEnumerationItems(part))
         .map((token) => compactDeliveryText(token))
         .filter((token) => token.length >= 2);
       const probeTokens = tokens.length > 0 ? tokens : [key];
