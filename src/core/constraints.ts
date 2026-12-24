@@ -4,10 +4,10 @@
  * 与 notice 的 inject 路径分开：这里不是“会不会注入”的预览，而是用户显式点击后
  * 得到一段可直接组合进提示词的文本。它不扩写需求，也不产生待确认问题。
  */
-import { selectTier } from './classify.js';
+import { selectTier, type TaskDecision } from './classify.js';
 import { preprocess, type HardRequirement, type LengthLimits } from './preprocess.js';
 import { renderConstraintOnly, renderMinimalConstraint } from './render.js';
-import { detectScene, type TaskScene } from './rewrite.js';
+import type { TaskScene } from './rewrite.js';
 import type { IntentKind, Language, ResolvedConfig } from '../types.js';
 
 export type ConstraintKind = 'boundary' | 'rule' | 'assume' | 'gap' | 'spec';
@@ -31,6 +31,8 @@ export interface ConstraintPack {
   intent: IntentKind;
   scene: TaskScene;
   language: Language;
+  /** B03：本次约束包对应的单一任务决定 */
+  decision: TaskDecision;
 }
 
 const MAX_ITEMS = 6;
@@ -99,7 +101,8 @@ export function buildConstraintPack(rawText: string, config: ResolvedConfig): Co
   });
   const language = classification.language;
   const intent = classification.intent;
-  const scene = detectScene(sourceText, intent);
+  const decision = classification.decision;
+  const scene = decision.scene;
 
   const rendered = renderConstraintOnly(
     {
@@ -110,6 +113,7 @@ export function buildConstraintPack(rawText: string, config: ResolvedConfig): Co
       longMode: pre.longMode,
       structured: pre.alreadyStructured,
       style: config.values.style,
+      task: decision,
       contextApproved: false,
     },
     { notice: false },
@@ -127,12 +131,45 @@ export function buildConstraintPack(rawText: string, config: ResolvedConfig): Co
   const fallbackRule = renderMinimalConstraint(language);
   const coreRule = rule?.text || fallbackRule;
 
-  const items: ConstraintItem[] = [
-    ...(language === 'en' ? BOUNDARY_EN : BOUNDARY_ZH).map((text) => ({ kind: 'boundary' as const, text })),
-    { kind: 'rule', text: coreRule },
-    gap || assume ? { kind: gap ? 'gap' : 'assume', text: (gap || assume)!.text } : null,
-    ...(language === 'en' ? SPEC_EN : SPEC_ZH).map((text) => ({ kind: 'spec' as const, text })),
-  ].filter((item): item is ConstraintItem => item !== null).slice(0, MAX_ITEMS);
+  const isTranslation = intent === 'translation' || scene === 'translation';
+  let items: ConstraintItem[];
+  if (isTranslation) {
+    // B05：翻译只保留忠实传达约束，不套写作的结构/语气/售后规范
+    const boundaryTexts = language === 'en'
+      ? [
+          'Only handle the original task; do not expand scope or add extra information.',
+          'Convey only the facts and meaning in the source; add or remove nothing.',
+        ]
+      : [
+          '只处理下面的原任务，不扩展未要求的内容或额外信息。',
+          '只传达原文已有的事实与含义，不增删细节。',
+        ];
+    const ruleText = language === 'en'
+      ? 'Translate faithfully; keep terminology consistent; keep every negation, limitation, and promise unchanged.'
+      : '忠实翻译原文，保持术语一致，不改变原有的否定、限定或承诺。';
+    const specTexts = language === 'en'
+      ? [
+          'Deliver only the translation; do not add content or notes that are not in the source.',
+          'Preserve existing markup and formatting.',
+        ]
+      : [
+          '只交付译文，不添加原文没有的内容、附注或额外段落。',
+          '保留原有标记与格式。',
+        ];
+    items = [
+      ...boundaryTexts.map((text) => ({ kind: 'boundary' as const, text })),
+      { kind: 'rule' as const, text: ruleText },
+      ...specTexts.map((text) => ({ kind: 'spec' as const, text })),
+    ];
+  } else {
+    const itemsGeneric: ConstraintItem[] = [
+      ...(language === 'en' ? BOUNDARY_EN : BOUNDARY_ZH).map((text) => ({ kind: 'boundary' as const, text })),
+      { kind: 'rule', text: coreRule },
+      gap || assume ? { kind: gap ? 'gap' : 'assume', text: (gap || assume)!.text } : null,
+      ...(language === 'en' ? SPEC_EN : SPEC_ZH).map((text) => ({ kind: 'spec' as const, text })),
+    ].filter((item): item is ConstraintItem => item !== null).slice(0, MAX_ITEMS);
+    items = itemsGeneric;
+  }
 
   const boundary = items.filter((item) => item.kind === 'boundary');
   const rules = items.filter((item) => item.kind === 'rule' || item.kind === 'assume' || item.kind === 'gap');
@@ -182,5 +219,6 @@ export function buildConstraintPack(rawText: string, config: ResolvedConfig): Co
     intent,
     scene,
     language,
+    decision,
   };
 }
