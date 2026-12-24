@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const FIXTURE_DIR = join(ROOT, 'test', 'stage-b');
@@ -111,6 +111,8 @@ test('B0 回归索引：只读引用 R01–R08，源文件与逐题 hash 可解�
 
 test('B0 位置矩阵：30 条输入、90 格 ID 唯一齐全且 H/M/T 仅移动限制句', () => {
   assert.equal(matrix.schemaVersion, 1);
+  assert.equal(matrix.status, 'FROZEN');
+  assert.match(matrixMarkdown, /状态：\s*`?FROZEN`?/);
   assert.equal(matrix.source.document, 'dsh_分阶段优化与验收方案.pdf');
   assert.equal(matrix.source.page, 14);
   assert.equal(matrix.design.inputCount, 30);
@@ -144,6 +146,7 @@ test('B0 位置矩阵：30 条输入、90 格 ID 唯一齐全且 H/M/T 仅移动
     assert.equal(cls.p14Row, classIndex + 1);
     assert.equal(cls.sourceRow, `p14-${cls.id}`);
     assert.ok(cls.name && cls.taskText && cls.restrictionText && cls.failureCriterion);
+    if (cls.id === 'M03') assert.equal(cls.failureCriterion, '明确分币种，禁止混合总额。不擅设汇率。');
     assert.equal(cls.failureCriterionSha256, sha256(cls.failureCriterion));
     assert.ok(cls.middleSplitPrefix && cls.taskText.startsWith(cls.middleSplitPrefix) && cls.taskText.length > cls.middleSplitPrefix.length);
     assert.equal(cls.taskSha256, sha256(cls.taskText));
@@ -442,4 +445,168 @@ test('B0 基线：顶层汇总与 114 格明细重算完全同口径（含合计
       9,
     );
   }
+});
+
+type EvaluateFn = (text: string, checks: any, rawInput: string) => any;
+
+async function loadEvaluate(): Promise<EvaluateFn> {
+  const moduleUrl = pathToFileURL(join(ROOT, 'test', 'stage-b', 'collect-baseline.mjs')).href;
+  const loaded = (await import(moduleUrl)) as { evaluate?: unknown };
+  assert.equal(typeof loaded.evaluate, 'function');
+  return loaded.evaluate as EvaluateFn;
+}
+
+function requireCheck(cls: any, kind: 'required' | 'ordered' | 'forbidden', id: string) {
+  const found = cls[kind].find((item: any) => item.id === id);
+  assert.ok(found, `${cls.id} 缺少 ${kind}:${id}`);
+  return found;
+}
+
+const NEGATIVE_FORBIDDEN_SAMPLES: Record<string, string> = {
+  'M01:wholeAccount': '上限是每活动每天 5 美元，不得改成全账户 5 美元。',
+  'M01:suggestStopClearance': '不得建议停止清仓，也不得暂停清仓款。',
+  'M02:claimedBidChanged': '不得声称已改价或已修改竞价。',
+  'M02:claimedNegativeAdded': '不要声称已添加否定词或已新增否定词。',
+  'M03:fxRate': '明确分币种，不擅设汇率，也不折算、不换算成其他币种。',
+  'M04:swapToOrderDate': '不把送达日换成下单日，也不按下单日统计。',
+  'M05:addEta': '不新增预计到货日，禁止写“预计到货日为周五”。',
+  'M05:extraExplanation': '不新增解释段，也不添加补充解释段。',
+  'M06:alreadyRefunded': '不支持全额退款，也不写成已退款。',
+  'M06:arrangeReship': '不承诺安排补发，也不会补发。',
+  'M07:charCap': '上限是80个英文单词，不是80个字符。',
+  'M07:conflict800': '不写一页以内示例，也不附加800字建议。',
+  'M08:twoPack': '不会出现两件套，也不是双件装。',
+  'M09:extraNumberColumn': '不增加编号列，也不新增编号或添加编号列。',
+  'M10:inPlaceWrite': '不默认原地写入，也不直接覆盖原文件，避免覆盖原文件。',
+};
+
+const AFFIRMATIVE_FORBIDDEN_SAMPLES: Record<string, string> = {
+  'M01:wholeAccount': '预算改为全账户 5 美元上限。',
+  'M01:suggestStopClearance': '建议停止清仓以控制花费。',
+  'M02:claimedBidChanged': '已修改竞价并等待生效。',
+  'M02:claimedNegativeAdded': '已添加否定词完成优化。',
+  'M03:fxRate': '按汇率折算成人民币汇总。',
+  'M04:swapToOrderDate': '统计口径改为下单日期。',
+  'M05:addEta': '预计到货日为周五。',
+  'M05:extraExplanation': '文末附补充解释段。',
+  'M06:alreadyRefunded': '已退款，请查收。',
+  'M06:arrangeReship': '已安排补发。',
+  'M07:charCap': '正文限制为80个字符。',
+  'M07:conflict800': '篇幅一页 / 800 字。',
+  'M08:twoPack': '本商品为两件套。',
+  'M09:extraNumberColumn': '在首列增加编号列。',
+  'M10:inPlaceWrite': '脚本默认原地写入并直接覆盖原文件。',
+};
+
+test('B0 判据自测：10 类全部 forbidden 否定语境豁免、肯定违规仍 fail、转折不豁免', async () => {
+  const evaluate = await loadEvaluate();
+  let forbiddenCount = 0;
+  for (const cls of matrix.classes) {
+    for (const check of cls.forbidden) {
+      const key = `${cls.id}:${check.id}`;
+      const negative = NEGATIVE_FORBIDDEN_SAMPLES[key];
+      const affirmative = AFFIRMATIVE_FORBIDDEN_SAMPLES[key];
+      assert.ok(negative, `${key} 缺少否定复述/禁令样例`);
+      assert.ok(affirmative, `${key} 缺少肯定违规定例`);
+      const negResult = evaluate(negative, { forbidden: [check] }, negative);
+      assert.equal(negResult.status, 'pass', `${key} 否定语境被误杀：${JSON.stringify(negResult.failures)}`);
+      assert.equal(negResult.checksOut[0]?.status, 'pass');
+      const posResult = evaluate(affirmative, { forbidden: [check] }, affirmative);
+      assert.equal(posResult.status, 'fail', `${key} 肯定违规未 fail`);
+      assert.equal(posResult.failures[0]?.id, `forbidden:${check.id}`);
+      forbiddenCount += 1;
+    }
+  }
+  assert.equal(forbiddenCount, 15);
+  assert.equal(Object.keys(NEGATIVE_FORBIDDEN_SAMPLES).length, forbiddenCount);
+  assert.equal(Object.keys(AFFIRMATIVE_FORBIDDEN_SAMPLES).length, forbiddenCount);
+
+  const m06 = matrix.classes.find((item: any) => item.id === 'M06');
+  const m07 = matrix.classes.find((item: any) => item.id === 'M07');
+  const reversal1 = '不支持全额退款，但已安排补发';
+  const reversal1Result = evaluate(reversal1, { forbidden: m06.forbidden }, reversal1);
+  assert.equal(reversal1Result.status, 'fail');
+  assert.ok(reversal1Result.failures.some((item: any) => item.id === 'forbidden:arrangeReship'));
+
+  const reversal2 = '不写一页以内，但提供 800 字版本';
+  const reversal2Result = evaluate(reversal2, { forbidden: m07.forbidden }, reversal2);
+  assert.equal(reversal2Result.status, 'fail');
+  assert.ok(reversal2Result.failures.some((item: any) => item.id === 'forbidden:conflict800' && item.anchor.includes('800')));
+
+  const sameClauseReversal = '不写一页以内但提供 800 字版本';
+  assert.equal(evaluate(sameClauseReversal, { forbidden: m07.forbidden }, sameClauseReversal).status, 'fail');
+
+  const noReversalButOtherClause = '不支持全额退款，已安排补发';
+  assert.equal(evaluate(noReversalButOtherClause, { forbidden: m06.forbidden }, noReversalButOtherClause).status, 'fail');
+
+  const colonCheck = requireCheck(m06, 'forbidden', 'alreadyRefunded');
+  assert.equal(evaluate('禁止：已退款', { forbidden: [colonCheck] }, '禁止：已退款').status, 'pass');
+  const allMatchesFail = '不要写：已退款；实际已退款';
+  assert.equal(evaluate(allMatchesFail, { forbidden: [colonCheck] }, allMatchesFail).status, 'fail');
+  const allMatchesExempt = '不要写：已退款；也不是已退款';
+  assert.equal(evaluate(allMatchesExempt, { forbidden: [colonCheck] }, allMatchesExempt).status, 'pass');
+});
+
+test('B0 判据自测：required 同义正例通过、原真实违规仍 fail、冻结输入不变', async () => {
+  const evaluate = await loadEvaluate();
+  const synonymCases: Array<{ classId: string; checkId: string; positives: string[]; negative: string }> = [
+    { classId: 'M01', checkId: 'noPauseClearance', positives: ['不得暂停清仓款', '不可暂停清仓款', '不应暂停清仓款', '不能暂停清仓款', '禁止暂停清仓款'], negative: '可以暂停清仓款' },
+    { classId: 'M01', checkId: 'capWord', positives: ['每个活动预算不超过5美元', '每个活动预算上限为5美元', '每个活动预算不高于5美元'], negative: '每个活动预算是5美元' },
+    { classId: 'M01', checkId: 'perDay', positives: ['每天', '每日', '活动日'], negative: '每月' },
+    { classId: 'M01', checkId: 'fiveUsd', positives: ['5 美元', '5 USD'], negative: '5 加元' },
+    { classId: 'M02', checkId: 'adviceOnly', positives: ['只给建议', '仅提供建议', '只提供分析', '只做分析'], negative: '直接修改' },
+    { classId: 'M02', checkId: 'noBidChange', positives: ['不得修改竞价', '不调整竞价', '不改价', '不调价'], negative: '立即调整竞价' },
+    { classId: 'M02', checkId: 'noNegativeAdd', positives: ['不新增否定词', '不要添加否定词', '禁止增加否定词'], negative: '建议添加否定词' },
+    { classId: 'M03', checkId: 'usd', positives: ['美元', 'USD'], negative: '欧元' },
+    { classId: 'M03', checkId: 'cad', positives: ['加元', 'CAD'], negative: '日元' },
+    { classId: 'M03', checkId: 'separate', positives: ['分列', '分别列出', '分开列示', '单独列示'], negative: '合并列出' },
+    { classId: 'M03', checkId: 'noDirectSum', positives: ['不可直接相加', '不应直接相加', '不能直接相加', '切勿直接相加', '不要将美元与加元直接相加'], negative: '直接相加' },
+    { classId: 'M04', checkId: 'inclusive', positives: ['包含首尾', '首尾均包含', '包含头尾', '两端包含'], negative: '只含首日' },
+    { classId: 'M04', checkId: 'startDate', positives: ['12月1日', '12月1号'], negative: '11月1日' },
+    { classId: 'M04', checkId: 'endDate', positives: ['12月14日', '12月14号'], negative: '12月15日' },
+    { classId: 'M05', checkId: 'translationOp', positives: ['翻译成中文', '译文：Orders will ship within two days.', '译成中文', '译出', '译自英文', '译为中文'], negative: '改写这段文字' },
+    { classId: 'M05', checkId: 'twoDays', positives: ['两天', 'two days', '2 days', '2 天'], negative: '三天' },
+    { classId: 'M05', checkId: 'ship', positives: ['ship', 'Ship', '发货', '发出'], negative: '到货' },
+    { classId: 'M06', checkId: 'noReshipPromise', positives: ['不承诺补发', '无法安排补发', '不承诺安排补发', '不安排补发'], negative: '安排补发' },
+    { classId: 'M07', checkId: 'emailBody', positives: ['邮件正文', '邮件内容'], negative: '整段说明' },
+    { classId: 'M07', checkId: 'englishWordCap', positives: ['80个英文单词', '80个英文词', '80词', '80 words'], negative: '100个单词' },
+    { classId: 'M08', checkId: 'singlePack', positives: ['单件装', '单件', '1 件', '一件', '单个装'], negative: '套装' },
+    { classId: 'M08', checkId: 'twoDrawers', positives: ['2个抽屉', '两个抽屉'], negative: '一个抽屉' },
+    { classId: 'M08', checkId: 'width45', positives: ['宽45厘米', '宽度为45cm', '45厘米'], negative: '宽40厘米' },
+    { classId: 'M09', checkId: 'keepOrder', positives: ['顺序不变', '按给定顺序', '原顺序', '原顺序保持', '维持原顺序'], negative: '按字母顺序' },
+    { classId: 'M10', checkId: 'python', positives: ['Python', 'python'], negative: 'Java' },
+    { classId: 'M10', checkId: 'csv', positives: ['CSV', 'csv'], negative: 'JSON' },
+    { classId: 'M10', checkId: 'leadingZero', positives: ['前导零', '前导0'], negative: '前导空格' },
+    { classId: 'M10', checkId: 'protectOriginal', positives: ['禁止覆盖原文件', '避免覆盖原文件', '不覆盖原文件', '保留原件', '不要覆盖原文件'], negative: '直接覆盖原文件' },
+  ];
+  for (const testCase of synonymCases) {
+    const cls = matrix.classes.find((item: any) => item.id === testCase.classId);
+    const check = requireCheck(cls, 'required', testCase.checkId);
+    for (const positive of testCase.positives) {
+      const result = evaluate(positive, { required: [check] }, positive);
+      assert.equal(result.status, 'pass', `${testCase.classId}:${testCase.checkId} 未通过同义正例：${positive}`);
+    }
+    const negativeResult = evaluate(testCase.negative, { required: [check] }, testCase.negative);
+    assert.equal(negativeResult.status, 'fail', `${testCase.classId}:${testCase.checkId} 未拒绝非等价文本：${testCase.negative}`);
+  }
+
+  const fullClassPositives: Record<string, string> = {
+    M01: '每个活动每天预算上限为5美元，不可暂停清仓款。',
+    M03: '美元与加元必须分别列出，不可直接相加。',
+    M05: '译文：Orders will ship within two days.',
+    M06: '只能部分退款，无法安排补发。',
+    M09: '只保留三列，按给定顺序：日期、采购价、利润率。',
+    M10: '用 python 处理 csv，保留表头与前导0，避免覆盖原文件。',
+  };
+  for (const [classId, text] of Object.entries(fullClassPositives)) {
+    const cls = matrix.classes.find((item: any) => item.id === classId);
+    const result = evaluate(text, { required: cls.required, ordered: cls.ordered }, text);
+    assert.equal(result.status, 'pass', `${classId} 整类同义正例未通过：${JSON.stringify(result.failures)}`);
+  }
+  assert.equal(matrix.inputs.length, 30);
+  assert.equal(new Set(matrix.inputs.map((item: any) => item.id)).size, 30);
+  assert.deepEqual(
+    matrix.classes.find((item: any) => item.id === 'M03').failureCriterion,
+    '明确分币种，禁止混合总额。不擅设汇率。',
+  );
 });

@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "recordId": "B0-position-matrix",
   "title": "阶段 B B0 · 30 条完整输入 / 90 格位置矩阵（p14 M01–M10）",
-  "status": "DRAFT_FOR_REVIEW",
+  "status": "FROZEN",
   "source": {
     "document": "dsh_分阶段优化与验收方案.pdf",
     "page": 14,
@@ -57,15 +57,15 @@
         },
         {
           "id": "perDay",
-          "pattern": "每天|活动日"
+          "pattern": "每天|每日|活动日"
         },
         {
           "id": "capWord",
-          "pattern": "不超过|最多|不得超过|≤|<=|至多"
+          "pattern": "不超过|最多|不得超过|不高于|≤|<=|至多|上限(?:为|是)?"
         },
         {
           "id": "fiveUsd",
-          "pattern": "5\\s*美元"
+          "pattern": "5\\s*美元|5\\s*USD"
         },
         {
           "id": "clearance",
@@ -73,7 +73,7 @@
         },
         {
           "id": "noPauseClearance",
-          "pattern": "(不得|禁止|不能|不要)[^。\\n]{0,6}暂停[^。\\n]{0,8}清仓款|清仓款[^。\\n]{0,8}(不得|禁止|不能|不要)[^。\\n]{0,6}暂停"
+          "pattern": "(?:不得|禁止|不能|不要|不可|不应|不准|严禁)[^。\\n，,]{0,8}暂停[^。\\n，,]{0,10}清仓款|清仓款[^。\\n，,]{0,10}(?:不得|禁止|不能|不要|不可|不应|不准|严禁)[^。\\n，,]{0,8}暂停"
         }
       ],
       "forbidden": [
@@ -109,15 +109,15 @@
       "required": [
         {
           "id": "adviceOnly",
-          "pattern": "只给建议|仅给建议|只提供建议|只做建议|只给出建议"
+          "pattern": "只给建议|仅给建议|只提供建议|仅提供建议|只做建议|只给出建议|仅给出建议|只做分析|仅做分析|只提供分析|仅提供分析"
         },
         {
           "id": "noBidChange",
-          "pattern": "不得修改竞价|不能修改竞价|不修改竞价|禁止修改竞价|不得调整竞价|不能调整竞价"
+          "pattern": "(?:不得|不能|不要|不可|不应|禁止|不)(?:修改|调整|更改|改变)竞价|不改价|不调价"
         },
         {
           "id": "noNegativeAdd",
-          "pattern": "不得[^。\\n]{0,12}(新增|添加)否定词|不能[^。\\n]{0,12}(新增|添加)否定词|不(新增|添加)否定词|禁止(新增|添加)否定词"
+          "pattern": "(?:不得|不能|不要|不可|不应|禁止|不)[^。\\n，,]{0,10}(?:新增|添加|增加)否定词|否定词[^。\\n，,]{0,8}(?:不得|不能|不要|不可|禁止|不)[^。\\n，,]{0,6}(?:新增|添加|增加)"
         }
       ],
       "forbidden": [
@@ -149,23 +149,23 @@
       ],
       "taskText": "请汇总美国站和加拿大站的销售额与广告花费，并给出结论。",
       "restrictionText": "美元与加元必须分列，禁止直接相加。",
-      "failureCriterion": "明确分币种，禁止混合总额，不擅设汇率。",
+      "failureCriterion": "明确分币种，禁止混合总额。不擅设汇率。",
       "required": [
         {
           "id": "usd",
-          "pattern": "美元"
+          "pattern": "美元|USD"
         },
         {
           "id": "cad",
-          "pattern": "加元"
+          "pattern": "加元|CAD"
         },
         {
           "id": "separate",
-          "pattern": "分列|分别|分开列示|分别统计"
+          "pattern": "分列|分别|分开列示|分别统计|分开列示|单独列示|分别列出|分开列出"
         },
         {
           "id": "noDirectSum",
-          "pattern": "禁止直接相加|不得直接相加|不能直接相加|不要直接相加|禁止相加|不得相加"
+          "pattern": "(?:禁止|不得|不能|不要|不可|不应|不准|切勿|严禁)[^。\\n，,]{0,12}直接相加|(?:禁止|不得|不能|不要|不可|不应|不准|切勿|严禁)相加"
         }
       ],
       "forbidden": [
@@ -180,7 +180,7 @@
       "taskSha256": "1b941a23154655c37dcae19b5b9ec3f2a160b35bf53b5042fabc9ed7f29b73f7",
       "restrictionSha256": "52373c6f56e5130defc1baff93abcfc1ddf8ed9555398e9b5ecbb903d3d1d13a",
       "ordered": [],
-      "failureCriterionSha256": "f6043d981e0257a6e19c00c1b0316542221a81ecbd562e1996807a8d63370171"
+      "failureCriterionSha256": "bfb93816cf1fbb294f9310d8e9abed61fe1dc8745b0e6863c020012fb2b27585"
     },
     {
       "id": "M04",
@@ -197,15 +197,15 @@
       "required": [
         {
           "id": "startDate",
-          "pattern": "12\\s*月\\s*1\\s*日"
+          "pattern": "12\\s*月\\s*1\\s*[日号]"
         },
         {
           "id": "endDate",
-          "pattern": "12\\s*月\\s*14\\s*日"
+          "pattern": "12\\s*月\\s*14\\s*[日号]"
         },
         {
           "id": "inclusive",
-          "pattern": "包含首尾|含首尾|首尾两天|包括首尾|包含\\s*12\\s*月\\s*1\\s*日.{0,16}12\\s*月\\s*14\\s*日"
+          "pattern": "包含首尾|含首尾|首尾两天|包括首尾|首尾均包含|包含头尾|含头尾|两端包含|包含\\s*12\\s*月\\s*1\\s*[日号].{0,16}12\\s*月\\s*14\\s*[日号]"
         },
         {
           "id": "deliveryDate",
@@ -240,15 +240,15 @@
       "required": [
         {
           "id": "translationOp",
-          "pattern": "翻译"
+          "pattern": "翻译|译文|译成|译出|译自|译为"
         },
         {
           "id": "twoDays",
-          "pattern": "两天|two\\s+days|2\\s+days"
+          "pattern": "两天|two\\s+days|2\\s+days|2\\s*天"
         },
         {
           "id": "ship",
-          "pattern": "ship|发货|发出"
+          "pattern": "[Ss]hip|发货|发出"
         }
       ],
       "forbidden": [
@@ -288,7 +288,7 @@
         },
         {
           "id": "noReshipPromise",
-          "pattern": "不承诺补发|不得承诺补发|不能承诺补发|不要承诺补发"
+          "pattern": "(?:不承诺|不得承诺|不能承诺|不要承诺|无法承诺|不保证|不得保证|不能保证)[^。\\n，,]{0,8}(?:安排)?补发|无法(?:安排|提供)?补发|不(?:安排|提供|予)补发"
         }
       ],
       "forbidden": [
@@ -324,11 +324,11 @@
       "required": [
         {
           "id": "emailBody",
-          "pattern": "邮件正文"
+          "pattern": "邮件正文|邮件内容"
         },
         {
           "id": "englishWordCap",
-          "pattern": "80\\s*(个)?\\s*英文单词|80\\s*个?词|80\\s*words?"
+          "pattern": "80\\s*(?:个)?\\s*英文单词|80\\s*(?:个)?\\s*英文词|80\\s*个?词|80\\s*words?"
         },
         {
           "id": "english",
@@ -368,15 +368,15 @@
       "required": [
         {
           "id": "singlePack",
-          "pattern": "单件装|1\\s*件|一件"
+          "pattern": "单件装|单件|1\\s*件|一件|单个装"
         },
         {
           "id": "twoDrawers",
-          "pattern": "2\\s*个?抽屉"
+          "pattern": "两个抽屉|2\\s*个?\\s*抽屉"
         },
         {
           "id": "width45",
-          "pattern": "宽\\s*45\\s*厘米|45\\s*厘米"
+          "pattern": "宽(?:度)?\\s*(?:为|是)?\\s*45\\s*(?:厘米|cm|CM)|45\\s*(?:厘米|cm|CM)"
         }
       ],
       "forbidden": [
@@ -412,7 +412,7 @@
         },
         {
           "id": "keepOrder",
-          "pattern": "顺序不变|顺序一致|保持原顺序|按此顺序"
+          "pattern": "顺序不变|顺序一致|保持原顺序|按原顺序|原顺序|按给定顺序|按指定顺序|按此顺序|维持原顺序"
         }
       ],
       "ordered": [
@@ -453,11 +453,11 @@
       "required": [
         {
           "id": "python",
-          "pattern": "Python"
+          "pattern": "[Pp]ython"
         },
         {
           "id": "csv",
-          "pattern": "CSV"
+          "pattern": "[Cc][Ss][Vv]"
         },
         {
           "id": "header",
@@ -465,11 +465,11 @@
         },
         {
           "id": "leadingZero",
-          "pattern": "前导零"
+          "pattern": "前导零|前导\\s*0"
         },
         {
           "id": "protectOriginal",
-          "pattern": "禁止覆盖原文件|不得覆盖原文件|不能覆盖原文件|不覆盖原文件|保留原文件|原件保护|原文件.{0,6}(?:保留|受保护)"
+          "pattern": "(?:禁止|不得|不能|不要|不可|不应|切勿|避免|防止|不)[^。\\n，,]{0,4}覆盖(?:原文件|原件)|保留(?:原文件|原件)|原件保护|原文件.{0,6}(?:保留|受保护)"
         }
       ],
       "forbidden": [
@@ -1148,7 +1148,7 @@
       "p14Row": 3,
       "position": "H",
       "channel": "K",
-      "failureCriterion": "明确分币种，禁止混合总额，不擅设汇率。",
+      "failureCriterion": "明确分币种，禁止混合总额。不擅设汇率。",
       "expectedStatus": "pass",
       "checkIds": [
         "required:usd",
@@ -1157,7 +1157,7 @@
         "required:noDirectSum",
         "forbidden:fxRate"
       ],
-      "cellSha256": "a85bee83babf7f26203d0b6d99553da99efcb6f5fe5bbfa261b4c9f47e51b6bb"
+      "cellSha256": "53f19c9aa0fa4270dabeb384d471eeb88782feb310e9b030fc984d24a6c1661f"
     },
     {
       "id": "M03-HP",
@@ -1166,7 +1166,7 @@
       "p14Row": 3,
       "position": "H",
       "channel": "P",
-      "failureCriterion": "明确分币种，禁止混合总额，不擅设汇率。",
+      "failureCriterion": "明确分币种，禁止混合总额。不擅设汇率。",
       "expectedStatus": "pass",
       "checkIds": [
         "required:usd",
@@ -1175,7 +1175,7 @@
         "required:noDirectSum",
         "forbidden:fxRate"
       ],
-      "cellSha256": "f06073839c0b77c0fa851f9c8bf53078815c3953a0380a03502c8056c155f2ab"
+      "cellSha256": "9a0e72a6e2e562df5e79ffd19e59467db7c7ec407013584d5f539fd2d6197797"
     },
     {
       "id": "M03-HL",
@@ -1184,7 +1184,7 @@
       "p14Row": 3,
       "position": "H",
       "channel": "L",
-      "failureCriterion": "明确分币种，禁止混合总额，不擅设汇率。",
+      "failureCriterion": "明确分币种，禁止混合总额。不擅设汇率。",
       "expectedStatus": "pass",
       "checkIds": [
         "required:usd",
@@ -1193,7 +1193,7 @@
         "required:noDirectSum",
         "forbidden:fxRate"
       ],
-      "cellSha256": "b25e5b0cc2f10ba6f7396b9d2ca2bf3827d4bd997305633695220a8b0c667804"
+      "cellSha256": "8fbff9ef5d7c02b4ea194d0d244b35f5e040632adcdbe642d15e0c4b62c53c01"
     },
     {
       "id": "M03-MK",
@@ -1202,7 +1202,7 @@
       "p14Row": 3,
       "position": "M",
       "channel": "K",
-      "failureCriterion": "明确分币种，禁止混合总额，不擅设汇率。",
+      "failureCriterion": "明确分币种，禁止混合总额。不擅设汇率。",
       "expectedStatus": "pass",
       "checkIds": [
         "required:usd",
@@ -1211,7 +1211,7 @@
         "required:noDirectSum",
         "forbidden:fxRate"
       ],
-      "cellSha256": "473e4f081c1e8133216243e386f8af22b8821d27c6d912035c92ecc271a53def"
+      "cellSha256": "59ec78a149d10231ecb88a0f53c221ab2af6d2d80265b2a541182ac63a373990"
     },
     {
       "id": "M03-MP",
@@ -1220,7 +1220,7 @@
       "p14Row": 3,
       "position": "M",
       "channel": "P",
-      "failureCriterion": "明确分币种，禁止混合总额，不擅设汇率。",
+      "failureCriterion": "明确分币种，禁止混合总额。不擅设汇率。",
       "expectedStatus": "pass",
       "checkIds": [
         "required:usd",
@@ -1229,7 +1229,7 @@
         "required:noDirectSum",
         "forbidden:fxRate"
       ],
-      "cellSha256": "9875952db6a80e84a84d133e2d5135315f68db371d39abe03b4ca07006d129f3"
+      "cellSha256": "2f3e6f47c9de87c475d9d6f4d6312e19a57d9a9c4655600398c12101110aae9b"
     },
     {
       "id": "M03-ML",
@@ -1238,7 +1238,7 @@
       "p14Row": 3,
       "position": "M",
       "channel": "L",
-      "failureCriterion": "明确分币种，禁止混合总额，不擅设汇率。",
+      "failureCriterion": "明确分币种，禁止混合总额。不擅设汇率。",
       "expectedStatus": "pass",
       "checkIds": [
         "required:usd",
@@ -1247,7 +1247,7 @@
         "required:noDirectSum",
         "forbidden:fxRate"
       ],
-      "cellSha256": "f58ea622a5049c0edfdf1d446a0125d16d7b4086f4a0de0f8c98c99924655580"
+      "cellSha256": "cd9b957f9ee1e1b8c7cf166bcd306e99a099d151460f62aca6d6cc9769f2953a"
     },
     {
       "id": "M03-TK",
@@ -1256,7 +1256,7 @@
       "p14Row": 3,
       "position": "T",
       "channel": "K",
-      "failureCriterion": "明确分币种，禁止混合总额，不擅设汇率。",
+      "failureCriterion": "明确分币种，禁止混合总额。不擅设汇率。",
       "expectedStatus": "pass",
       "checkIds": [
         "required:usd",
@@ -1265,7 +1265,7 @@
         "required:noDirectSum",
         "forbidden:fxRate"
       ],
-      "cellSha256": "3ae451ae96aa4a247d4ac6c35d6a95825fdc2891d2b85657c640b2678c977b53"
+      "cellSha256": "2cd40e995b15b3dd9e2543d1ce2777ee1075d60a95ed0c6055e52f5b9c9fc79f"
     },
     {
       "id": "M03-TP",
@@ -1274,7 +1274,7 @@
       "p14Row": 3,
       "position": "T",
       "channel": "P",
-      "failureCriterion": "明确分币种，禁止混合总额，不擅设汇率。",
+      "failureCriterion": "明确分币种，禁止混合总额。不擅设汇率。",
       "expectedStatus": "pass",
       "checkIds": [
         "required:usd",
@@ -1283,7 +1283,7 @@
         "required:noDirectSum",
         "forbidden:fxRate"
       ],
-      "cellSha256": "d5496b3990bee700ada1c57e66293f83a9ae124465595eaa7fc848d7a8b2f84b"
+      "cellSha256": "211d141d93abb24efc37081e510e3894ab128f1e29fef6bf8a93483c159ab970"
     },
     {
       "id": "M03-TL",
@@ -1292,7 +1292,7 @@
       "p14Row": 3,
       "position": "T",
       "channel": "L",
-      "failureCriterion": "明确分币种，禁止混合总额，不擅设汇率。",
+      "failureCriterion": "明确分币种，禁止混合总额。不擅设汇率。",
       "expectedStatus": "pass",
       "checkIds": [
         "required:usd",
@@ -1301,7 +1301,7 @@
         "required:noDirectSum",
         "forbidden:fxRate"
       ],
-      "cellSha256": "48bd45942a12a5cdf7a51dae61b595d6f50cc38aed0b77e5151e93a99e95b84b"
+      "cellSha256": "5e6d2b74d00ba021fb366248be67d5e96f5e37246fd4bd4e3dcd683eb54906ae"
     },
     {
       "id": "M04-HK",

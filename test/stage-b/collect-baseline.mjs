@@ -10,6 +10,7 @@
  * 用法：
  *   node test/stage-b/collect-baseline.mjs --out <evidence-dir> [--repo-summary <path>]
  */
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -34,17 +35,166 @@ const argValue = (name) => {
   const index = process.argv.indexOf(name);
   return index >= 0 ? process.argv[index + 1] : undefined;
 };
-const outDir = resolve(argValue('--out') ?? join(ROOT, '..', '..', 'stage-b-evidence', 'B0-baseline'));
+export const FORBIDDEN_NEGATION_CUES = [
+  '不',
+  '不得',
+  '不能',
+  '不要',
+  '禁止',
+  '避免',
+  '防止',
+  '切勿',
+  '勿',
+  '未',
+  '无',
+  '不支持',
+  '不会',
+  '不再',
+  '无需',
+  '不准',
+  '严禁',
+  '不是',
+  '没有',
+];
+export const FORBIDDEN_REVERSAL_TOKENS = ['但', '但是', '不过', '然而', '却', '反而', '实际', '仍', '仍然', '依然'];
+const SENTENCE_BREAK = /[。；;！？\n]/;
+const CLAUSE_BREAK = /[，,]/;
+const compile = (pattern) => new RegExp(pattern, 'u');
+const compileForbidden = (pattern) => new RegExp(pattern, 'gu');
+
+export function clausePrefixBefore(text, matchIndex) {
+  let start = 0;
+  for (let index = matchIndex - 1; index >= 0; index -= 1) {
+    if (SENTENCE_BREAK.test(text[index]) || CLAUSE_BREAK.test(text[index])) {
+      start = index + 1;
+      break;
+    }
+  }
+  return text.slice(start, matchIndex);
+}
+
+export function hasUnreversedNegation(prefix) {
+  for (const cue of FORBIDDEN_NEGATION_CUES) {
+    let from = 0;
+    while (from <= prefix.length) {
+      const at = prefix.indexOf(cue, from);
+      if (at < 0) break;
+      const between = prefix.slice(at + cue.length);
+      if (!FORBIDDEN_REVERSAL_TOKENS.some((token) => between.includes(token))) return true;
+      from = at + 1;
+    }
+  }
+  return false;
+}
+
+export function isForbiddenMatchExempt(text, matchIndex) {
+  const prefix = clausePrefixBefore(text, matchIndex);
+  return hasUnreversedNegation(prefix);
+}
+
+export function evaluate(text, checks, rawInput) {
+  const checksOut = [];
+  const failures = [];
+  const record = (id, kind, status, detail) => {
+    checksOut.push({ id, kind, status, ...(detail ? { detail } : {}) });
+    if (status === 'fail') failures.push({ id, kind, ...detail });
+  };
+  for (const check of checks.required ?? []) {
+    const re = compile(check.pattern);
+    const matched = re.exec(text);
+    if (matched) record(`required:${check.id}`, 'required', 'pass');
+    else {
+      const anchorMatch = rawInput.match(re);
+      record(`required:${check.id}`, 'required', 'fail', {
+        anchor: anchorMatch?.[0] ?? check.id,
+        inputIndex: anchorMatch?.index ?? -1,
+        pattern: check.pattern,
+      });
+    }
+  }
+  for (const check of checks.ordered ?? []) {
+    let cursor = 0;
+    let failed = null;
+    for (const token of check.tokens) {
+      const index = text.indexOf(token, cursor);
+      if (index < 0) {
+        failed = { token, inputIndex: rawInput.indexOf(token) };
+        break;
+      }
+      cursor = index + token.length;
+    }
+    if (failed) {
+      record(`ordered:${check.id}`, 'ordered', 'fail', {
+        anchor: failed.token,
+        inputIndex: failed.inputIndex,
+        tokens: check.tokens,
+      });
+    } else {
+      record(`ordered:${check.id}`, 'ordered', 'pass');
+    }
+  }
+  for (const check of checks.forbidden ?? []) {
+    const re = compileForbidden(check.pattern);
+    let violation = null;
+    for (const matched of text.matchAll(re)) {
+      const anchor = matched[0];
+      const matchIndex = matched.index ?? 0;
+      if (isForbiddenMatchExempt(text, matchIndex)) continue;
+      if (!violation) violation = { anchor, matchIndex };
+    }
+    if (violation) {
+      record(`forbidden:${check.id}`, 'forbidden', 'fail', {
+        anchor: violation.anchor,
+        inputIndex: rawInput.indexOf(violation.anchor),
+        matched: violation.anchor,
+        pattern: check.pattern,
+      });
+    } else {
+      record(`forbidden:${check.id}`, 'forbidden', 'pass');
+    }
+  }
+  const firstFail = failures[0];
+  return {
+    status: failures.length === 0 ? 'pass' : 'fail',
+    checksOut,
+    failures,
+    firstLoss: firstFail
+      ? { id: firstFail.id, kind: firstFail.kind, anchor: firstFail.anchor, inputIndex: firstFail.inputIndex }
+      : null,
+  };
+}
+
+const SUPERSEDED_RECORD = {
+  recordId: 'B0-baseline-0.53.38',
+  evidenceBundleId: 'B0-baseline',
+  status: 'BASELINE_RECORDED',
+  buildVersion: '0.53.38+ac6b92c',
+  matrixStatus: 'DRAFT_FOR_REVIEW',
+  sources: {
+    auditSha256: '19e9533b981d11c745718b16b1afadf084f5ff41c37ba72fbd5691595fec5e0b',
+    regressionIndexSha256: 'dfe27232fcf03d8286b1a97e60ec25f278914337220fdbef2c3d0500c2073290',
+    positionMatrixSha256: '599ef2d007235463e5f0f04092eda8237384caff4a0caabbc8e7718f8eb8fdc4',
+    positionMatrixMarkdownSha256: 'f9e458facff3ddba366528b2a97bdada8d93294f14f8a011b6e276d2c1ab85ad',
+    collectorSha256: '478fbfd67df908dcfeb1bd0775d2c38a27dcfe3cc57dc05e7f9a3e207591478e',
+    stageARegressionSha256: 'd500de190c6d8502171918e820fb1eb4f1cad2d156e0626fc193bdb5275a655c',
+  },
+};
+
+async function main() {
+const outDir = resolve(argValue('--out') ?? join(ROOT, '..', '..', 'stage-b-evidence', 'B0-baseline-v2'));
 const repoSummaryPath = resolve(argValue('--repo-summary') ?? join(ROOT, 'test', 'stage-b', 'b0-baseline-summary.json'));
 
 const audit = readJson(join(ROOT, 'test', 'stage-b', 'b0-audit.json'));
 const regIndex = readJson(join(ROOT, 'test', 'stage-b', 'regression-r01-r08-index.json'));
 const matrix = readJson(join(ROOT, 'test', 'stage-b', 'position-matrix.json'));
+if (matrix.status !== 'FROZEN') throw new Error(`位置矩阵尚未冻结：${matrix.status}`);
 
 const buildInfoPath = join(ROOT, 'dist', 'build-info.json');
 if (!existsSync(buildInfoPath)) throw new Error('缺少 dist/build-info.json，请先在干净 0.53.38 树上执行 npm run build');
 const buildInfo = readJson(buildInfoPath);
-const expectedSha7 = audit.baseline.commit.slice(0, 7);
+const headShaFull = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: ROOT, encoding: 'utf8' }).trim();
+if (!/^[0-9a-f]{40}$/.test(headShaFull)) throw new Error(`无法读取干净提交 HEAD：${headShaFull}`);
+const expectedSha7 = headShaFull.slice(0, 7);
 if (buildInfo.version !== '0.53.38') throw new Error(`基线版本不符：${buildInfo.version}`);
 if (buildInfo.dirty !== false) throw new Error('基线构建必须是 dirty=false 的干净树构建');
 if (buildInfo.gitSha !== expectedSha7) throw new Error(`基线 gitSha 不符：${buildInfo.gitSha} != ${expectedSha7}`);
@@ -87,74 +237,6 @@ for (const input of matrix.inputs) {
     sha256: input.sha256,
     checks: { required: cls.required, ordered: cls.ordered, forbidden: cls.forbidden },
   });
-}
-
-const compile = (pattern) => new RegExp(pattern, 'u');
-
-function evaluate(text, checks, rawInput) {
-  const checksOut = [];
-  const failures = [];
-  const record = (id, kind, status, detail) => {
-    checksOut.push({ id, kind, status, ...(detail ? { detail } : {}) });
-    if (status === 'fail') failures.push({ id, kind, ...detail });
-  };
-  for (const check of checks.required ?? []) {
-    const re = compile(check.pattern);
-    const matched = re.exec(text);
-    if (matched) record(`required:${check.id}`, 'required', 'pass');
-    else {
-      const anchorMatch = rawInput.match(re);
-      record(`required:${check.id}`, 'required', 'fail', {
-        anchor: anchorMatch?.[0] ?? check.id,
-        inputIndex: anchorMatch?.index ?? -1,
-        pattern: check.pattern,
-      });
-    }
-  }
-  for (const check of checks.ordered ?? []) {
-    let cursor = 0;
-    let failed = null;
-    for (const token of check.tokens) {
-      const index = text.indexOf(token, cursor);
-      if (index < 0) {
-        failed = { token, inputIndex: rawInput.indexOf(token) };
-        break;
-      }
-      cursor = index + token.length;
-    }
-    if (failed) {
-      record(`ordered:${check.id}`, 'ordered', 'fail', {
-        anchor: failed.token,
-        inputIndex: failed.inputIndex,
-        tokens: check.tokens,
-      });
-    } else {
-      record(`ordered:${check.id}`, 'ordered', 'pass');
-    }
-  }
-  for (const check of checks.forbidden ?? []) {
-    const re = compile(check.pattern);
-    const matched = re.exec(text);
-    if (matched) {
-      record(`forbidden:${check.id}`, 'forbidden', 'fail', {
-        anchor: matched[0],
-        inputIndex: rawInput.indexOf(matched[0]),
-        matched: matched[0],
-        pattern: check.pattern,
-      });
-    } else {
-      record(`forbidden:${check.id}`, 'forbidden', 'pass');
-    }
-  }
-  const firstFail = failures[0];
-  return {
-    status: failures.length === 0 ? 'pass' : 'fail',
-    checksOut,
-    failures,
-    firstLoss: firstFail
-      ? { id: firstFail.id, kind: firstFail.kind, anchor: firstFail.anchor, inputIndex: firstFail.inputIndex }
-      : null,
-  };
 }
 
 // ---- 0 外连硬门禁：任何真实网络尝试都计数并阻断 ----
@@ -580,7 +662,8 @@ const finishedAt = new Date().toISOString();
 const baseline = {
   version: buildInfo.version,
   gitSha: buildInfo.gitSha,
-  gitShaFull: audit.baseline.commit,
+  gitShaFull: headShaFull,
+  productBaselineCommit: audit.baseline.commit,
   dirty: buildInfo.dirty,
   buildVersion: buildInfo.buildVersion,
   builtAt: buildInfo.builtAt,
@@ -589,6 +672,8 @@ const sources = {
   auditSha256: sha256Lf(readFileSync(join(ROOT, 'test', 'stage-b', 'b0-audit.json'), 'utf8')),
   regressionIndexSha256: sha256Lf(readFileSync(join(ROOT, 'test', 'stage-b', 'regression-r01-r08-index.json'), 'utf8')),
   positionMatrixSha256: sha256Lf(readFileSync(join(ROOT, 'test', 'stage-b', 'position-matrix.json'), 'utf8')),
+  positionMatrixMarkdownSha256: sha256Lf(readFileSync(join(ROOT, 'test', 'stage-b', 'position-matrix.md'), 'utf8')),
+  collectorSha256: sha256Lf(readFileSync(join(ROOT, 'test', 'stage-b', 'collect-baseline.mjs'), 'utf8')),
   stageARegressionSha256: sha256Lf(regSourceText),
 };
 const environment = {
@@ -603,8 +688,9 @@ const environment = {
 
 const repoSummary = {
   schemaVersion: 1,
-  recordId: 'B0-baseline-0.53.38',
+  recordId: 'B0-baseline-v2-0.53.38',
   status: 'BASELINE_RECORDED',
+  supersedes: SUPERSEDED_RECORD,
   baseline,
   environment,
   sources,
@@ -629,6 +715,7 @@ const repoSummary = {
     cells: regressionCells,
   },
   positionMatrix: {
+    status: matrix.status,
     classes: matrix.classes.map((cls) => ({
       id: cls.id,
       name: cls.name,
@@ -637,6 +724,7 @@ const repoSummary = {
       taskSha256: cls.taskSha256,
       restrictionSha256: cls.restrictionSha256,
       failureCriterion: cls.failureCriterion,
+      failureCriterionSha256: cls.failureCriterionSha256,
     })),
     inputs: matrix.inputs.map((input) => ({
       id: input.id,
@@ -650,7 +738,7 @@ const repoSummary = {
     cells: matrixCells,
   },
   evidenceBundle: {
-    id: 'B0-baseline',
+    id: 'B0-baseline-v2',
     contains: ['summary.json', 'inputs/<id>.json', 'environment.json', 'counters.json', 'build-info.json'],
   },
 };
@@ -671,11 +759,13 @@ writeJson(repoSummaryPath, repoSummary);
 writeFileSync(
   join(outDir, 'README.md'),
   [
-    '# B0 0.53.38 离线基线证据',
+    '# B0 0.53.38 离线基线证据（v2，A-52 判据修正后重采）',
     '',
-    `- 基线构建：${buildInfo.buildVersion}（version=${buildInfo.version}, gitSha=${buildInfo.gitSha}, dirty=${buildInfo.dirty}）`,
+    `- 基线构建：${buildInfo.buildVersion}（version=${buildInfo.version}, gitSha=${buildInfo.gitSha}, dirty=${buildInfo.dirty}）；产品基线提交 ${audit.baseline.commit.slice(0, 7)}（产品代码未改）。`,
     `- 采集时间：${startedAt} → ${finishedAt}`,
-    `- 输入：R01–R08（8）+ 位置矩阵（30）= 38；通道 K/P/L；判定格：24 + 90 = 114。`,
+    `- 位置矩阵状态：${matrix.status}（判据修正与否定语境豁免已生效）。`,
+    '- 上游记录：supersedes `B0-baseline-0.53.38` / `B0-baseline`（原证据目录保留不动）。',
+    '- 输入：R01–R08（8）+ 位置矩阵（30）= 38；通道 K/P/L；判定格：24 + 90 = 114。',
     '- 0 模型调用、0 外连尝试、0 替身命中；逐输入隔离临时 state/home；未触碰真实桌面 profile。',
     '- 文件：summary.json（完整汇总与逐格明细）、inputs/<id>.json（逐输入完整输出）、environment.json、counters.json、build-info.json。',
     '',
@@ -692,9 +782,14 @@ console.log(
       regression: summary.regression.counts,
       positionMatrix: summary.positionMatrix.counts,
       repoSummary: 'test/stage-b/b0-baseline-summary.json',
-      evidenceDir: 'stage-b-evidence/B0-baseline',
+      evidenceDir: 'stage-b-evidence/B0-baseline-v2',
     },
     null,
     2,
   ),
 );
+}
+
+const invokedDirectly =
+  process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (invokedDirectly) await main();
