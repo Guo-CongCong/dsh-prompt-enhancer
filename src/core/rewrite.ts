@@ -12,6 +12,11 @@
 import type { IntentKind, Language } from '../types.js';
 import { detectSpecForm, schemaForScene, specFormLabel, specFormRule } from './spec-schema.js';
 import { explicitSectionList, specHeadingTitles } from './outline.js';
+import { sliceGraphemes } from './text.js';
+import { extractRequirementContext, formatLengthLimit, type LengthLimit } from './preprocess.js';
+
+export { formatLengthLimit, parseLengthLimits } from './preprocess.js';
+export type { LengthLimit, LengthLimits, LengthUnit } from './preprocess.js';
 
 export type RewriteProvider = 'profile' | 'host-llm' | 'deepseek-api' | 'local-template' | 'none';
 
@@ -48,10 +53,14 @@ export interface RewriteOutcome {
 const TODO = '【待补充：';
 
 /** 场景模板：给的是该场景的通用清单，具体业务值一律留占位 */
+interface SceneContext {
+  lengthLimit: LengthLimit | null;
+}
+
 interface Scene {
   name: string;
   match: RegExp;
-  build: (topic: string, language: Language) => string;
+  build: (topic: string, language: Language, context?: SceneContext) => string;
 }
 
 function zhBlock(title: string, lines: string[]): string {
@@ -199,14 +208,14 @@ const SCENES: Scene[] = [
     // 裸“写/方案”会把“写回复客户投诉”“设计工具房方案”带进写作场景；
     // 这里只认“写 + 写作产物”和“写/汇报/总结 + 方案”，行业方案留给 research。
     match: /(写|撰写|起草)(一封|一份|个|条)?\s*(邮件|通知|说明|话术)|(写|撰写|起草).{0,12}(邮件|通知|说明|公告)|(写|撰写|汇报|总结|评审).{0,8}方案|周报|日报|月报|文案|稿子|提纲|讲稿|报告|总结|汇报|release note|changelog|postmortem|rfc|design doc|(写|撰写|起草)[^，。；\n]{0,20}(?:指南|手册|教程|操作指南)/i,
-    build: (topic, language) =>
+    build: (topic, language, context) =>
       language === 'en'
         ? [
             `Write ${topic}.`,
             zhBlock('Reader', [`${TODO}who reads it and what they care about]`]),
             zhBlock('Structure', ['Conclusion first, then supporting points', 'One point per paragraph']),
             zhBlock('Must include', [`${TODO}facts, numbers or sections that cannot be omitted]`]),
-            zhBlock('Length', [`${TODO}target length, e.g. one page / 800 words]`]),
+            zhBlock('Length', [context?.lengthLimit ? `Limit: ${formatLengthLimit(context.lengthLimit, 'en')}` : `${TODO}target length]`]),
             zhBlock('Tone', ['Concrete, no filler adjectives']),
           ].join('\n\n')
         : [
@@ -214,7 +223,7 @@ const SCENES: Scene[] = [
             zhBlock('读者', [`${TODO}写给谁看、他最关心什么]`]),
             zhBlock('结构', ['结论先行，再展开支撑点', '每段只讲一件事']),
             zhBlock('必须包含', [`${TODO}不能省略的事实、数字或章节]`]),
-            zhBlock('篇幅', [`${TODO}目标篇幅，如一页 / 800 字]`]),
+            zhBlock('篇幅', [context?.lengthLimit ? `上限：${formatLengthLimit(context.lengthLimit)}` : `${TODO}目标篇幅]`]),
             zhBlock('语气', ['具体、克制，不用空洞形容词']),
           ].join('\n\n'),
   },
@@ -313,14 +322,15 @@ export function detectScene(rawText: string, intent?: IntentKind): TaskScene {
   return 'generic';
 }
 
-/** 从原文里取出“做什么”，去掉客套与标点尾巴 */
+/**
+ * B01/B02：完整保留原文（只去掉“帮我/麻烦”这类客套前缀），不压空白、不截断；
+ * 换行、编号、全角字符与 emoji/组合字符原样进入模板，避免丢失句尾限制。
+ */
 function topicOf(rawText: string): string {
-  return rawText
-    .replace(/\s+/g, ' ')
-    .replace(/^(帮我|请|麻烦|帮忙|给我)\s*/u, '')
-    .replace(/[。！!？?]+$/u, '')
+  return String(rawText ?? '')
     .trim()
-    .slice(0, 60);
+    .replace(/^(?:请)?(?:帮我|麻烦|帮忙|给我)\s*/u, '')
+    .trim();
 }
 
 export function localRewrite(rawText: string, intent: IntentKind, language: Language): RewriteOutcome {
@@ -328,7 +338,8 @@ export function localRewrite(rawText: string, intent: IntentKind, language: Lang
   const scene =
     SCENES.find((item) => item.match.test(rawText)) ??
     (intent === 'writing' ? SCENES.find((item) => item.name === 'writing') : undefined);
-  const text = scene ? scene.build(topic, language) : genericBuild(topic, language);
+  const lengthLimit = extractRequirementContext(rawText).lengthLimits.deliverable;
+  const text = scene ? scene.build(topic, language, { lengthLimit }) : genericBuild(topic, language);
   // 模板历史里用的是 ASCII `]` 收尾；统一成中文 `】`，否则前端无法识别占位符
   return { text: text.replace(/【待补充：([^\]\n]*)\]/g, '【待补充：$1】'), provider: 'local-template' };
 }
@@ -349,6 +360,61 @@ export function countHanzi(text: string): number {
 export function measureSpecLength(text: string, language: Language): number {
   const raw = String(text ?? '');
   return language === 'en' ? raw.length : countHanzi(raw);
+}
+
+export interface TemplateFirstTrimResult {
+  text: string;
+  originalPreserved: boolean;
+  removedTemplateChars: number;
+  overCapByOriginal: boolean;
+}
+
+function splitKeepingNewlines(text: string): string[] {
+  return text.match(/[^\n]*\n|[^\n]+$/g) ?? [];
+}
+
+/**
+ * B01：超限时先去掉原文之外的模板说明与占位，不裁剪原文原意。
+ * 原文本身超过上限时也完整保留原文，并标记 overCapByOriginal。
+ */
+export function trimTemplateBeforeOriginal(
+  renderedText: string,
+  originalText: string,
+  maxChars: number,
+  language: Language = 'zh',
+): TemplateFirstTrimResult {
+  const rendered = String(renderedText ?? '');
+  const original = String(originalText ?? '');
+  if (original.length === 0 || maxChars <= 0 || !rendered.includes(original)) {
+    return { text: rendered, originalPreserved: false, removedTemplateChars: 0, overCapByOriginal: false };
+  }
+  const beforeMeasure = measureSpecLength(rendered, language);
+  if (beforeMeasure <= maxChars) {
+    return { text: rendered, originalPreserved: true, removedTemplateChars: 0, overCapByOriginal: false };
+  }
+  const start = rendered.indexOf(original);
+  const before = rendered.slice(0, start);
+  const after = rendered.slice(start + original.length);
+
+  // 先整体去掉原文之后的模板说明
+  let candidate = `${before}${original}`;
+  if (measureSpecLength(candidate, language) > maxChars) {
+    const beforeParts = splitKeepingNewlines(before);
+    for (let index = beforeParts.length - 1; index >= 0; index -= 1) {
+      const nextParts = beforeParts.slice(0, index).concat(beforeParts.slice(index + 1));
+      const next = `${nextParts.join('')}${original}`;
+      candidate = next;
+      if (measureSpecLength(next, language) <= maxChars) break;
+    }
+  }
+  if (measureSpecLength(candidate, language) > maxChars) candidate = original;
+  const afterMeasure = measureSpecLength(candidate, language);
+  return {
+    text: candidate,
+    originalPreserved: true,
+    removedTemplateChars: Math.max(0, beforeMeasure - afterMeasure),
+    overCapByOriginal: afterMeasure > maxChars,
+  };
 }
 
 /** expand 交付形态：窗口只由形态决定，不在产品里按 baseline id 写死。 */
@@ -981,11 +1047,13 @@ function additionRule(rawText: string, language: Language): string {
   if (DELETE_WORD_RE.test(rawText)) return '';
   if (!/(新增|加入|补充|加一条|必须包含|add|include)/i.test(rawText)) return '';
   const tail = rawText.split(/[：:]/).pop() ?? rawText;
-  const item = tail
-    .replace(/^(必须包含|新增|加入|补充|加一条|add|include)\s*/i, '')
-    .replace(/[。；;].*$/, '')
-    .trim()
-    .slice(0, 80);
+  const item = sliceGraphemes(
+    tail
+      .replace(/^(必须包含|新增|加入|补充|加一条|add|include)\s*/i, '')
+      .replace(/[。；;].*$/, '')
+      .trim(),
+    80,
+  );
   if (item.length === 0) return '';
   return language === 'en'
     ? `This additional requirement is an addition: add "${item}" exactly once in the most relevant section; keep every other section verbatim, do not expand, restructure, or repeat it. Apart from that item, total growth must stay within 10% of the current spec. Do not repeat it in Goal, Delivery, or Acceptance.`

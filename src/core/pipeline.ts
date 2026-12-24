@@ -189,6 +189,8 @@ export async function runPipeline(request: EnhanceRequest, deps: PipelineDeps): 
       requireKeyAnchors: true,
       // 云改写常带完整代码块；只要成对就允许，本地路径仍要求围栏数量不变
       allowFences: true,
+      requirements: pre.requirements,
+      lengthLimits: pre.lengthLimits,
     });
 
     // 5. 混合路由：本地基线 → 缓存 → 云端（可重试）→ 失败保留本地
@@ -275,6 +277,8 @@ export async function runPipeline(request: EnhanceRequest, deps: PipelineDeps): 
         tier: classification.tier,
         language: classification.language,
         maxOutputChars: deps.config.values.maxOutputChars,
+        requirements: pre.requirements,
+        lengthLimits: pre.lengthLimits,
         ...(draft.source === 'cloud' ? cloudGuardInput(draft) : {}),
       });
       if (clock.now() - guardStarted > budgets.guardMs) {

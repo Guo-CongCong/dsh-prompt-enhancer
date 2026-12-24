@@ -1,5 +1,6 @@
 import type { GuardFailure, GuardReport, Language, Tier } from '../types.js';
 import { countFences, factTokens, fencesBalanced, intentAnchors, uniq } from './text.js';
+import type { HardRequirement, LengthLimits } from './preprocess.js';
 
 /**
  * 云改写会自然产生列表编号（1. / 2.（3））和“2-3 种”这类结构性数字。
@@ -125,6 +126,10 @@ export interface GuardInput {
   requireKeyAnchors?: boolean;
   /** 云改写允许新增完整代码块；本地路径仍要求围栏数量不变 */
   allowFences?: boolean;
+  /** B06：结构化硬性要求（与 B07/后续 B10 共用同一份输入） */
+  requirements?: HardRequirement[];
+  /** B07：交付物/提示词/界面摘要三种上限 */
+  lengthLimits?: LengthLimits;
 }
 
 /** 长度增量预算：模板本身占篇幅，用绝对增量而不是纯比例，短输入才不会被误杀 */

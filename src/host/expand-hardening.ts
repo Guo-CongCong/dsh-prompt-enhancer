@@ -11,6 +11,7 @@ import {
   expandHardCap,
   measureSpecLength,
   trimSpecToCap,
+  trimTemplateBeforeOriginal,
   type DeliverableKind,
 } from '../core/rewrite.js';
 import { anchorCoverageFor } from '../eval/refine.js';
@@ -63,6 +64,16 @@ export function hardenExpandOutput(
   let after = measureSpecLength(outText, language);
   let trimmed = false;
   let trimFailed = false;
+
+  if (after > cap) {
+    // B01：若输出里包含完整原文，先删原文之外的模板说明，避免裁剪原意。
+    const protectedTrim = trimTemplateBeforeOriginal(outText, sourceText, cap, language);
+    if (protectedTrim.originalPreserved && protectedTrim.text !== outText) {
+      outText = protectedTrim.text;
+      after = measureSpecLength(outText, language);
+      trimmed = true;
+    }
+  }
 
   if (after > cap) {
     const criticalAnchors = anchorCoverageFor(

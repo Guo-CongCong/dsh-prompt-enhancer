@@ -5,7 +5,7 @@
  * 得到一段可直接组合进提示词的文本。它不扩写需求，也不产生待确认问题。
  */
 import { selectTier } from './classify.js';
-import { preprocess } from './preprocess.js';
+import { preprocess, type HardRequirement, type LengthLimits } from './preprocess.js';
 import { renderConstraintOnly, renderMinimalConstraint } from './render.js';
 import { detectScene, type TaskScene } from './rewrite.js';
 import type { IntentKind, Language, ResolvedConfig } from '../types.js';
@@ -24,6 +24,10 @@ export interface ConstraintPack {
   /** 面板列表用的逐条文本：第一行是「追加 N 条…」，其余是 `- 边界：…` */
   noticeText: string;
   items: ConstraintItem[];
+  /** B06：原句、方向、数值、单位、来源与例外作用域的结构化硬性要求 */
+  requirements: HardRequirement[];
+  /** B07：交付物 / 提示词 / 界面摘要三种上限 */
+  lengthLimits: LengthLimits;
   intent: IntentKind;
   scene: TaskScene;
   language: Language;
@@ -173,6 +177,8 @@ export function buildConstraintPack(rawText: string, config: ResolvedConfig): Co
     composedText,
     noticeText,
     items,
+    requirements: pre.requirements,
+    lengthLimits: pre.lengthLimits,
     intent,
     scene,
     language,

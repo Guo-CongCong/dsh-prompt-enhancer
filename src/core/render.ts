@@ -7,7 +7,8 @@ import type {
   RenderStyle,
   Tier,
 } from '../types.js';
-import { firstLine, truncate } from './text.js';
+import { firstLine, truncate, truncateGrapheme } from './text.js';
+import { extractRequirementContext, parseLengthLimits, type HardRequirement, type LengthLimits } from './preprocess.js';
 
 export interface RenderInput {
   rawText: string;
@@ -28,6 +29,32 @@ export interface RenderOutput {
   placeholders: Placeholder[];
   /** 模板骨架（把原文替换为空串后的同构文本），守卫用它区分“模板自带”与“凭空新增” */
   skeleton: string;
+  /** B01 三态：完整原文（逐字保留，不用于摘要裁剪） */
+  originalText?: string;
+  /** B01 三态：界面显示摘要（按字素簇安全截断，不参与正文生成） */
+  displaySummary?: string;
+  /** B01 三态：待交付正文（由完整原文与已确认要求生成，可能含模板说明） */
+  deliverableText?: string;
+  /** B06：结构化硬性要求 */
+  requirements?: HardRequirement[];
+  /** B07：交付物/提示词/界面摘要三种上限 */
+  lengthLimits?: LengthLimits;
+}
+
+export interface ThreeStateView {
+  originalText: string;
+  displaySummary: string;
+  deliverableText: string;
+}
+
+export function buildThreeStateView(rawText: string, renderedText: string, summaryMax = 60): ThreeStateView {
+  const originalText = String(rawText ?? '');
+  const summarySource = originalText.replace(/\s+/g, ' ').trim();
+  return {
+    originalText,
+    displaySummary: truncateGrapheme(summarySource, summaryMax),
+    deliverableText: String(renderedText ?? ''),
+  };
 }
 
 interface Slot {
@@ -39,6 +66,10 @@ interface Slot {
 const HAS_AUDIENCE = /读者|受众|给谁|面向|老板|领导|客户|团队|同事|用户|投资人/;
 const HAS_FORMAT = /格式|表格|列表|字数|字左右|大纲|markdown|json|分点|分段|段落|ppt|邮件/;
 const HAS_LENGTH = /字左右|字以内|不超过\s*\d+\s*字|简短|详细|长一点|篇幅|一页|两页/;
+
+function hasExplicitLength(text: string): boolean {
+  return HAS_LENGTH.test(text) || parseLengthLimits(text).hasUserLength;
+}
 const HAS_MATERIAL = /```|报错|日志|堆栈|数据|指标|代码|截图|如下|下面|excerpt/i;
 const HAS_ENV = /版本|环境|系统|windows|macos|linux|node|python|浏览器|docker|k8s/i;
 const HAS_TARGET_LANG = /英文|英语|中文|日文|日语|韩文|法语|德语|translate to|into english|into chinese/i;
@@ -54,7 +85,7 @@ function slot(key: string, label: string, filled: boolean): Slot {
 function slotsForSections(intent: IntentKind, text: string): Slot[] {
   switch (intent) {
     case 'writing':
-      return [slot('audience', '目标读者', HAS_AUDIENCE.test(text)), slot('length', '篇幅要求', HAS_LENGTH.test(text))];
+      return [slot('audience', '目标读者', HAS_AUDIENCE.test(text)), slot('length', '篇幅要求', hasExplicitLength(text))];
     case 'analysis':
       return [slot('material', '数据或材料', HAS_MATERIAL.test(text)), slot('purpose', '这份分析的用途', HAS_AUDIENCE.test(text))];
     case 'research':
@@ -202,7 +233,7 @@ function naturalAssumptions(input: RenderInput): string {  const text = input.ra
         zh.push('目标读者按“直属上级与技术团队”处理');
         en.push('the audience is the direct manager and the engineering team');
       }
-      if (!HAS_LENGTH.test(text)) {
+      if (!hasExplicitLength(text)) {
         zh.push('篇幅按“一页以内”处理');
         en.push('the length is one page');
       }
@@ -400,7 +431,7 @@ function renderSectionsZh(input: RenderInput, raw: string, slots: Slot[], placeh
   }
 
   const format = HAS_FORMAT.test(input.rawText) ? '沿用我指定的格式' : '结构化分段，必要时用列表';
-  const length = HAS_LENGTH.test(input.rawText) ? '沿用我指定的篇幅' : '以说清为准，不铺陈';
+  const length = hasExplicitLength(input.rawText) ? '沿用我指定的篇幅' : '以说清为准，不铺陈';
   blocks.push(
     [
       '【交付要求】',
@@ -713,11 +744,18 @@ export function renderPrompt(input: RenderInput): RenderOutput {
 
   const text = build(input.rawText);
   const skeleton = build('');
+  const { requirements, lengthLimits } = extractRequirementContext(input.rawText);
+  const views = buildThreeStateView(input.rawText, text, lengthLimits.summary.value);
   return {
     text,
     skeleton,
     placeholders,
     changes: natural ? buildNaturalChanges(input, placeholders) : buildSectionsChanges(input, text, placeholders),
+    originalText: views.originalText,
+    displaySummary: views.displaySummary,
+    deliverableText: views.deliverableText,
+    requirements,
+    lengthLimits,
   };
 }
 

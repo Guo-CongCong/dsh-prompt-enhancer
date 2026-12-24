@@ -4604,6 +4604,32 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
       return stripped.length > 0 ? stripped : raw;
     }
 
+    /** B02：客户端展示摘要按字素簇切分，禁止切断 emoji/组合字符/ZWJ 序列 */
+    function sliceGraphemesClient(text, max) {
+      const value = String(text || '');
+      if (max <= 0) return '';
+      const Segmenter = typeof Intl !== 'undefined' && Intl && Intl.Segmenter;
+      if (Segmenter) {
+        const pieces = Array.from(new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(value), (item) => item.segment);
+        return pieces.length <= max ? value : pieces.slice(0, max).join('');
+      }
+      const pieces = Array.from(value);
+      return pieces.length <= max ? value : pieces.slice(0, max).join('');
+    }
+
+    /** 独立展示摘要：不写回原文、不参与正文生成；仅按字素簇安全截断 */
+    function displaySummaryFor(rawText, max = 120) {
+      const clean = String(rawText || '').replace(/\s+/g, ' ').trim();
+      if (!clean) return '—';
+      if (clean.length === 0) return '—';
+      const Segmenter = typeof Intl !== 'undefined' && Intl && Intl.Segmenter;
+      const pieces = Segmenter
+        ? Array.from(new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(clean), (item) => item.segment)
+        : Array.from(clean);
+      if (pieces.length <= max) return clean;
+      return `${pieces.slice(0, max).join('')}…`;
+    }
+
     /** 行内 token：待补充占位、[TODO]、**加粗** 三种 */
     function renderInline(text, keyPrefix, todoLabels) {
       const parts = String(text || '').split(/(【待补充：[^】\]]*(?:】|\])|\[TODO:[^\]]*\]|\*\*[^*]+\*\*)/g);
@@ -8411,7 +8437,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                         h('span', null, item.stage === 'refine' ? t('historyRefined') : t('historyRewritten')),
                         h('span', null, item.model || item.provider || 'local'),
                       ),
-                      h('div', { className: 'pe-hist-text' }, String(item.text || '').trim().slice(0, 120) || '—'),
+                      h('div', { className: 'pe-hist-text' }, displaySummaryFor(item.text, 120)),
                     ),
                   ),
                 ),
@@ -8480,7 +8506,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                           item.inject === true ? t('historyInjected') : item.inject === false ? t('historySkipped') : '—',
                         ),
                       ),
-                      h('div', { className: 'pe-hist-text' }, String(item.text || '').trim().slice(0, 120) || '—'),
+                      h('div', { className: 'pe-hist-text' }, displaySummaryFor(item.text, 120)),
                     ),
                   ),
                 ),
@@ -10357,6 +10383,8 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         applyAllDefaults: applyAllDefaultsFor,
         resolveRewriteText: resolveRewriteTextFor,
         buildRewriteVersion,
+        sliceGraphemes: sliceGraphemesClient,
+        displaySummaryFor,
       },
       apply(ctx) {
         ctx.effect(() => {
