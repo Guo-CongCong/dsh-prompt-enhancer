@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -488,4 +489,208 @@ test('B1 直接断言：R01/R08/M01/M07 真实 K/P/L 无冲突默认且保留关
     else process.env.DSH_PROMPT_ENHANCER_STATE_DIR = previousStateDir;
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+interface SummaryCell {
+  id: string;
+  inputId: string;
+  channel: 'K' | 'P' | 'L';
+  status: 'pass' | 'fail' | 'blocked';
+  checksTotal: number;
+  checksPassed: number;
+  failures: Array<{ id: string; kind: string; anchor: string; inputIndex: number }>;
+  firstLoss: { id: string; kind: string; anchor: string; inputIndex: number } | null;
+  classId?: string;
+  position?: 'H' | 'M' | 'T';
+  p14Row?: number;
+}
+
+function countCells(cells: SummaryCell[]) {
+  return {
+    total: cells.length,
+    pass: cells.filter((cell) => cell.status === 'pass').length,
+    fail: cells.filter((cell) => cell.status === 'fail').length,
+    blocked: cells.filter((cell) => cell.status === 'blocked').length,
+  };
+}
+
+function channelCounts(cells: SummaryCell[]) {
+  const out: Record<string, ReturnType<typeof countCells>> = {};
+  for (const channel of ['K', 'P', 'L'] as const) {
+    out[channel] = countCells(cells.filter((cell) => cell.channel === channel));
+  }
+  return out;
+}
+
+function firstFailureByChannel(cells: SummaryCell[], positions: Array<'H' | 'M' | 'T'> = ['H', 'M', 'T']) {
+  const ordered = [...cells].sort((a, b) => positions.indexOf(a.position ?? 'H') - positions.indexOf(b.position ?? 'H'));
+  return ordered.find((cell) => cell.status !== 'pass') ?? null;
+}
+
+function sha256Lf(text: string): string {
+  return createHash('sha256').update(text.replace(/\r\n/g, '\n'), 'utf8').digest('hex');
+}
+
+test('B1 摘要：b1-baseline-summary 顶层汇总与 114 格明细同口径重算（含合计一致性）', () => {
+  const summaryPath = join(ROOT, 'test', 'stage-b', 'b1-baseline-summary.json');
+  const summaryText = readFileSync(summaryPath, 'utf8');
+  const summary = JSON.parse(summaryText);
+  const regressionCells = summary.regression.cells as SummaryCell[];
+  const matrixCells = summary.positionMatrix.cells as SummaryCell[];
+  const allCells = [...regressionCells, ...matrixCells];
+
+  assert.equal(summary.regression.items.length, 8);
+  assert.equal(regressionCells.length, 24);
+  assert.equal(summary.positionMatrix.inputs.length, 30);
+  assert.equal(summary.positionMatrix.classes.length, 10);
+  assert.equal(matrixCells.length, 90);
+  assert.equal(summary.positionMatrix.status, 'FROZEN');
+  assert.equal(allCells.length, 114);
+  assert.equal(new Set(allCells.map((cell) => cell.id)).size, 114, '114 格 ID 必须唯一');
+
+  assert.equal(summary.summary.regression.inputCount, 8);
+  assert.equal(summary.summary.regression.cellCount, 24);
+  assert.equal(summary.summary.positionMatrix.inputCount, 30);
+  assert.equal(summary.summary.positionMatrix.cellCount, 90);
+  assert.equal(summary.summary.total.inputCount, 38);
+  assert.equal(summary.summary.total.cellCount, 114);
+
+  const allCounts = countCells(allCells);
+  assert.deepEqual(summary.summary.total.counts, allCounts);
+  assert.deepEqual(summary.summary.regression.counts, countCells(regressionCells));
+  assert.deepEqual(summary.summary.positionMatrix.counts, countCells(matrixCells));
+  assert.deepEqual(summary.summary.regression.byChannel, channelCounts(regressionCells));
+  assert.deepEqual(summary.summary.positionMatrix.byChannel, channelCounts(matrixCells));
+  assert.equal(
+    allCounts.pass + allCounts.fail + allCounts.blocked,
+    allCounts.total,
+    '合计必须等于 pass + fail + blocked',
+  );
+  assert.equal(summary.summary.regression.counts.pass + summary.summary.positionMatrix.counts.pass, allCounts.pass);
+  assert.equal(summary.summary.regression.counts.fail + summary.summary.positionMatrix.counts.fail, allCounts.fail);
+
+  const index = JSON.parse(readFileSync(join(ROOT, 'test', 'stage-b', 'regression-r01-r08-index.json'), 'utf8')) as {
+    items: Array<{ id: string; inputRawSha256: string; passCriteriaSha256: string }>;
+  };
+  for (const [inputIndex, meta] of index.items.entries()) {
+    const entry = summary.summary.regression.byInput[meta.id];
+    assert.ok(entry, `缺少回归汇总 ${meta.id}`);
+    const cells = regressionCells.filter((cell) => cell.inputId === meta.id);
+    assert.equal(cells.length, 3);
+    assert.deepEqual(
+      { total: entry.total, pass: entry.pass, fail: entry.fail, blocked: entry.blocked },
+      countCells(cells),
+    );
+    assert.deepEqual(entry.byChannel, channelCounts(cells));
+    const firstFail = (['K', 'P', 'L'] as const).map((channel) => cells.find((cell) => cell.channel === channel && cell.status !== 'pass')).find(Boolean) ?? null;
+    assert.equal(entry.firstFailChannel, firstFail ? firstFail.channel : null);
+    assert.deepEqual(entry.firstLoss, firstFail ? firstFail.firstLoss : null);
+    assert.equal(entry.sourcePointer, `items[${inputIndex}]`);
+    assert.equal(entry.inputRawSha256, meta.inputRawSha256);
+    assert.equal(entry.passCriteriaSha256, meta.passCriteriaSha256);
+  }
+
+  for (const classEntry of summary.summary.positionMatrix.byClass) {
+    const cells = matrixCells.filter((cell) => cell.classId === classEntry.classId);
+    assert.equal(cells.length, 9, `${classEntry.classId} 应有 9 格`);
+    assert.deepEqual(classEntry.counts, countCells(cells));
+    assert.deepEqual(classEntry.byChannel, channelCounts(cells));
+    const positions: Array<'H' | 'M' | 'T'> = ['H', 'M', 'T'];
+    const byChannel: Record<string, string | null> = {};
+    for (const channel of ['K', 'P', 'L'] as const) {
+      const first = firstFailureByChannel(cells.filter((cell) => cell.channel === channel), positions);
+      byChannel[channel] = first?.position ?? null;
+    }
+    assert.deepEqual(classEntry.firstLossPositionByChannel, byChannel);
+    const firstAny = positions
+      .map((position) => cells.find((cell) => cell.position === position && cell.status !== 'pass'))
+      .find(Boolean) ?? null;
+    assert.equal(classEntry.firstLossPositionAny, firstAny?.position ?? null);
+    assert.deepEqual(
+      classEntry.firstLossCell,
+      firstAny
+        ? {
+            cellId: firstAny.id,
+            inputId: firstAny.inputId,
+            position: firstAny.position,
+            channel: firstAny.channel,
+            firstLoss: firstAny.firstLoss,
+          }
+        : null,
+    );
+  }
+
+  const failedMatrix = matrixCells.filter((cell) => cell.status !== 'pass');
+  if (failedMatrix.length === 0) {
+    assert.equal(summary.summary.positionMatrix.firstLossPosition, null);
+  } else {
+    const positions: Array<'H' | 'M' | 'T'> = ['H', 'M', 'T'];
+    const first = positions
+      .map((position) => failedMatrix.find((cell) => cell.position === position))
+      .find(Boolean) as SummaryCell;
+    assert.equal(summary.summary.positionMatrix.firstLossPosition.position, first.position);
+    assert.equal(
+      summary.summary.positionMatrix.firstLossPosition.failedCellCount,
+      failedMatrix.filter((cell) => cell.position === first.position).length,
+    );
+    assert.deepEqual(
+      summary.summary.positionMatrix.firstLossPosition.failedClasses,
+      [...new Set(failedMatrix.filter((cell) => cell.position === first.position).map((cell) => cell.classId))].sort(),
+    );
+    assert.deepEqual(
+      summary.summary.positionMatrix.firstLossPosition.firstFailedCells,
+      failedMatrix.filter((cell) => cell.position === first.position).map((cell) => cell.id).sort(),
+    );
+  }
+
+  // B1 冻结快照：10 个 B1 目标格全转 pass；P 通道零回退；剩余 B2/B3 归属 fail 不变。
+  assert.deepEqual(allCounts, { total: 114, pass: 109, fail: 5, blocked: 0 });
+  assert.deepEqual(summary.summary.regression.counts, { total: 24, pass: 19, fail: 5, blocked: 0 });
+  assert.deepEqual(summary.summary.regression.byChannel, {
+    K: { total: 8, pass: 8, fail: 0, blocked: 0 },
+    P: { total: 8, pass: 8, fail: 0, blocked: 0 },
+    L: { total: 8, pass: 3, fail: 5, blocked: 0 },
+  });
+  assert.deepEqual(summary.summary.positionMatrix.counts, { total: 90, pass: 90, fail: 0, blocked: 0 });
+  assert.deepEqual(summary.summary.positionMatrix.byChannel, {
+    K: { total: 30, pass: 30, fail: 0, blocked: 0 },
+    P: { total: 30, pass: 30, fail: 0, blocked: 0 },
+    L: { total: 30, pass: 30, fail: 0, blocked: 0 },
+  });
+  const targetCells = ['R01-L', 'R08-K', 'R08-L', 'M01-TL', 'M07-HK', 'M07-HL', 'M07-MK', 'M07-ML', 'M07-TK', 'M07-TL'];
+  for (const id of targetCells) {
+    const cell = allCells.find((item) => item.id === id);
+    assert.ok(cell, `缺少目标格 ${id}`);
+    assert.equal(cell!.status, 'pass', `${id} 必须通过`);
+  }
+  const pCells = allCells.filter((cell) => cell.channel === 'P');
+  assert.equal(pCells.length, 38);
+  assert.equal(pCells.every((cell) => cell.status === 'pass'), true, 'P 通道 38/38 不得回退');
+  const remainingFail = allCells.filter((cell) => cell.status === 'fail').map((cell) => cell.id).sort();
+  assert.deepEqual(remainingFail, ['R02-L', 'R04-L', 'R05-L', 'R06-L', 'R07-L']);
+  assert.equal(summary.summary.positionMatrix.firstLossPosition, null);
+
+  assert.equal(summary.baseline.version, '0.53.38');
+  assert.equal(summary.baseline.gitSha, 'f561187');
+  assert.equal(summary.baseline.dirty, false);
+  assert.equal(summary.baseline.buildVersion, '0.53.38+f561187');
+  assert.deepEqual(summary.counters, {
+    modelCalls: 0,
+    outboundAttempts: 0,
+    stubCalls: 0,
+    llmConfigured: false,
+    realProfileTouched: false,
+  });
+  assert.equal(summary.sources.auditSha256, '19e9533b981d11c745718b16b1afadf084f5ff41c37ba72fbd5691595fec5e0b');
+  assert.equal(summary.sources.positionMatrixSha256, 'beb748a57a14fac2d9fe83bdd61e3f0871cc3555d0bb0679105fc6e2c879489f');
+  assert.equal(summary.sources.collectorSha256, '9241b9a62bc870cd7dc5d4a8bb1c46480a078b4cc601a00a397a7847b6749f02');
+  assert.equal(summary.sources.stageARegressionSha256, 'd500de190c6d8502171918e820fb1eb4f1cad2d156e0626fc193bdb5275a655c');
+  assert.equal(summary.supersedes.recordId, 'B0-baseline-0.53.38');
+  assert.equal(summary.supersedes.evidenceBundleId, 'B0-baseline');
+  assert.equal(summary.supersedes.matrixStatus, 'DRAFT_FOR_REVIEW');
+  assert.equal(summary.supersedes.sources.positionMatrixSha256, '599ef2d007235463e5f0f04092eda8237384caff4a0caabbc8e7718f8eb8fdc4');
+
+  assert.equal(/D:\\Doubao|C:\\Users|AppData|CHINAMI/i.test(summaryText), false, 'B1 摘要不得含本机路径/用户名');
+  const b0Text = readFileSync(join(ROOT, 'test', 'stage-b', 'b0-baseline-summary.json'), 'utf8');
+  assert.equal(sha256Lf(b0Text), 'ce84f48820286a0de2d438f69bf6e887b9c3a20334f2f4a3cf2eee87f77310ca');
 });

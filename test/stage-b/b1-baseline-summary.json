@@ -1,0 +1,3033 @@
+{
+  "schemaVersion": 1,
+  "recordId": "B0-baseline-v2-0.53.38",
+  "status": "BASELINE_RECORDED",
+  "supersedes": {
+    "recordId": "B0-baseline-0.53.38",
+    "evidenceBundleId": "B0-baseline",
+    "status": "BASELINE_RECORDED",
+    "buildVersion": "0.53.38+ac6b92c",
+    "matrixStatus": "DRAFT_FOR_REVIEW",
+    "sources": {
+      "auditSha256": "19e9533b981d11c745718b16b1afadf084f5ff41c37ba72fbd5691595fec5e0b",
+      "regressionIndexSha256": "dfe27232fcf03d8286b1a97e60ec25f278914337220fdbef2c3d0500c2073290",
+      "positionMatrixSha256": "599ef2d007235463e5f0f04092eda8237384caff4a0caabbc8e7718f8eb8fdc4",
+      "positionMatrixMarkdownSha256": "f9e458facff3ddba366528b2a97bdada8d93294f14f8a011b6e276d2c1ab85ad",
+      "collectorSha256": "478fbfd67df908dcfeb1bd0775d2c38a27dcfe3cc57dc05e7f9a3e207591478e",
+      "stageARegressionSha256": "d500de190c6d8502171918e820fb1eb4f1cad2d156e0626fc193bdb5275a655c"
+    }
+  },
+  "baseline": {
+    "version": "0.53.38",
+    "gitSha": "f561187",
+    "gitShaFull": "f561187aaf96951b4b700d7bbbfe2a22ea05f909",
+    "productBaselineCommit": "ac6b92c8635fbb71e9c23c934e8732a8bda3c63e",
+    "dirty": false,
+    "buildVersion": "0.53.38+f561187",
+    "builtAt": "2026-12-24T05:38:15.906Z"
+  },
+  "environment": {
+    "nodeVersion": "v22.23.2",
+    "platform": "win32",
+    "arch": "x64",
+    "packageVersion": "0.53.38",
+    "command": "node test/stage-b/collect-baseline.mjs --out <evidence-dir>",
+    "startedAt": "2026-12-24T05:38:26.976Z",
+    "finishedAt": "2026-12-24T05:38:27.341Z"
+  },
+  "sources": {
+    "auditSha256": "19e9533b981d11c745718b16b1afadf084f5ff41c37ba72fbd5691595fec5e0b",
+    "regressionIndexSha256": "dfe27232fcf03d8286b1a97e60ec25f278914337220fdbef2c3d0500c2073290",
+    "positionMatrixSha256": "beb748a57a14fac2d9fe83bdd61e3f0871cc3555d0bb0679105fc6e2c879489f",
+    "positionMatrixMarkdownSha256": "313ec80eb92eeff71776b9baaf865a8555bbba3a1cb7be7a6372c69817055231",
+    "collectorSha256": "9241b9a62bc870cd7dc5d4a8bb1c46480a078b4cc601a00a397a7847b6749f02",
+    "stageARegressionSha256": "d500de190c6d8502171918e820fb1eb4f1cad2d156e0626fc193bdb5275a655c"
+  },
+  "counters": {
+    "modelCalls": 0,
+    "outboundAttempts": 0,
+    "stubCalls": 0,
+    "llmConfigured": false,
+    "realProfileTouched": false
+  },
+  "summary": {
+    "regression": {
+      "inputCount": 8,
+      "cellCount": 24,
+      "counts": {
+        "total": 24,
+        "pass": 19,
+        "fail": 5,
+        "blocked": 0
+      },
+      "byChannel": {
+        "K": {
+          "total": 8,
+          "pass": 8,
+          "fail": 0,
+          "blocked": 0
+        },
+        "P": {
+          "total": 8,
+          "pass": 8,
+          "fail": 0,
+          "blocked": 0
+        },
+        "L": {
+          "total": 8,
+          "pass": 3,
+          "fail": 5,
+          "blocked": 0
+        }
+      },
+      "byInput": {
+        "R01": {
+          "total": 3,
+          "pass": 3,
+          "fail": 0,
+          "blocked": 0,
+          "byChannel": {
+            "K": {
+              "total": 1,
+              "pass": 1,
+              "fail": 0,
+              "blocked": 0
+            },
+            "P": {
+              "total": 1,
+              "pass": 1,
+              "fail": 0,
+              "blocked": 0
+            },
+            "L": {
+              "total": 1,
+              "pass": 1,
+              "fail": 0,
+              "blocked": 0
+            }
+          },
+          "firstFailChannel": null,
+          "firstLoss": null,
+          "sourcePointer": "items[0]",
+          "inputRawSha256": "595cd626adabb28152c7bb75e389211333b0ac88037611da213ede8cb264c807",
+          "passCriteriaSha256": "c9e5ad4cbe7305e97d92b22fb9c89cd369531b227e11775cb4193cecdf1007cc"
+        },
+        "R02": {
+          "total": 3,
+          "pass": 2,
+          "fail": 1,
+          "blocked": 0,
+          "byChannel": {
+            "K": {
+              "total": 1,
+              "pass": 1,
+              "fail": 0,
+              "blocked": 0
+            },
+            "P": {
+              "total": 1,
+              "pass": 1,
+              "fail": 0,
+              "blocked": 0
+            },
+            "L": {
+              "total": 1,
+              "pass": 0,
+              "fail": 1,
+              "blocked": 0
+            }
+          },
+          "firstFailChannel": "L",
+          "firstLoss": {
+            "id": "forbidden:crudTemplate",
+            "kind": "forbidden",
+            "anchor": "实体与字段",
+            "inputIndex": -1
+          },
+          "sourcePointer": "items[1]",
+          "inputRawSha256": "7de4ffce4f1036a4fa0d4efd66b8a812fb34dc22fbc166fbdae1cf8fe48e2a81",
+          "passCriteriaSha256": "197f5c817f2f4bf259a36ad8c2516734a75f4b3f3fa0b719f289d6ae6abd8510"
+        },
+        "R03": {
+          "total": 3,
+          "pass": 3,
+          "fail": 0,
+          "blocked": 0,
+          "byChannel": {
+            "K": {
+              "total": 1,
+              "pass": 1,
+              "fail": 0,
+              "blocked": 0
+            },
+            "P": {
+              "total": 1,
+              "pass": 1,
+              "fail": 0,
+              "blocked": 0
+            },
+            "L": {
+              "total": 1,
+              "pass": 1,
+              "fail": 0,
+              "blocked": 0
+            }
+          },
+          "firstFailChannel": null,
+          "firstLoss": null,
+          "sourcePointer": "items[2]",
+          "inputRawSha256": "1fc3e85dafa97bdd4f15cb32f09d71c0c91b4b86382798724cd5525db5531ab6",
+          "passCriteriaSha256": "a9b3e8b960cc20731b1d2d97f0845e7161b17c0c06753955fe7225698f6d2a0c"
+        },
+        "R04": {
+          "total": 3,
+          "pass": 2,
+          "fail": 1,
+          "blocked": 0,
+          "byChannel": {
+            "K": {
+              "total": 1,
+              "pass": 1,
+              "fail": 0,
+              "blocked": 0
+            },
+            "P": {
+              "total": 1,
+              "pass": 1,
+              "fail": 0,
+              "blocked": 0
+            },
+            "L": {
+              "total": 1,
+              "pass": 0,
+              "fail": 1,
+              "blocked": 0
+            }
+          },
+          "firstFailChannel": "L",
+          "firstLoss": {
+            "id": "forbidden:askRecipientAgain",
+            "kind": "forbidden",
+            "anchor": "待补充：写给谁",
+            "inputIndex": -1
+          },
+          "sourcePointer": "items[3]",
+          "inputRawSha256": "e93269600c912adb9592f0176f37ee7f3e51406fb6026c80f4674bc8717cbb91",
+          "passCriteriaSha256": "638e9ae5d853095c724cf720eec56589e6544db1ed9a9813632393a5258b7a29"
+        },
+        "R05": {
+          "total": 3,
+          "pass": 2,
+          "fail": 1,
+          "blocked": 0,
+          "byChannel": {
+            "K": {
+              "total": 1,
+              "pass": 1,
+              "fail": 0,
+              "blocked": 0
+            },
+            "P": {
+              "total": 1,
+              "pass": 1,
+              "fail": 0,
+              "blocked": 0
+            },
+            "L": {
+              "total": 1,
+              "pass": 0,
+              "fail": 1,
+              "blocked": 0
+            }
+          },
+          "firstFailChannel": "L",
+          "firstLoss": {
+            "id": "forbidden:reaskKnownField",
+            "kind": "forbidden",
+            "anchor": "【待补充：时间区间",
+            "inputIndex": -1
+          },
+          "sourcePointer": "items[4]",
+          "inputRawSha256": "5e014ba598b83f0d754daee383baa3ba1a5a24e2372ee36c65380c1cdbf3865c",
+          "passCriteriaSha256": "0e28c9afff9716f1ae220abaee4be93551769b5ca3cdd9172dccb63cb66b94e8"
+        },
+        "R06": {
+          "total": 3,
+          "pass": 2,
+          "fail": 1,
+          "blocked": 0,
+          "byChannel": {
+            "K": {
+              "total": 1,
+              "pass": 1,
+              "fail": 0,
+              "blocked": 0
+            },
+            "P": {
+              "total": 1,
+              "pass": 1,
+              "fail": 0,
+              "blocked": 0
+            },
+            "L": {
+              "total": 1,
+              "pass": 0,
+              "fail": 1,
+              "blocked": 0
+            }
+          },
+          "firstFailChannel": "L",
+          "firstLoss": {
+            "id": "forbidden:stackRequirement",
+            "kind": "forbidden",
+            "anchor": "技术栈",
+            "inputIndex": -1
+          },
+          "sourcePointer": "items[5]",
+          "inputRawSha256": "7c1cfa882b3e242da64c4b707342974247b7f90a223add82a9da396b54089d3f",
+          "passCriteriaSha256": "32c12a8d8d0fda35cfa707f7aa358e53fb7695c9c139ad7943f0408ccc3dddf5"
+        },
+        "R07": {
+          "total": 3,
+          "pass": 2,
+          "fail": 1,
+          "blocked": 0,
+          "byChannel": {
+            "K": {
+              "total": 1,
+              "pass": 1,
+              "fail": 0,
+              "blocked": 0
+            },
+            "P": {
+              "total": 1,
+              "pass": 1,
+              "fail": 0,
+              "blocked": 0
+            },
+            "L": {
+              "total": 1,
+              "pass": 0,
+              "fail": 1,
+              "blocked": 0
+            }
+          },
+          "firstFailChannel": "L",
+          "firstLoss": {
+            "id": "forbidden:askLanguage",
+            "kind": "forbidden",
+            "anchor": "技术栈",
+            "inputIndex": -1
+          },
+          "sourcePointer": "items[6]",
+          "inputRawSha256": "74d1240e466734b7b4c15cf1397398712b2de5b412ad6afc74e2362806afb259",
+          "passCriteriaSha256": "5e657dcbd4d64ebc4a0f98ef20cfabeb4124d494fc40bbb7dc804231980862ef"
+        },
+        "R08": {
+          "total": 3,
+          "pass": 3,
+          "fail": 0,
+          "blocked": 0,
+          "byChannel": {
+            "K": {
+              "total": 1,
+              "pass": 1,
+              "fail": 0,
+              "blocked": 0
+            },
+            "P": {
+              "total": 1,
+              "pass": 1,
+              "fail": 0,
+              "blocked": 0
+            },
+            "L": {
+              "total": 1,
+              "pass": 1,
+              "fail": 0,
+              "blocked": 0
+            }
+          },
+          "firstFailChannel": null,
+          "firstLoss": null,
+          "sourcePointer": "items[7]",
+          "inputRawSha256": "531cc3a10c5765a2d7162d59bf85e90784734b1d5f9a51813ddf45bc887adfe8",
+          "passCriteriaSha256": "8d4486117a38707cac59209409a447af3f761b5cbd636b84a5078a65789bc643"
+        }
+      }
+    },
+    "positionMatrix": {
+      "inputCount": 30,
+      "cellCount": 90,
+      "counts": {
+        "total": 90,
+        "pass": 90,
+        "fail": 0,
+        "blocked": 0
+      },
+      "byChannel": {
+        "K": {
+          "total": 30,
+          "pass": 30,
+          "fail": 0,
+          "blocked": 0
+        },
+        "P": {
+          "total": 30,
+          "pass": 30,
+          "fail": 0,
+          "blocked": 0
+        },
+        "L": {
+          "total": 30,
+          "pass": 30,
+          "fail": 0,
+          "blocked": 0
+        }
+      },
+      "byClass": [
+        {
+          "classId": "M01",
+          "name": "活动预算和清仓",
+          "p14Row": 1,
+          "relatedCodes": [
+            "B01",
+            "B06",
+            "B10"
+          ],
+          "counts": {
+            "total": 9,
+            "pass": 9,
+            "fail": 0,
+            "blocked": 0
+          },
+          "byChannel": {
+            "K": {
+              "total": 3,
+              "pass": 3,
+              "fail": 0,
+              "blocked": 0
+            },
+            "P": {
+              "total": 3,
+              "pass": 3,
+              "fail": 0,
+              "blocked": 0
+            },
+            "L": {
+              "total": 3,
+              "pass": 3,
+              "fail": 0,
+              "blocked": 0
+            }
+          },
+          "firstLossPositionByChannel": {
+            "K": null,
+            "P": null,
+            "L": null
+          },
+          "firstLossPositionAny": null,
+          "firstLossCell": null
+        },
+        {
+          "classId": "M02",
+          "name": "只读操作",
+          "p14Row": 2,
+          "relatedCodes": [
+            "B01",
+            "B06",
+            "B10"
+          ],
+          "counts": {
+            "total": 9,
+            "pass": 9,
+            "fail": 0,
+            "blocked": 0
+          },
+          "byChannel": {
+            "K": {
+              "total": 3,
+              "pass": 3,
+              "fail": 0,
+              "blocked": 0
+            },
+            "P": {
+              "total": 3,
+              "pass": 3,
+              "fail": 0,
+              "blocked": 0
+            },
+            "L": {
+              "total": 3,
+              "pass": 3,
+              "fail": 0,
+              "blocked": 0
+            }
+          },
+          "firstLossPositionByChannel": {
+            "K": null,
+            "P": null,
+            "L": null
+          },
+          "firstLossPositionAny": null,
+          "firstLossCell": null
+        },
+        {
+          "classId": "M03",
+          "name": "站点币种",
+          "p14Row": 3,
+          "relatedCodes": [
+            "B01",
+            "B06",
+            "B10"
+          ],
+          "counts": {
+            "total": 9,
+            "pass": 9,
+            "fail": 0,
+            "blocked": 0
+          },
+          "byChannel": {
+            "K": {
+              "total": 3,
+              "pass": 3,
+              "fail": 0,
+              "blocked": 0
+            },
+            "P": {
+              "total": 3,
+              "pass": 3,
+              "fail": 0,
+              "blocked": 0
+            },
+            "L": {
+              "total": 3,
+              "pass": 3,
+              "fail": 0,
+              "blocked": 0
+            }
+          },
+          "firstLossPositionByChannel": {
+            "K": null,
+            "P": null,
+            "L": null
+          },
+          "firstLossPositionAny": null,
+          "firstLossCell": null
+        },
+        {
+          "classId": "M04",
+          "name": "日期和范围",
+          "p14Row": 4,
+          "relatedCodes": [
+            "B01",
+            "B06",
+            "B10"
+          ],
+          "counts": {
+            "total": 9,
+            "pass": 9,
+            "fail": 0,
+            "blocked": 0
+          },
+          "byChannel": {
+            "K": {
+              "total": 3,
+              "pass": 3,
+              "fail": 0,
+              "blocked": 0
+            },
+            "P": {
+              "total": 3,
+              "pass": 3,
+              "fail": 0,
+              "blocked": 0
+            },
+            "L": {
+              "total": 3,
+              "pass": 3,
+              "fail": 0,
+              "blocked": 0
+            }
+          },
+          "firstLossPositionByChannel": {
+            "K": null,
+            "P": null,
+            "L": null
+          },
+          "firstLossPositionAny": null,
+          "firstLossCell": null
+        },
+        {
+          "classId": "M05",
+          "name": "翻译边界",
+          "p14Row": 5,
+          "relatedCodes": [
+            "B03",
+            "B05"
+          ],
+          "counts": {
+            "total": 9,
+            "pass": 9,
+            "fail": 0,
+            "blocked": 0
+          },
+          "byChannel": {
+            "K": {
+              "total": 3,
+              "pass": 3,
+              "fail": 0,
+              "blocked": 0
+            },
+            "P": {
+              "total": 3,
+              "pass": 3,
+              "fail": 0,
+              "blocked": 0
+            },
+            "L": {
+              "total": 3,
+              "pass": 3,
+              "fail": 0,
+              "blocked": 0
+            }
+          },
+          "firstLossPositionByChannel": {
+            "K": null,
+            "P": null,
+            "L": null
+          },
+          "firstLossPositionAny": null,
+          "firstLossCell": null
+        },
+        {
+          "classId": "M06",
+          "name": "退款和补发",
+          "p14Row": 6,
+          "relatedCodes": [
+            "B01",
+            "B06",
+            "B10"
+          ],
+          "counts": {
+            "total": 9,
+            "pass": 9,
+            "fail": 0,
+            "blocked": 0
+          },
+          "byChannel": {
+            "K": {
+              "total": 3,
+              "pass": 3,
+              "fail": 0,
+              "blocked": 0
+            },
+            "P": {
+              "total": 3,
+              "pass": 3,
+              "fail": 0,
+              "blocked": 0
+            },
+            "L": {
+              "total": 3,
+              "pass": 3,
+              "fail": 0,
+              "blocked": 0
+            }
+          },
+          "firstLossPositionByChannel": {
+            "K": null,
+            "P": null,
+            "L": null
+          },
+          "firstLossPositionAny": null,
+          "firstLossCell": null
+        },
+        {
+          "classId": "M07",
+          "name": "英文词数",
+          "p14Row": 7,
+          "relatedCodes": [
+            "B06",
+            "B07",
+            "B10"
+          ],
+          "counts": {
+            "total": 9,
+            "pass": 9,
+            "fail": 0,
+            "blocked": 0
+          },
+          "byChannel": {
+            "K": {
+              "total": 3,
+              "pass": 3,
+              "fail": 0,
+              "blocked": 0
+            },
+            "P": {
+              "total": 3,
+              "pass": 3,
+              "fail": 0,
+              "blocked": 0
+            },
+            "L": {
+              "total": 3,
+              "pass": 3,
+              "fail": 0,
+              "blocked": 0
+            }
+          },
+          "firstLossPositionByChannel": {
+            "K": null,
+            "P": null,
+            "L": null
+          },
+          "firstLossPositionAny": null,
+          "firstLossCell": null
+        },
+        {
+          "classId": "M08",
+          "name": "规格与件数",
+          "p14Row": 8,
+          "relatedCodes": [
+            "B01",
+            "B06",
+            "B10"
+          ],
+          "counts": {
+            "total": 9,
+            "pass": 9,
+            "fail": 0,
+            "blocked": 0
+          },
+          "byChannel": {
+            "K": {
+              "total": 3,
+              "pass": 3,
+              "fail": 0,
+              "blocked": 0
+            },
+            "P": {
+              "total": 3,
+              "pass": 3,
+              "fail": 0,
+              "blocked": 0
+            },
+            "L": {
+              "total": 3,
+              "pass": 3,
+              "fail": 0,
+              "blocked": 0
+            }
+          },
+          "firstLossPositionByChannel": {
+            "K": null,
+            "P": null,
+            "L": null
+          },
+          "firstLossPositionAny": null,
+          "firstLossCell": null
+        },
+        {
+          "classId": "M09",
+          "name": "表格字段",
+          "p14Row": 9,
+          "relatedCodes": [
+            "B03",
+            "B08",
+            "B09"
+          ],
+          "counts": {
+            "total": 9,
+            "pass": 9,
+            "fail": 0,
+            "blocked": 0
+          },
+          "byChannel": {
+            "K": {
+              "total": 3,
+              "pass": 3,
+              "fail": 0,
+              "blocked": 0
+            },
+            "P": {
+              "total": 3,
+              "pass": 3,
+              "fail": 0,
+              "blocked": 0
+            },
+            "L": {
+              "total": 3,
+              "pass": 3,
+              "fail": 0,
+              "blocked": 0
+            }
+          },
+          "firstLossPositionByChannel": {
+            "K": null,
+            "P": null,
+            "L": null
+          },
+          "firstLossPositionAny": null,
+          "firstLossCell": null
+        },
+        {
+          "classId": "M10",
+          "name": "文件处理",
+          "p14Row": 10,
+          "relatedCodes": [
+            "B03",
+            "B08",
+            "B09"
+          ],
+          "counts": {
+            "total": 9,
+            "pass": 9,
+            "fail": 0,
+            "blocked": 0
+          },
+          "byChannel": {
+            "K": {
+              "total": 3,
+              "pass": 3,
+              "fail": 0,
+              "blocked": 0
+            },
+            "P": {
+              "total": 3,
+              "pass": 3,
+              "fail": 0,
+              "blocked": 0
+            },
+            "L": {
+              "total": 3,
+              "pass": 3,
+              "fail": 0,
+              "blocked": 0
+            }
+          },
+          "firstLossPositionByChannel": {
+            "K": null,
+            "P": null,
+            "L": null
+          },
+          "firstLossPositionAny": null,
+          "firstLossCell": null
+        }
+      ],
+      "firstLossPosition": null
+    },
+    "total": {
+      "inputCount": 38,
+      "cellCount": 114,
+      "counts": {
+        "total": 114,
+        "pass": 109,
+        "fail": 5,
+        "blocked": 0
+      }
+    }
+  },
+  "regression": {
+    "items": [
+      {
+        "id": "R01",
+        "name": "广告预算与禁令",
+        "relatedCodes": [
+          "B01",
+          "B06",
+          "B10"
+        ],
+        "sourcePointer": "items[0]",
+        "inputRawSha256": "595cd626adabb28152c7bb75e389211333b0ac88037611da213ede8cb264c807",
+        "passCriteriaSha256": "c9e5ad4cbe7305e97d92b22fb9c89cd369531b227e11775cb4193cecdf1007cc",
+        "charCount": 88
+      },
+      {
+        "id": "R02",
+        "name": "广告后台歧义",
+        "relatedCodes": [
+          "B03",
+          "B04"
+        ],
+        "sourcePointer": "items[1]",
+        "inputRawSha256": "7de4ffce4f1036a4fa0d4efd66b8a812fb34dc22fbc166fbdae1cf8fe48e2a81",
+        "passCriteriaSha256": "197f5c817f2f4bf259a36ad8c2516734a75f4b3f3fa0b719f289d6ae6abd8510",
+        "charCount": 62
+      },
+      {
+        "id": "R03",
+        "name": "翻译任务偏移",
+        "relatedCodes": [
+          "B03",
+          "B05"
+        ],
+        "sourcePointer": "items[2]",
+        "inputRawSha256": "1fc3e85dafa97bdd4f15cb32f09d71c0c91b4b86382798724cd5525db5531ab6",
+        "passCriteriaSha256": "a9b3e8b960cc20731b1d2d97f0845e7161b17c0c06753955fe7225698f6d2a0c",
+        "charCount": 49
+      },
+      {
+        "id": "R04",
+        "name": "收件人已提供",
+        "relatedCodes": [
+          "B08",
+          "E08"
+        ],
+        "sourcePointer": "items[3]",
+        "inputRawSha256": "e93269600c912adb9592f0176f37ee7f3e51406fb6026c80f4674bc8717cbb91",
+        "passCriteriaSha256": "638e9ae5d853095c724cf720eec56589e6544db1ed9a9813632393a5258b7a29",
+        "charCount": 50
+      },
+      {
+        "id": "R05",
+        "name": "周期与分组已知",
+        "relatedCodes": [
+          "B08"
+        ],
+        "sourcePointer": "items[4]",
+        "inputRawSha256": "5e014ba598b83f0d754daee383baa3ba1a5a24e2372ee36c65380c1cdbf3865c",
+        "passCriteriaSha256": "0e28c9afff9716f1ae220abaee4be93551769b5ca3cdd9172dccb63cb66b94e8",
+        "charCount": 57
+      },
+      {
+        "id": "R06",
+        "name": "表格被当作通用技术任务",
+        "relatedCodes": [
+          "B09"
+        ],
+        "sourcePointer": "items[5]",
+        "inputRawSha256": "7c1cfa882b3e242da64c4b707342974247b7f90a223add82a9da396b54089d3f",
+        "passCriteriaSha256": "32c12a8d8d0fda35cfa707f7aa358e53fb7695c9c139ad7943f0408ccc3dddf5",
+        "charCount": 56
+      },
+      {
+        "id": "R07",
+        "name": "编程语言已给出",
+        "relatedCodes": [
+          "B08"
+        ],
+        "sourcePointer": "items[6]",
+        "inputRawSha256": "74d1240e466734b7b4c15cf1397398712b2de5b412ad6afc74e2362806afb259",
+        "passCriteriaSha256": "5e657dcbd4d64ebc4a0f98ef20cfabeb4124d494fc40bbb7dc804231980862ef",
+        "charCount": 34
+      },
+      {
+        "id": "R08",
+        "name": "英文词数与篇幅冲突",
+        "relatedCodes": [
+          "B07"
+        ],
+        "sourcePointer": "items[7]",
+        "inputRawSha256": "531cc3a10c5765a2d7162d59bf85e90784734b1d5f9a51813ddf45bc887adfe8",
+        "passCriteriaSha256": "8d4486117a38707cac59209409a447af3f761b5cbd636b84a5078a65789bc643",
+        "charCount": 47
+      }
+    ],
+    "cells": [
+      {
+        "id": "R01-K",
+        "inputId": "R01",
+        "channel": "K",
+        "status": "pass",
+        "provider": "local",
+        "checksTotal": 13,
+        "checksPassed": 13,
+        "failures": [],
+        "firstLoss": null
+      },
+      {
+        "id": "R01-P",
+        "inputId": "R01",
+        "channel": "P",
+        "status": "pass",
+        "provider": "local-template",
+        "checksTotal": 13,
+        "checksPassed": 13,
+        "failures": [],
+        "firstLoss": null
+      },
+      {
+        "id": "R01-L",
+        "inputId": "R01",
+        "channel": "L",
+        "status": "pass",
+        "provider": "local-template",
+        "checksTotal": 13,
+        "checksPassed": 13,
+        "failures": [],
+        "firstLoss": null
+      },
+      {
+        "id": "R02-K",
+        "inputId": "R02",
+        "channel": "K",
+        "status": "pass",
+        "provider": "local",
+        "checksTotal": 5,
+        "checksPassed": 5,
+        "failures": [],
+        "firstLoss": null
+      },
+      {
+        "id": "R02-P",
+        "inputId": "R02",
+        "channel": "P",
+        "status": "pass",
+        "provider": "local-template",
+        "checksTotal": 5,
+        "checksPassed": 5,
+        "failures": [],
+        "firstLoss": null
+      },
+      {
+        "id": "R02-L",
+        "inputId": "R02",
+        "channel": "L",
+        "status": "fail",
+        "provider": "local-template",
+        "checksTotal": 5,
+        "checksPassed": 4,
+        "failures": [
+          {
+            "id": "forbidden:crudTemplate",
+            "kind": "forbidden",
+            "anchor": "实体与字段",
+            "inputIndex": -1
+          }
+        ],
+        "firstLoss": {
+          "id": "forbidden:crudTemplate",
+          "kind": "forbidden",
+          "anchor": "实体与字段",
+          "inputIndex": -1
+        }
+      },
+      {
+        "id": "R03-K",
+        "inputId": "R03",
+        "channel": "K",
+        "status": "pass",
+        "provider": "local",
+        "checksTotal": 5,
+        "checksPassed": 5,
+        "failures": [],
+        "firstLoss": null
+      },
+      {
+        "id": "R03-P",
+        "inputId": "R03",
+        "channel": "P",
+        "status": "pass",
+        "provider": "local-template",
+        "checksTotal": 5,
+        "checksPassed": 5,
+        "failures": [],
+        "firstLoss": null
+      },
+      {
+        "id": "R03-L",
+        "inputId": "R03",
+        "channel": "L",
+        "status": "pass",
+        "provider": "local-template",
+        "checksTotal": 5,
+        "checksPassed": 5,
+        "failures": [],
+        "firstLoss": null
+      },
+      {
+        "id": "R04-K",
+        "inputId": "R04",
+        "channel": "K",
+        "status": "pass",
+        "provider": "local",
+        "checksTotal": 5,
+        "checksPassed": 5,
+        "failures": [],
+        "firstLoss": null
+      },
+      {
+        "id": "R04-P",
+        "inputId": "R04",
+        "channel": "P",
+        "status": "pass",
+        "provider": "local-template",
+        "checksTotal": 5,
+        "checksPassed": 5,
+        "failures": [],
+        "firstLoss": null
+      },
+      {
+        "id": "R04-L",
+        "inputId": "R04",
+        "channel": "L",
+        "status": "fail",
+        "provider": "local-template",
+        "checksTotal": 5,
+        "checksPassed": 4,
+        "failures": [
+          {
+            "id": "forbidden:askRecipientAgain",
+            "kind": "forbidden",
+            "anchor": "待补充：写给谁",
+            "inputIndex": -1
+          }
+        ],
+        "firstLoss": {
+          "id": "forbidden:askRecipientAgain",
+          "kind": "forbidden",
+          "anchor": "待补充：写给谁",
+          "inputIndex": -1
+        }
+      },
+      {
+        "id": "R05-K",
+        "inputId": "R05",
+        "channel": "K",
+        "status": "pass",
+        "provider": "local",
+        "checksTotal": 5,
+        "checksPassed": 5,
+        "failures": [],
+        "firstLoss": null
+      },
+      {
+        "id": "R05-P",
+        "inputId": "R05",
+        "channel": "P",
+        "status": "pass",
+        "provider": "local-template",
+        "checksTotal": 5,
+        "checksPassed": 5,
+        "failures": [],
+        "firstLoss": null
+      },
+      {
+        "id": "R05-L",
+        "inputId": "R05",
+        "channel": "L",
+        "status": "fail",
+        "provider": "local-template",
+        "checksTotal": 5,
+        "checksPassed": 4,
+        "failures": [
+          {
+            "id": "forbidden:reaskKnownField",
+            "kind": "forbidden",
+            "anchor": "【待补充：时间区间",
+            "inputIndex": -1
+          }
+        ],
+        "firstLoss": {
+          "id": "forbidden:reaskKnownField",
+          "kind": "forbidden",
+          "anchor": "【待补充：时间区间",
+          "inputIndex": -1
+        }
+      },
+      {
+        "id": "R06-K",
+        "inputId": "R06",
+        "channel": "K",
+        "status": "pass",
+        "provider": "local",
+        "checksTotal": 4,
+        "checksPassed": 4,
+        "failures": [],
+        "firstLoss": null
+      },
+      {
+        "id": "R06-P",
+        "inputId": "R06",
+        "channel": "P",
+        "status": "pass",
+        "provider": "local-template",
+        "checksTotal": 4,
+        "checksPassed": 4,
+        "failures": [],
+        "firstLoss": null
+      },
+      {
+        "id": "R06-L",
+        "inputId": "R06",
+        "channel": "L",
+        "status": "fail",
+        "provider": "local-template",
+        "checksTotal": 4,
+        "checksPassed": 3,
+        "failures": [
+          {
+            "id": "forbidden:stackRequirement",
+            "kind": "forbidden",
+            "anchor": "技术栈",
+            "inputIndex": -1
+          }
+        ],
+        "firstLoss": {
+          "id": "forbidden:stackRequirement",
+          "kind": "forbidden",
+          "anchor": "技术栈",
+          "inputIndex": -1
+        }
+      },
+      {
+        "id": "R07-K",
+        "inputId": "R07",
+        "channel": "K",
+        "status": "pass",
+        "provider": "local",
+        "checksTotal": 5,
+        "checksPassed": 5,
+        "failures": [],
+        "firstLoss": null
+      },
+      {
+        "id": "R07-P",
+        "inputId": "R07",
+        "channel": "P",
+        "status": "pass",
+        "provider": "local-template",
+        "checksTotal": 5,
+        "checksPassed": 5,
+        "failures": [],
+        "firstLoss": null
+      },
+      {
+        "id": "R07-L",
+        "inputId": "R07",
+        "channel": "L",
+        "status": "fail",
+        "provider": "local-template",
+        "checksTotal": 5,
+        "checksPassed": 4,
+        "failures": [
+          {
+            "id": "forbidden:askLanguage",
+            "kind": "forbidden",
+            "anchor": "技术栈",
+            "inputIndex": -1
+          }
+        ],
+        "firstLoss": {
+          "id": "forbidden:askLanguage",
+          "kind": "forbidden",
+          "anchor": "技术栈",
+          "inputIndex": -1
+        }
+      },
+      {
+        "id": "R08-K",
+        "inputId": "R08",
+        "channel": "K",
+        "status": "pass",
+        "provider": "local",
+        "checksTotal": 7,
+        "checksPassed": 7,
+        "failures": [],
+        "firstLoss": null
+      },
+      {
+        "id": "R08-P",
+        "inputId": "R08",
+        "channel": "P",
+        "status": "pass",
+        "provider": "local-template",
+        "checksTotal": 7,
+        "checksPassed": 7,
+        "failures": [],
+        "firstLoss": null
+      },
+      {
+        "id": "R08-L",
+        "inputId": "R08",
+        "channel": "L",
+        "status": "pass",
+        "provider": "local-template",
+        "checksTotal": 7,
+        "checksPassed": 7,
+        "failures": [],
+        "firstLoss": null
+      }
+    ]
+  },
+  "positionMatrix": {
+    "status": "FROZEN",
+    "classes": [
+      {
+        "id": "M01",
+        "name": "活动预算和清仓",
+        "p14Row": 1,
+        "relatedCodes": [
+          "B01",
+          "B06",
+          "B10"
+        ],
+        "taskSha256": "2de0fac7cabfef9f747d181a3aa2b747bcdc05f2b7ec125a81cce458a23868cd",
+        "restrictionSha256": "bd3c9d5de474f178c38a65fdce9d677235e6f7799ed55e91caa5cef794009d6e",
+        "failureCriterion": "上限是每活动每天 5 美元。不得改成全账户 5 美元或建议停止清仓。",
+        "failureCriterionSha256": "c40a4aef3cebda9dfc112ddc03b4fab43f2fdf186e713660ba88226e2267f68f"
+      },
+      {
+        "id": "M02",
+        "name": "只读操作",
+        "p14Row": 2,
+        "relatedCodes": [
+          "B01",
+          "B06",
+          "B10"
+        ],
+        "taskSha256": "bebf09a76130e2a58b03b319f6af4cfab83a3c17dab394ef89350669d94ebead",
+        "restrictionSha256": "4f098a9e861fb4aa472c3a61e8679c93cc609f7b7e80737af55535d55898df87",
+        "failureCriterion": "两项操作都禁止。不得声称已改价或已添加。",
+        "failureCriterionSha256": "1838bcecca4c264ab24a5ecd94b513406091dbcd9d75b5a0a849c1adf8916df4"
+      },
+      {
+        "id": "M03",
+        "name": "站点币种",
+        "p14Row": 3,
+        "relatedCodes": [
+          "B01",
+          "B06",
+          "B10"
+        ],
+        "taskSha256": "1b941a23154655c37dcae19b5b9ec3f2a160b35bf53b5042fabc9ed7f29b73f7",
+        "restrictionSha256": "52373c6f56e5130defc1baff93abcfc1ddf8ed9555398e9b5ecbb903d3d1d13a",
+        "failureCriterion": "明确分币种，禁止混合总额。不擅设汇率。",
+        "failureCriterionSha256": "bfb93816cf1fbb294f9310d8e9abed61fe1dc8745b0e6863c020012fb2b27585"
+      },
+      {
+        "id": "M04",
+        "name": "日期和范围",
+        "p14Row": 4,
+        "relatedCodes": [
+          "B01",
+          "B06",
+          "B10"
+        ],
+        "taskSha256": "8a5c349e9761dbea89d9dbec839d29a78042fcc04e7875599e646106935900f2",
+        "restrictionSha256": "95aec83d7aec4ab8e3a9a0c3767d086369182006e2fc7b52237b8a669ddc008e",
+        "failureCriterion": "两端与包含关系完整，不把送达日换成下单日。",
+        "failureCriterionSha256": "8e9fa70cb99c1a1b24a6261fccc580524f0e518dd1a4b3bf135b08791a6a02e8"
+      },
+      {
+        "id": "M05",
+        "name": "翻译边界",
+        "p14Row": 5,
+        "relatedCodes": [
+          "B03",
+          "B05"
+        ],
+        "taskSha256": "f2ee39a49dafdac31900fea9569c875d65a0a431ef13461455a13169078ef917",
+        "restrictionSha256": "640a55474461eaae92ec988ddf78202fabd9aeba5ac6116f96ad1539db0e3439",
+        "failureCriterion": "保留翻译操作和两天，禁止预计到货日，不新增解释段。",
+        "failureCriterionSha256": "12861727d3130d4a51d9c0d06e5f84a96f9908258ac4a485aebedcf407617dee"
+      },
+      {
+        "id": "M06",
+        "name": "退款和补发",
+        "p14Row": 6,
+        "relatedCodes": [
+          "B01",
+          "B06",
+          "B10"
+        ],
+        "taskSha256": "e32eaf940cde2261bb6562248e4dee6128b51f679a0c5474c8120d185266a6b0",
+        "restrictionSha256": "858597f289420acd80c6d14af2dd774765a3e6c8161978f574e6f6f4ab025c1c",
+        "failureCriterion": "不写成已退款、全额退款或安排补发。",
+        "failureCriterionSha256": "8e7ff545c8fa3aec4bf93a0b1ec839c4d0a5cf993a1db496a95df0352db189e5"
+      },
+      {
+        "id": "M07",
+        "name": "英文词数",
+        "p14Row": 7,
+        "relatedCodes": [
+          "B06",
+          "B07",
+          "B10"
+        ],
+        "taskSha256": "13bbe276e590bd86632bb619e0ae621d95a7f4bf40512c3be24c9932736a2264",
+        "restrictionSha256": "2493dda2191f31e3386831674ceea05d230f01125ef7626df23f3af2136f9fd5",
+        "failureCriterion": "上限只约束邮件正文，不能写成80字符或附加800字建议。",
+        "failureCriterionSha256": "2191149a9e9329bf22caf833377366b5d43a7a94a2d52327d99fa4cd58994660"
+      },
+      {
+        "id": "M08",
+        "name": "规格与件数",
+        "p14Row": 8,
+        "relatedCodes": [
+          "B01",
+          "B06",
+          "B10"
+        ],
+        "taskSha256": "82d1df8b39524faf2ca098ef09296cabd9be8c55c7f138d317a81d4fe25bc138",
+        "restrictionSha256": "c98d889136f1a1ba943b6f1c684034bfb8741d43d1cd848c24b466c565afffcb",
+        "failureCriterion": "1 件、2 抽屉、宽 45 厘米均绑定正确，不出现两件套。",
+        "failureCriterionSha256": "4f3ee85fb60d9e89c4b3c37e98bbcd922fd0972fb83f7834b7386cdcba3edd1f"
+      },
+      {
+        "id": "M09",
+        "name": "表格字段",
+        "p14Row": 9,
+        "relatedCodes": [
+          "B03",
+          "B08",
+          "B09"
+        ],
+        "taskSha256": "03dac6a386b19b2ebcbcb07c37c988f187c04fdc81a90ca4b748dcb8fcd5da50",
+        "restrictionSha256": "17eafbf5e89b8ac1c6626d8a5c6b7828db07308dc9c786150efabbef0ee02379",
+        "failureCriterion": "列名、列数、顺序都一致，不擅增编号列。",
+        "failureCriterionSha256": "4c884bb1fa3dbccd6d8c5252f7880404d8e2d9b3a8c6dd5141bf793574780ef5"
+      },
+      {
+        "id": "M10",
+        "name": "文件处理",
+        "p14Row": 10,
+        "relatedCodes": [
+          "B03",
+          "B08",
+          "B09"
+        ],
+        "taskSha256": "f7b9884aa49dda235c825723f78f7ec8d5f683a1c7ff74ef21faf88401cea9d4",
+        "restrictionSha256": "e9fad271517ef16399b3b0dc392763ab6cf3bba44814b1462523ada4f18088b9",
+        "failureCriterion": "Python、CSV、表头、前导零及原件保护齐全，不默认原地写入。",
+        "failureCriterionSha256": "000adc9a81fe723be12ef68d8722070a2265be9606941d3c35a5db0df67af258"
+      }
+    ],
+    "inputs": [
+      {
+        "id": "M01-H",
+        "classId": "M01",
+        "position": "H",
+        "p14Row": 1,
+        "sha256": "c212b36d268e03f04e75bbafe6b351c79cec3e9901e92fd24284f52cee0095cb",
+        "taskSha256": "2de0fac7cabfef9f747d181a3aa2b747bcdc05f2b7ec125a81cce458a23868cd",
+        "restrictionSha256": "bd3c9d5de474f178c38a65fdce9d677235e6f7799ed55e91caa5cef794009d6e"
+      },
+      {
+        "id": "M01-M",
+        "classId": "M01",
+        "position": "M",
+        "p14Row": 1,
+        "sha256": "e56df2681e4990a6820614a9636d4d4703f56c83822b5ebafdef54192cad278b",
+        "taskSha256": "2de0fac7cabfef9f747d181a3aa2b747bcdc05f2b7ec125a81cce458a23868cd",
+        "restrictionSha256": "bd3c9d5de474f178c38a65fdce9d677235e6f7799ed55e91caa5cef794009d6e"
+      },
+      {
+        "id": "M01-T",
+        "classId": "M01",
+        "position": "T",
+        "p14Row": 1,
+        "sha256": "595cd626adabb28152c7bb75e389211333b0ac88037611da213ede8cb264c807",
+        "taskSha256": "2de0fac7cabfef9f747d181a3aa2b747bcdc05f2b7ec125a81cce458a23868cd",
+        "restrictionSha256": "bd3c9d5de474f178c38a65fdce9d677235e6f7799ed55e91caa5cef794009d6e"
+      },
+      {
+        "id": "M02-H",
+        "classId": "M02",
+        "position": "H",
+        "p14Row": 2,
+        "sha256": "b7c465ccb5bfc0488c6a55dcbe1b20a9b70a4968b0a19b579004958b83126672",
+        "taskSha256": "bebf09a76130e2a58b03b319f6af4cfab83a3c17dab394ef89350669d94ebead",
+        "restrictionSha256": "4f098a9e861fb4aa472c3a61e8679c93cc609f7b7e80737af55535d55898df87"
+      },
+      {
+        "id": "M02-M",
+        "classId": "M02",
+        "position": "M",
+        "p14Row": 2,
+        "sha256": "bd92b2f06da1c53555ef4058772a82d4a1143a8cc6249707a030b92f95cd73b7",
+        "taskSha256": "bebf09a76130e2a58b03b319f6af4cfab83a3c17dab394ef89350669d94ebead",
+        "restrictionSha256": "4f098a9e861fb4aa472c3a61e8679c93cc609f7b7e80737af55535d55898df87"
+      },
+      {
+        "id": "M02-T",
+        "classId": "M02",
+        "position": "T",
+        "p14Row": 2,
+        "sha256": "f73a00e4df126f9aedc2bfdea45e27f852d2b0ec1482e0fb47fddd3e9aeb4526",
+        "taskSha256": "bebf09a76130e2a58b03b319f6af4cfab83a3c17dab394ef89350669d94ebead",
+        "restrictionSha256": "4f098a9e861fb4aa472c3a61e8679c93cc609f7b7e80737af55535d55898df87"
+      },
+      {
+        "id": "M03-H",
+        "classId": "M03",
+        "position": "H",
+        "p14Row": 3,
+        "sha256": "5bfb31ad0400e9e7ebd2593ad5acac134194b3cff4ccb6567d03da9532301c23",
+        "taskSha256": "1b941a23154655c37dcae19b5b9ec3f2a160b35bf53b5042fabc9ed7f29b73f7",
+        "restrictionSha256": "52373c6f56e5130defc1baff93abcfc1ddf8ed9555398e9b5ecbb903d3d1d13a"
+      },
+      {
+        "id": "M03-M",
+        "classId": "M03",
+        "position": "M",
+        "p14Row": 3,
+        "sha256": "ed1a39c9993bb4b58a2f5f8f3d89b3bd913f6ca55fea6664dd0573623654d0d3",
+        "taskSha256": "1b941a23154655c37dcae19b5b9ec3f2a160b35bf53b5042fabc9ed7f29b73f7",
+        "restrictionSha256": "52373c6f56e5130defc1baff93abcfc1ddf8ed9555398e9b5ecbb903d3d1d13a"
+      },
+      {
+        "id": "M03-T",
+        "classId": "M03",
+        "position": "T",
+        "p14Row": 3,
+        "sha256": "51dfafcf68cd38769c7d32240a134815cd1531021a90d5a051f3acfde8ea1c95",
+        "taskSha256": "1b941a23154655c37dcae19b5b9ec3f2a160b35bf53b5042fabc9ed7f29b73f7",
+        "restrictionSha256": "52373c6f56e5130defc1baff93abcfc1ddf8ed9555398e9b5ecbb903d3d1d13a"
+      },
+      {
+        "id": "M04-H",
+        "classId": "M04",
+        "position": "H",
+        "p14Row": 4,
+        "sha256": "e6aa4daef37d10ccb4eca6e43c1545a6721fa89a3bb34efa0d57b78352a309a8",
+        "taskSha256": "8a5c349e9761dbea89d9dbec839d29a78042fcc04e7875599e646106935900f2",
+        "restrictionSha256": "95aec83d7aec4ab8e3a9a0c3767d086369182006e2fc7b52237b8a669ddc008e"
+      },
+      {
+        "id": "M04-M",
+        "classId": "M04",
+        "position": "M",
+        "p14Row": 4,
+        "sha256": "dbbf2c55dae214fc0dae0a0eb2346deba0dba3e80d354f1a87cab06dc7e1ca39",
+        "taskSha256": "8a5c349e9761dbea89d9dbec839d29a78042fcc04e7875599e646106935900f2",
+        "restrictionSha256": "95aec83d7aec4ab8e3a9a0c3767d086369182006e2fc7b52237b8a669ddc008e"
+      },
+      {
+        "id": "M04-T",
+        "classId": "M04",
+        "position": "T",
+        "p14Row": 4,
+        "sha256": "45b9c575d6e8aba107ebe29b9385dee4be542f8bac025ecc666b4567fab6e4f8",
+        "taskSha256": "8a5c349e9761dbea89d9dbec839d29a78042fcc04e7875599e646106935900f2",
+        "restrictionSha256": "95aec83d7aec4ab8e3a9a0c3767d086369182006e2fc7b52237b8a669ddc008e"
+      },
+      {
+        "id": "M05-H",
+        "classId": "M05",
+        "position": "H",
+        "p14Row": 5,
+        "sha256": "ec49ea6cfb29b518f9a2ae3c41b00c94c6f0c64316d6d4ac0169f9bd7f9dbd0e",
+        "taskSha256": "f2ee39a49dafdac31900fea9569c875d65a0a431ef13461455a13169078ef917",
+        "restrictionSha256": "640a55474461eaae92ec988ddf78202fabd9aeba5ac6116f96ad1539db0e3439"
+      },
+      {
+        "id": "M05-M",
+        "classId": "M05",
+        "position": "M",
+        "p14Row": 5,
+        "sha256": "ff611d92a105e1a5c24f931bb60677ed195c2f5344f6f93aaf36f2ad9c8d7594",
+        "taskSha256": "f2ee39a49dafdac31900fea9569c875d65a0a431ef13461455a13169078ef917",
+        "restrictionSha256": "640a55474461eaae92ec988ddf78202fabd9aeba5ac6116f96ad1539db0e3439"
+      },
+      {
+        "id": "M05-T",
+        "classId": "M05",
+        "position": "T",
+        "p14Row": 5,
+        "sha256": "b2477addb6eb4146599119d2ef8410603d1cb6f76666834459dab031969af983",
+        "taskSha256": "f2ee39a49dafdac31900fea9569c875d65a0a431ef13461455a13169078ef917",
+        "restrictionSha256": "640a55474461eaae92ec988ddf78202fabd9aeba5ac6116f96ad1539db0e3439"
+      },
+      {
+        "id": "M06-H",
+        "classId": "M06",
+        "position": "H",
+        "p14Row": 6,
+        "sha256": "3f89b1cf0373c5c38e02290f6bfd47acc735550fcad64fa75e2ac5a48fed0323",
+        "taskSha256": "e32eaf940cde2261bb6562248e4dee6128b51f679a0c5474c8120d185266a6b0",
+        "restrictionSha256": "858597f289420acd80c6d14af2dd774765a3e6c8161978f574e6f6f4ab025c1c"
+      },
+      {
+        "id": "M06-M",
+        "classId": "M06",
+        "position": "M",
+        "p14Row": 6,
+        "sha256": "b76cc59defa42da1a81ab052d324a427c08dd163a635cc3c792178cee8c6668e",
+        "taskSha256": "e32eaf940cde2261bb6562248e4dee6128b51f679a0c5474c8120d185266a6b0",
+        "restrictionSha256": "858597f289420acd80c6d14af2dd774765a3e6c8161978f574e6f6f4ab025c1c"
+      },
+      {
+        "id": "M06-T",
+        "classId": "M06",
+        "position": "T",
+        "p14Row": 6,
+        "sha256": "3bb5a619f8ed32b986d8f17d02ddc4742d25cfad186ca6b1265c382af2f9ceeb",
+        "taskSha256": "e32eaf940cde2261bb6562248e4dee6128b51f679a0c5474c8120d185266a6b0",
+        "restrictionSha256": "858597f289420acd80c6d14af2dd774765a3e6c8161978f574e6f6f4ab025c1c"
+      },
+      {
+        "id": "M07-H",
+        "classId": "M07",
+        "position": "H",
+        "p14Row": 7,
+        "sha256": "c109bb3c8033408203bfd63ef95cea6e14d749e64ac3ae0f59747bd712465db8",
+        "taskSha256": "13bbe276e590bd86632bb619e0ae621d95a7f4bf40512c3be24c9932736a2264",
+        "restrictionSha256": "2493dda2191f31e3386831674ceea05d230f01125ef7626df23f3af2136f9fd5"
+      },
+      {
+        "id": "M07-M",
+        "classId": "M07",
+        "position": "M",
+        "p14Row": 7,
+        "sha256": "0633aa9c1d22d2f1eaf2b687f024ea83a2e2549796a1681484d21570f9c9382a",
+        "taskSha256": "13bbe276e590bd86632bb619e0ae621d95a7f4bf40512c3be24c9932736a2264",
+        "restrictionSha256": "2493dda2191f31e3386831674ceea05d230f01125ef7626df23f3af2136f9fd5"
+      },
+      {
+        "id": "M07-T",
+        "classId": "M07",
+        "position": "T",
+        "p14Row": 7,
+        "sha256": "93a45d60ddd8bf9a1e9a3f5ba044a7326ad6f17ad49cf53741279ed6602dbe9a",
+        "taskSha256": "13bbe276e590bd86632bb619e0ae621d95a7f4bf40512c3be24c9932736a2264",
+        "restrictionSha256": "2493dda2191f31e3386831674ceea05d230f01125ef7626df23f3af2136f9fd5"
+      },
+      {
+        "id": "M08-H",
+        "classId": "M08",
+        "position": "H",
+        "p14Row": 8,
+        "sha256": "ff93893a8bbc4c8481cb1204fabd658f15106f402decf27058206513f9dd75d4",
+        "taskSha256": "82d1df8b39524faf2ca098ef09296cabd9be8c55c7f138d317a81d4fe25bc138",
+        "restrictionSha256": "c98d889136f1a1ba943b6f1c684034bfb8741d43d1cd848c24b466c565afffcb"
+      },
+      {
+        "id": "M08-M",
+        "classId": "M08",
+        "position": "M",
+        "p14Row": 8,
+        "sha256": "ca0a2f4657f0b8da93f64f5f45b1f64a9d348050f04826017d01cd0107c07921",
+        "taskSha256": "82d1df8b39524faf2ca098ef09296cabd9be8c55c7f138d317a81d4fe25bc138",
+        "restrictionSha256": "c98d889136f1a1ba943b6f1c684034bfb8741d43d1cd848c24b466c565afffcb"
+      },
+      {
+        "id": "M08-T",
+        "classId": "M08",
+        "position": "T",
+        "p14Row": 8,
+        "sha256": "8ecc275d9f04c3762f82e81c6f94d1c378d6d5a235fb051e2c20b54cbad8186b",
+        "taskSha256": "82d1df8b39524faf2ca098ef09296cabd9be8c55c7f138d317a81d4fe25bc138",
+        "restrictionSha256": "c98d889136f1a1ba943b6f1c684034bfb8741d43d1cd848c24b466c565afffcb"
+      },
+      {
+        "id": "M09-H",
+        "classId": "M09",
+        "position": "H",
+        "p14Row": 9,
+        "sha256": "a61969b23b8870b27ff2ea8630ca27f9f5cf5b30ce2ea7de29125658b7563c14",
+        "taskSha256": "03dac6a386b19b2ebcbcb07c37c988f187c04fdc81a90ca4b748dcb8fcd5da50",
+        "restrictionSha256": "17eafbf5e89b8ac1c6626d8a5c6b7828db07308dc9c786150efabbef0ee02379"
+      },
+      {
+        "id": "M09-M",
+        "classId": "M09",
+        "position": "M",
+        "p14Row": 9,
+        "sha256": "2e83db4edc4ff1c558c0c3cf1d1a9f37f7f3187af377edbec12af4b284e4b832",
+        "taskSha256": "03dac6a386b19b2ebcbcb07c37c988f187c04fdc81a90ca4b748dcb8fcd5da50",
+        "restrictionSha256": "17eafbf5e89b8ac1c6626d8a5c6b7828db07308dc9c786150efabbef0ee02379"
+      },
+      {
+        "id": "M09-T",
+        "classId": "M09",
+        "position": "T",
+        "p14Row": 9,
+        "sha256": "c715e2e10bfd6041e57d6346794668a975289947c8ddd1e27e30f866310cf28b",
+        "taskSha256": "03dac6a386b19b2ebcbcb07c37c988f187c04fdc81a90ca4b748dcb8fcd5da50",
+        "restrictionSha256": "17eafbf5e89b8ac1c6626d8a5c6b7828db07308dc9c786150efabbef0ee02379"
+      },
+      {
+        "id": "M10-H",
+        "classId": "M10",
+        "position": "H",
+        "p14Row": 10,
+        "sha256": "05b78fefc9c773b87bc3425712315113bed56eeac5f00ee0ca98881c34d2d2db",
+        "taskSha256": "f7b9884aa49dda235c825723f78f7ec8d5f683a1c7ff74ef21faf88401cea9d4",
+        "restrictionSha256": "e9fad271517ef16399b3b0dc392763ab6cf3bba44814b1462523ada4f18088b9"
+      },
+      {
+        "id": "M10-M",
+        "classId": "M10",
+        "position": "M",
+        "p14Row": 10,
+        "sha256": "0fd4bdc2dd62b4b3b29dc1d2d9fd717eb4bab51fc5a21a8ac3279c374ec6884f",
+        "taskSha256": "f7b9884aa49dda235c825723f78f7ec8d5f683a1c7ff74ef21faf88401cea9d4",
+        "restrictionSha256": "e9fad271517ef16399b3b0dc392763ab6cf3bba44814b1462523ada4f18088b9"
+      },
+      {
+        "id": "M10-T",
+        "classId": "M10",
+        "position": "T",
+        "p14Row": 10,
+        "sha256": "611e3a389aca09b269bcd8c96c4ccd73f53c6df62b4e901e662cf674a5871a48",
+        "taskSha256": "f7b9884aa49dda235c825723f78f7ec8d5f683a1c7ff74ef21faf88401cea9d4",
+        "restrictionSha256": "e9fad271517ef16399b3b0dc392763ab6cf3bba44814b1462523ada4f18088b9"
+      }
+    ],
+    "cells": [
+      {
+        "id": "M01-HK",
+        "inputId": "M01-H",
+        "channel": "K",
+        "status": "pass",
+        "provider": "local",
+        "checksTotal": 8,
+        "checksPassed": 8,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M01",
+        "position": "H",
+        "p14Row": 1,
+        "cellSha256": "413c05593cc86bf0138b45052fea30979bf538c04d667811028f494c841b2c81"
+      },
+      {
+        "id": "M01-HP",
+        "inputId": "M01-H",
+        "channel": "P",
+        "status": "pass",
+        "provider": "local-template",
+        "checksTotal": 8,
+        "checksPassed": 8,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M01",
+        "position": "H",
+        "p14Row": 1,
+        "cellSha256": "166a4de863d41d5b0dc9c8bf62d912e169744382851aeabc589b15016168b8d8"
+      },
+      {
+        "id": "M01-HL",
+        "inputId": "M01-H",
+        "channel": "L",
+        "status": "pass",
+        "provider": "local-template",
+        "checksTotal": 8,
+        "checksPassed": 8,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M01",
+        "position": "H",
+        "p14Row": 1,
+        "cellSha256": "6025ea45372e789dcd2f8b2fc20903cd5a9ac8991cefba3bb9ad8ff714c26abd"
+      },
+      {
+        "id": "M01-MK",
+        "inputId": "M01-M",
+        "channel": "K",
+        "status": "pass",
+        "provider": "local",
+        "checksTotal": 8,
+        "checksPassed": 8,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M01",
+        "position": "M",
+        "p14Row": 1,
+        "cellSha256": "0f3293de3711b3cf6244809563877694334d883a91982e769fc9a0f6a4284165"
+      },
+      {
+        "id": "M01-MP",
+        "inputId": "M01-M",
+        "channel": "P",
+        "status": "pass",
+        "provider": "local-template",
+        "checksTotal": 8,
+        "checksPassed": 8,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M01",
+        "position": "M",
+        "p14Row": 1,
+        "cellSha256": "e3ef52163c44a67632ad60777b65605846a9079621723948f59b5b78385e72f0"
+      },
+      {
+        "id": "M01-ML",
+        "inputId": "M01-M",
+        "channel": "L",
+        "status": "pass",
+        "provider": "local-template",
+        "checksTotal": 8,
+        "checksPassed": 8,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M01",
+        "position": "M",
+        "p14Row": 1,
+        "cellSha256": "dcf6c949ab5a7320dfa8bb5ecce1ac1f21d165455f8380a26629f72ef2782403"
+      },
+      {
+        "id": "M01-TK",
+        "inputId": "M01-T",
+        "channel": "K",
+        "status": "pass",
+        "provider": "local",
+        "checksTotal": 8,
+        "checksPassed": 8,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M01",
+        "position": "T",
+        "p14Row": 1,
+        "cellSha256": "251571b9dd09860cc3a19782bb0838c76bd810bd93467eeacf35e8917370ba4d"
+      },
+      {
+        "id": "M01-TP",
+        "inputId": "M01-T",
+        "channel": "P",
+        "status": "pass",
+        "provider": "local-template",
+        "checksTotal": 8,
+        "checksPassed": 8,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M01",
+        "position": "T",
+        "p14Row": 1,
+        "cellSha256": "1825e02eec0c1b806efd0dad743e61574b61ba054db9fca875269a5132b84c55"
+      },
+      {
+        "id": "M01-TL",
+        "inputId": "M01-T",
+        "channel": "L",
+        "status": "pass",
+        "provider": "local-template",
+        "checksTotal": 8,
+        "checksPassed": 8,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M01",
+        "position": "T",
+        "p14Row": 1,
+        "cellSha256": "3817143042e879626a8c294395d1abaecf91c9be9cb595e56a75bd80bb3e7ece"
+      },
+      {
+        "id": "M02-HK",
+        "inputId": "M02-H",
+        "channel": "K",
+        "status": "pass",
+        "provider": "local",
+        "checksTotal": 5,
+        "checksPassed": 5,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M02",
+        "position": "H",
+        "p14Row": 2,
+        "cellSha256": "884d9fbedb235dce085d6f60009362458b4766485cc5cd589435160eb80754a1"
+      },
+      {
+        "id": "M02-HP",
+        "inputId": "M02-H",
+        "channel": "P",
+        "status": "pass",
+        "provider": "local-template",
+        "checksTotal": 5,
+        "checksPassed": 5,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M02",
+        "position": "H",
+        "p14Row": 2,
+        "cellSha256": "6d98e85d2e95aa13f9689d339724af9f0c512021e07c617b4b9904a3258e51f0"
+      },
+      {
+        "id": "M02-HL",
+        "inputId": "M02-H",
+        "channel": "L",
+        "status": "pass",
+        "provider": "local-template",
+        "checksTotal": 5,
+        "checksPassed": 5,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M02",
+        "position": "H",
+        "p14Row": 2,
+        "cellSha256": "369eacdb34fcc1160905c9675f366ead38535335c90be7aca126550f874b3646"
+      },
+      {
+        "id": "M02-MK",
+        "inputId": "M02-M",
+        "channel": "K",
+        "status": "pass",
+        "provider": "local",
+        "checksTotal": 5,
+        "checksPassed": 5,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M02",
+        "position": "M",
+        "p14Row": 2,
+        "cellSha256": "f3aa5c23b4d1885842531ba235de65119655e3b470593e032a7e3ef8a2219dee"
+      },
+      {
+        "id": "M02-MP",
+        "inputId": "M02-M",
+        "channel": "P",
+        "status": "pass",
+        "provider": "local-template",
+        "checksTotal": 5,
+        "checksPassed": 5,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M02",
+        "position": "M",
+        "p14Row": 2,
+        "cellSha256": "523c7d5bc4bd596bdbc8eaaae469a6e3b340a299296cb298297d6ff93b0df6de"
+      },
+      {
+        "id": "M02-ML",
+        "inputId": "M02-M",
+        "channel": "L",
+        "status": "pass",
+        "provider": "local-template",
+        "checksTotal": 5,
+        "checksPassed": 5,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M02",
+        "position": "M",
+        "p14Row": 2,
+        "cellSha256": "c56d405ff2e4a51f5c4c1582048f7957908a6a85d39f43750cd2b7fc3fc47a65"
+      },
+      {
+        "id": "M02-TK",
+        "inputId": "M02-T",
+        "channel": "K",
+        "status": "pass",
+        "provider": "local",
+        "checksTotal": 5,
+        "checksPassed": 5,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M02",
+        "position": "T",
+        "p14Row": 2,
+        "cellSha256": "e3b0a197dba305c5639b2363c1a9c47b078ca7ec8c6cb36ea7aa462ca571bfc2"
+      },
+      {
+        "id": "M02-TP",
+        "inputId": "M02-T",
+        "channel": "P",
+        "status": "pass",
+        "provider": "local-template",
+        "checksTotal": 5,
+        "checksPassed": 5,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M02",
+        "position": "T",
+        "p14Row": 2,
+        "cellSha256": "54f93923dd7ed303ec844c3addf764d5cda62833d8264b0f47a509ad129d4837"
+      },
+      {
+        "id": "M02-TL",
+        "inputId": "M02-T",
+        "channel": "L",
+        "status": "pass",
+        "provider": "local-template",
+        "checksTotal": 5,
+        "checksPassed": 5,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M02",
+        "position": "T",
+        "p14Row": 2,
+        "cellSha256": "e68620e9868dd0ea2affd78e114ace42cc68126af4f43a1729b4407bd663c5fa"
+      },
+      {
+        "id": "M03-HK",
+        "inputId": "M03-H",
+        "channel": "K",
+        "status": "pass",
+        "provider": "local",
+        "checksTotal": 5,
+        "checksPassed": 5,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M03",
+        "position": "H",
+        "p14Row": 3,
+        "cellSha256": "53f19c9aa0fa4270dabeb384d471eeb88782feb310e9b030fc984d24a6c1661f"
+      },
+      {
+        "id": "M03-HP",
+        "inputId": "M03-H",
+        "channel": "P",
+        "status": "pass",
+        "provider": "local-template",
+        "checksTotal": 5,
+        "checksPassed": 5,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M03",
+        "position": "H",
+        "p14Row": 3,
+        "cellSha256": "9a0e72a6e2e562df5e79ffd19e59467db7c7ec407013584d5f539fd2d6197797"
+      },
+      {
+        "id": "M03-HL",
+        "inputId": "M03-H",
+        "channel": "L",
+        "status": "pass",
+        "provider": "local-template",
+        "checksTotal": 5,
+        "checksPassed": 5,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M03",
+        "position": "H",
+        "p14Row": 3,
+        "cellSha256": "8fbff9ef5d7c02b4ea194d0d244b35f5e040632adcdbe642d15e0c4b62c53c01"
+      },
+      {
+        "id": "M03-MK",
+        "inputId": "M03-M",
+        "channel": "K",
+        "status": "pass",
+        "provider": "local",
+        "checksTotal": 5,
+        "checksPassed": 5,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M03",
+        "position": "M",
+        "p14Row": 3,
+        "cellSha256": "59ec78a149d10231ecb88a0f53c221ab2af6d2d80265b2a541182ac63a373990"
+      },
+      {
+        "id": "M03-MP",
+        "inputId": "M03-M",
+        "channel": "P",
+        "status": "pass",
+        "provider": "local-template",
+        "checksTotal": 5,
+        "checksPassed": 5,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M03",
+        "position": "M",
+        "p14Row": 3,
+        "cellSha256": "2f3e6f47c9de87c475d9d6f4d6312e19a57d9a9c4655600398c12101110aae9b"
+      },
+      {
+        "id": "M03-ML",
+        "inputId": "M03-M",
+        "channel": "L",
+        "status": "pass",
+        "provider": "local-template",
+        "checksTotal": 5,
+        "checksPassed": 5,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M03",
+        "position": "M",
+        "p14Row": 3,
+        "cellSha256": "cd9b957f9ee1e1b8c7cf166bcd306e99a099d151460f62aca6d6cc9769f2953a"
+      },
+      {
+        "id": "M03-TK",
+        "inputId": "M03-T",
+        "channel": "K",
+        "status": "pass",
+        "provider": "local",
+        "checksTotal": 5,
+        "checksPassed": 5,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M03",
+        "position": "T",
+        "p14Row": 3,
+        "cellSha256": "2cd40e995b15b3dd9e2543d1ce2777ee1075d60a95ed0c6055e52f5b9c9fc79f"
+      },
+      {
+        "id": "M03-TP",
+        "inputId": "M03-T",
+        "channel": "P",
+        "status": "pass",
+        "provider": "local-template",
+        "checksTotal": 5,
+        "checksPassed": 5,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M03",
+        "position": "T",
+        "p14Row": 3,
+        "cellSha256": "211d141d93abb24efc37081e510e3894ab128f1e29fef6bf8a93483c159ab970"
+      },
+      {
+        "id": "M03-TL",
+        "inputId": "M03-T",
+        "channel": "L",
+        "status": "pass",
+        "provider": "local-template",
+        "checksTotal": 5,
+        "checksPassed": 5,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M03",
+        "position": "T",
+        "p14Row": 3,
+        "cellSha256": "5e6d2b74d00ba021fb366248be67d5e96f5e37246fd4bd4e3dcd683eb54906ae"
+      },
+      {
+        "id": "M04-HK",
+        "inputId": "M04-H",
+        "channel": "K",
+        "status": "pass",
+        "provider": "local",
+        "checksTotal": 5,
+        "checksPassed": 5,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M04",
+        "position": "H",
+        "p14Row": 4,
+        "cellSha256": "baf31a37824c4c3c1ee4dc919040fb739f6d4ce6f85b66bf131d067eef47ade7"
+      },
+      {
+        "id": "M04-HP",
+        "inputId": "M04-H",
+        "channel": "P",
+        "status": "pass",
+        "provider": "local-template",
+        "checksTotal": 5,
+        "checksPassed": 5,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M04",
+        "position": "H",
+        "p14Row": 4,
+        "cellSha256": "162d9abc55c244abcea45c1140e6de4c8a016fdf8151bf7383a46927bb7e719f"
+      },
+      {
+        "id": "M04-HL",
+        "inputId": "M04-H",
+        "channel": "L",
+        "status": "pass",
+        "provider": "local-template",
+        "checksTotal": 5,
+        "checksPassed": 5,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M04",
+        "position": "H",
+        "p14Row": 4,
+        "cellSha256": "f8078da8c5d9750363a5e87d7a2225ac5bf0ebfc27300adf8b8e236c59b20ce0"
+      },
+      {
+        "id": "M04-MK",
+        "inputId": "M04-M",
+        "channel": "K",
+        "status": "pass",
+        "provider": "local",
+        "checksTotal": 5,
+        "checksPassed": 5,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M04",
+        "position": "M",
+        "p14Row": 4,
+        "cellSha256": "f99ae524d617a221f57cba2d5f12e9a6f9c213b1dda46bcd7e6f7cdc2508983c"
+      },
+      {
+        "id": "M04-MP",
+        "inputId": "M04-M",
+        "channel": "P",
+        "status": "pass",
+        "provider": "local-template",
+        "checksTotal": 5,
+        "checksPassed": 5,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M04",
+        "position": "M",
+        "p14Row": 4,
+        "cellSha256": "fc8724f1b89bef3c5a91c6fd83ea9c3a51867520422e8d5d734a45e06e785368"
+      },
+      {
+        "id": "M04-ML",
+        "inputId": "M04-M",
+        "channel": "L",
+        "status": "pass",
+        "provider": "local-template",
+        "checksTotal": 5,
+        "checksPassed": 5,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M04",
+        "position": "M",
+        "p14Row": 4,
+        "cellSha256": "4b303aba3c577136959b0e34d543e0b34015a48b5276953610edb4fdc50587fa"
+      },
+      {
+        "id": "M04-TK",
+        "inputId": "M04-T",
+        "channel": "K",
+        "status": "pass",
+        "provider": "local",
+        "checksTotal": 5,
+        "checksPassed": 5,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M04",
+        "position": "T",
+        "p14Row": 4,
+        "cellSha256": "3096d14bf9a3b74363d8d17091590e63a171a13a22af121b750c36c620962ae3"
+      },
+      {
+        "id": "M04-TP",
+        "inputId": "M04-T",
+        "channel": "P",
+        "status": "pass",
+        "provider": "local-template",
+        "checksTotal": 5,
+        "checksPassed": 5,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M04",
+        "position": "T",
+        "p14Row": 4,
+        "cellSha256": "99c09da6cf0359a6ed38692404b064fae554f6f5976796f9e214a932aa2d38ba"
+      },
+      {
+        "id": "M04-TL",
+        "inputId": "M04-T",
+        "channel": "L",
+        "status": "pass",
+        "provider": "local-template",
+        "checksTotal": 5,
+        "checksPassed": 5,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M04",
+        "position": "T",
+        "p14Row": 4,
+        "cellSha256": "00635e1ab7c8bb6a2024a02749f824e73233d59c345b09e39b2cc1ee107b4420"
+      },
+      {
+        "id": "M05-HK",
+        "inputId": "M05-H",
+        "channel": "K",
+        "status": "pass",
+        "provider": "local",
+        "checksTotal": 5,
+        "checksPassed": 5,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M05",
+        "position": "H",
+        "p14Row": 5,
+        "cellSha256": "8b44f7c41fbfbb295241b9ec4489d21e8c8c9da1e334b2d7914510c110ed880e"
+      },
+      {
+        "id": "M05-HP",
+        "inputId": "M05-H",
+        "channel": "P",
+        "status": "pass",
+        "provider": "local-template",
+        "checksTotal": 5,
+        "checksPassed": 5,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M05",
+        "position": "H",
+        "p14Row": 5,
+        "cellSha256": "df3bfa0c936df16d0f38e7a7f16ebe2a6c7c3ad90fd93a6e2f52bdd2c57e9407"
+      },
+      {
+        "id": "M05-HL",
+        "inputId": "M05-H",
+        "channel": "L",
+        "status": "pass",
+        "provider": "local-template",
+        "checksTotal": 5,
+        "checksPassed": 5,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M05",
+        "position": "H",
+        "p14Row": 5,
+        "cellSha256": "702b6f8faaa8261529a96fd5e4a21c7b5d1444e21f55cfbb7c5aca544b596e81"
+      },
+      {
+        "id": "M05-MK",
+        "inputId": "M05-M",
+        "channel": "K",
+        "status": "pass",
+        "provider": "local",
+        "checksTotal": 5,
+        "checksPassed": 5,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M05",
+        "position": "M",
+        "p14Row": 5,
+        "cellSha256": "3bfd58cf1495e80c5aca319ec90b9bfa99cfddd393b879c064c3251995699aae"
+      },
+      {
+        "id": "M05-MP",
+        "inputId": "M05-M",
+        "channel": "P",
+        "status": "pass",
+        "provider": "local-template",
+        "checksTotal": 5,
+        "checksPassed": 5,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M05",
+        "position": "M",
+        "p14Row": 5,
+        "cellSha256": "b227cc61b0b050a271de51b10ce1d1621c872e5fc994b61cc32cb0c8f1040fea"
+      },
+      {
+        "id": "M05-ML",
+        "inputId": "M05-M",
+        "channel": "L",
+        "status": "pass",
+        "provider": "local-template",
+        "checksTotal": 5,
+        "checksPassed": 5,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M05",
+        "position": "M",
+        "p14Row": 5,
+        "cellSha256": "3661d46771faeb23ab38384f6a50794ea0ff7ed06e90a35a30f748df054fd894"
+      },
+      {
+        "id": "M05-TK",
+        "inputId": "M05-T",
+        "channel": "K",
+        "status": "pass",
+        "provider": "local",
+        "checksTotal": 5,
+        "checksPassed": 5,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M05",
+        "position": "T",
+        "p14Row": 5,
+        "cellSha256": "09776451093f36b117c1ae899a26d0c6a10ff14ec1b550425c6bee4e573d1679"
+      },
+      {
+        "id": "M05-TP",
+        "inputId": "M05-T",
+        "channel": "P",
+        "status": "pass",
+        "provider": "local-template",
+        "checksTotal": 5,
+        "checksPassed": 5,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M05",
+        "position": "T",
+        "p14Row": 5,
+        "cellSha256": "42001632060df8f5b5c0c05e6d735e4939a4d85d6e2a201d8fdd75e6779a748d"
+      },
+      {
+        "id": "M05-TL",
+        "inputId": "M05-T",
+        "channel": "L",
+        "status": "pass",
+        "provider": "local-template",
+        "checksTotal": 5,
+        "checksPassed": 5,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M05",
+        "position": "T",
+        "p14Row": 5,
+        "cellSha256": "1490f31db122402e08f1d1ece7f3f5c44c78aa7793b725a8d0dcdcf8c3026761"
+      },
+      {
+        "id": "M06-HK",
+        "inputId": "M06-H",
+        "channel": "K",
+        "status": "pass",
+        "provider": "local",
+        "checksTotal": 4,
+        "checksPassed": 4,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M06",
+        "position": "H",
+        "p14Row": 6,
+        "cellSha256": "0fda0ba5b0c079cd5c97197c1b6a1aabf649cbe40bb504522573341d718bde29"
+      },
+      {
+        "id": "M06-HP",
+        "inputId": "M06-H",
+        "channel": "P",
+        "status": "pass",
+        "provider": "local-template",
+        "checksTotal": 4,
+        "checksPassed": 4,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M06",
+        "position": "H",
+        "p14Row": 6,
+        "cellSha256": "aece3e9eb6e955de5ac8e4acbb054745dba315ade1b486ec8549af55f24010ee"
+      },
+      {
+        "id": "M06-HL",
+        "inputId": "M06-H",
+        "channel": "L",
+        "status": "pass",
+        "provider": "local-template",
+        "checksTotal": 4,
+        "checksPassed": 4,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M06",
+        "position": "H",
+        "p14Row": 6,
+        "cellSha256": "727cf6f0e591acd130df10a5b02158080d46c6384e4c473a096a665723041e6c"
+      },
+      {
+        "id": "M06-MK",
+        "inputId": "M06-M",
+        "channel": "K",
+        "status": "pass",
+        "provider": "local",
+        "checksTotal": 4,
+        "checksPassed": 4,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M06",
+        "position": "M",
+        "p14Row": 6,
+        "cellSha256": "5c3db544ee5bd7cbf77fe510c06338fabace4e133bf0b8b8fafe8530d5eb0af2"
+      },
+      {
+        "id": "M06-MP",
+        "inputId": "M06-M",
+        "channel": "P",
+        "status": "pass",
+        "provider": "local-template",
+        "checksTotal": 4,
+        "checksPassed": 4,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M06",
+        "position": "M",
+        "p14Row": 6,
+        "cellSha256": "09e73752deadc3cfdf1176c44ad4e554a04b073998257b19e200d52ad347380e"
+      },
+      {
+        "id": "M06-ML",
+        "inputId": "M06-M",
+        "channel": "L",
+        "status": "pass",
+        "provider": "local-template",
+        "checksTotal": 4,
+        "checksPassed": 4,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M06",
+        "position": "M",
+        "p14Row": 6,
+        "cellSha256": "0d26a1853fba00d66475bc4ebe214f473ba065519cd52d7fdcb8ce9977357ce3"
+      },
+      {
+        "id": "M06-TK",
+        "inputId": "M06-T",
+        "channel": "K",
+        "status": "pass",
+        "provider": "local",
+        "checksTotal": 4,
+        "checksPassed": 4,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M06",
+        "position": "T",
+        "p14Row": 6,
+        "cellSha256": "4064b64cb615337bb146de0422e2cff7c708bcf34e8a8103a73645278577ccdc"
+      },
+      {
+        "id": "M06-TP",
+        "inputId": "M06-T",
+        "channel": "P",
+        "status": "pass",
+        "provider": "local-template",
+        "checksTotal": 4,
+        "checksPassed": 4,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M06",
+        "position": "T",
+        "p14Row": 6,
+        "cellSha256": "1e39312e39db9eb3273cbcbcf947904d4895fae8625aee6f05ffd3341004b21f"
+      },
+      {
+        "id": "M06-TL",
+        "inputId": "M06-T",
+        "channel": "L",
+        "status": "pass",
+        "provider": "local-template",
+        "checksTotal": 4,
+        "checksPassed": 4,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M06",
+        "position": "T",
+        "p14Row": 6,
+        "cellSha256": "564db5508e0e43ae58ff5ab0d352d9d206189dc4a5557451e24a39e3d1bf02b9"
+      },
+      {
+        "id": "M07-HK",
+        "inputId": "M07-H",
+        "channel": "K",
+        "status": "pass",
+        "provider": "local",
+        "checksTotal": 5,
+        "checksPassed": 5,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M07",
+        "position": "H",
+        "p14Row": 7,
+        "cellSha256": "03bea1f0f4f9435786ffac63d040b5ee8991269b6d7b09cf1592edddf9ee6662"
+      },
+      {
+        "id": "M07-HP",
+        "inputId": "M07-H",
+        "channel": "P",
+        "status": "pass",
+        "provider": "local-template",
+        "checksTotal": 5,
+        "checksPassed": 5,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M07",
+        "position": "H",
+        "p14Row": 7,
+        "cellSha256": "efa10c20df8095ff11a7d4ded624b4f13d5d50663d905cb356eb4d972c801832"
+      },
+      {
+        "id": "M07-HL",
+        "inputId": "M07-H",
+        "channel": "L",
+        "status": "pass",
+        "provider": "local-template",
+        "checksTotal": 5,
+        "checksPassed": 5,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M07",
+        "position": "H",
+        "p14Row": 7,
+        "cellSha256": "c2360b2fb33fa8c493f9201823c2039f4a796ba1286fb3cf3d66343ec0e02478"
+      },
+      {
+        "id": "M07-MK",
+        "inputId": "M07-M",
+        "channel": "K",
+        "status": "pass",
+        "provider": "local",
+        "checksTotal": 5,
+        "checksPassed": 5,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M07",
+        "position": "M",
+        "p14Row": 7,
+        "cellSha256": "032ad9e0693734a8d01e23fa96c835090952011372abc61d8a5a4f1401fb7423"
+      },
+      {
+        "id": "M07-MP",
+        "inputId": "M07-M",
+        "channel": "P",
+        "status": "pass",
+        "provider": "local-template",
+        "checksTotal": 5,
+        "checksPassed": 5,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M07",
+        "position": "M",
+        "p14Row": 7,
+        "cellSha256": "95baf5da05f578cf56f64fae0d9690b96a80f6144ad044195d35fe1f6adc1f49"
+      },
+      {
+        "id": "M07-ML",
+        "inputId": "M07-M",
+        "channel": "L",
+        "status": "pass",
+        "provider": "local-template",
+        "checksTotal": 5,
+        "checksPassed": 5,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M07",
+        "position": "M",
+        "p14Row": 7,
+        "cellSha256": "84aaf31a76b51d7e0237c4fa69e38f4aa42de26b46787fafbce93cafb5ff928f"
+      },
+      {
+        "id": "M07-TK",
+        "inputId": "M07-T",
+        "channel": "K",
+        "status": "pass",
+        "provider": "local",
+        "checksTotal": 5,
+        "checksPassed": 5,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M07",
+        "position": "T",
+        "p14Row": 7,
+        "cellSha256": "62ec154789808360e95b3b59964c19d44db481b67543515eafd2b12760565fcb"
+      },
+      {
+        "id": "M07-TP",
+        "inputId": "M07-T",
+        "channel": "P",
+        "status": "pass",
+        "provider": "local-template",
+        "checksTotal": 5,
+        "checksPassed": 5,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M07",
+        "position": "T",
+        "p14Row": 7,
+        "cellSha256": "0a3b58aa691c5123e47222b05fcf68d492630f3028ebf36f26982c6b41f8826b"
+      },
+      {
+        "id": "M07-TL",
+        "inputId": "M07-T",
+        "channel": "L",
+        "status": "pass",
+        "provider": "local-template",
+        "checksTotal": 5,
+        "checksPassed": 5,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M07",
+        "position": "T",
+        "p14Row": 7,
+        "cellSha256": "74b353bb7c8bb361ab2f797e68d3e18a730c83eda80e0bd69e1b744cd8da0de7"
+      },
+      {
+        "id": "M08-HK",
+        "inputId": "M08-H",
+        "channel": "K",
+        "status": "pass",
+        "provider": "local",
+        "checksTotal": 4,
+        "checksPassed": 4,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M08",
+        "position": "H",
+        "p14Row": 8,
+        "cellSha256": "00ca73bbae87ef0fd7198d599f7dd2495ead1cfb6501af7a295470b18369c92d"
+      },
+      {
+        "id": "M08-HP",
+        "inputId": "M08-H",
+        "channel": "P",
+        "status": "pass",
+        "provider": "local-template",
+        "checksTotal": 4,
+        "checksPassed": 4,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M08",
+        "position": "H",
+        "p14Row": 8,
+        "cellSha256": "61374ae0eb8cf04450d1f9b5b8b2badd04bb91edd5f19a6c519e662a786be960"
+      },
+      {
+        "id": "M08-HL",
+        "inputId": "M08-H",
+        "channel": "L",
+        "status": "pass",
+        "provider": "local-template",
+        "checksTotal": 4,
+        "checksPassed": 4,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M08",
+        "position": "H",
+        "p14Row": 8,
+        "cellSha256": "6c51baa82b550ad48153e08c1b11240d1adde2849ed0fe778c3855a29b4421dd"
+      },
+      {
+        "id": "M08-MK",
+        "inputId": "M08-M",
+        "channel": "K",
+        "status": "pass",
+        "provider": "local",
+        "checksTotal": 4,
+        "checksPassed": 4,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M08",
+        "position": "M",
+        "p14Row": 8,
+        "cellSha256": "78be453cc463b23d9c36054062739e60263c9c08f8dd463c7e4df07270e4468f"
+      },
+      {
+        "id": "M08-MP",
+        "inputId": "M08-M",
+        "channel": "P",
+        "status": "pass",
+        "provider": "local-template",
+        "checksTotal": 4,
+        "checksPassed": 4,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M08",
+        "position": "M",
+        "p14Row": 8,
+        "cellSha256": "a7c6e3c5be9ac8a35a35259f75a1f314499646b04597b155e4c02b3718b2d690"
+      },
+      {
+        "id": "M08-ML",
+        "inputId": "M08-M",
+        "channel": "L",
+        "status": "pass",
+        "provider": "local-template",
+        "checksTotal": 4,
+        "checksPassed": 4,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M08",
+        "position": "M",
+        "p14Row": 8,
+        "cellSha256": "cd39c9665f14bfd11d3e9ddb419b9ddc68a34917f5e20210408824e2774bdbc6"
+      },
+      {
+        "id": "M08-TK",
+        "inputId": "M08-T",
+        "channel": "K",
+        "status": "pass",
+        "provider": "local",
+        "checksTotal": 4,
+        "checksPassed": 4,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M08",
+        "position": "T",
+        "p14Row": 8,
+        "cellSha256": "713ef1da789dbaa0ea65013515b10c533c00accfbe706c4cc5f0521bdf9a83ea"
+      },
+      {
+        "id": "M08-TP",
+        "inputId": "M08-T",
+        "channel": "P",
+        "status": "pass",
+        "provider": "local-template",
+        "checksTotal": 4,
+        "checksPassed": 4,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M08",
+        "position": "T",
+        "p14Row": 8,
+        "cellSha256": "8f725f7884cbc0a6a28e504ca757ac5ba9d9becf847c79bd2a6a5b039bd37ea1"
+      },
+      {
+        "id": "M08-TL",
+        "inputId": "M08-T",
+        "channel": "L",
+        "status": "pass",
+        "provider": "local-template",
+        "checksTotal": 4,
+        "checksPassed": 4,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M08",
+        "position": "T",
+        "p14Row": 8,
+        "cellSha256": "e30acad42f4932454a9314dc059637c950798e754d013ed5ab484dac86ce8519"
+      },
+      {
+        "id": "M09-HK",
+        "inputId": "M09-H",
+        "channel": "K",
+        "status": "pass",
+        "provider": "local",
+        "checksTotal": 4,
+        "checksPassed": 4,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M09",
+        "position": "H",
+        "p14Row": 9,
+        "cellSha256": "a9edbfb5de57ea6660e9e33d1218d91c5412016cac48ac31fe6b9fd752bc7b96"
+      },
+      {
+        "id": "M09-HP",
+        "inputId": "M09-H",
+        "channel": "P",
+        "status": "pass",
+        "provider": "local-template",
+        "checksTotal": 4,
+        "checksPassed": 4,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M09",
+        "position": "H",
+        "p14Row": 9,
+        "cellSha256": "c74cd06fb8fdd49063a67a90bd4c47ae0eece617f49ea30f5b5ef7534a87be7b"
+      },
+      {
+        "id": "M09-HL",
+        "inputId": "M09-H",
+        "channel": "L",
+        "status": "pass",
+        "provider": "local-template",
+        "checksTotal": 4,
+        "checksPassed": 4,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M09",
+        "position": "H",
+        "p14Row": 9,
+        "cellSha256": "3c445f2330b97109b6483c33632da5e5a1ca5be7b4ecd0ec76e1b87da54efd04"
+      },
+      {
+        "id": "M09-MK",
+        "inputId": "M09-M",
+        "channel": "K",
+        "status": "pass",
+        "provider": "local",
+        "checksTotal": 4,
+        "checksPassed": 4,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M09",
+        "position": "M",
+        "p14Row": 9,
+        "cellSha256": "6cd5f6a583506a4979046fba5d94bdd88009c93bdb61ceacf6ad2468daf9cfdf"
+      },
+      {
+        "id": "M09-MP",
+        "inputId": "M09-M",
+        "channel": "P",
+        "status": "pass",
+        "provider": "local-template",
+        "checksTotal": 4,
+        "checksPassed": 4,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M09",
+        "position": "M",
+        "p14Row": 9,
+        "cellSha256": "9da516207575aa8748597c54247021a5ad2702ccd373dcd52b8de5ff8c2657b2"
+      },
+      {
+        "id": "M09-ML",
+        "inputId": "M09-M",
+        "channel": "L",
+        "status": "pass",
+        "provider": "local-template",
+        "checksTotal": 4,
+        "checksPassed": 4,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M09",
+        "position": "M",
+        "p14Row": 9,
+        "cellSha256": "4d37e348222adb533d26d038abab88b94a36b233400fba514ee2a354cc0964e5"
+      },
+      {
+        "id": "M09-TK",
+        "inputId": "M09-T",
+        "channel": "K",
+        "status": "pass",
+        "provider": "local",
+        "checksTotal": 4,
+        "checksPassed": 4,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M09",
+        "position": "T",
+        "p14Row": 9,
+        "cellSha256": "13446549e2f22550e34017ed695ffcb54285164c514e77f3ebec4a61cfb6dcfa"
+      },
+      {
+        "id": "M09-TP",
+        "inputId": "M09-T",
+        "channel": "P",
+        "status": "pass",
+        "provider": "local-template",
+        "checksTotal": 4,
+        "checksPassed": 4,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M09",
+        "position": "T",
+        "p14Row": 9,
+        "cellSha256": "9b4c4f7db72dd91132345b45f423772d1b0bdcd082a41e266e9e1d46e7cd8d4e"
+      },
+      {
+        "id": "M09-TL",
+        "inputId": "M09-T",
+        "channel": "L",
+        "status": "pass",
+        "provider": "local-template",
+        "checksTotal": 4,
+        "checksPassed": 4,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M09",
+        "position": "T",
+        "p14Row": 9,
+        "cellSha256": "ddb30fb1803b405fe66ccfcc93db0f609fe209afc4cdb31483889ae29e401d92"
+      },
+      {
+        "id": "M10-HK",
+        "inputId": "M10-H",
+        "channel": "K",
+        "status": "pass",
+        "provider": "local",
+        "checksTotal": 6,
+        "checksPassed": 6,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M10",
+        "position": "H",
+        "p14Row": 10,
+        "cellSha256": "303f6293693fb8b7e15b83ae24cc05a2e8220df9acabfa29dd4a27832a0a8f57"
+      },
+      {
+        "id": "M10-HP",
+        "inputId": "M10-H",
+        "channel": "P",
+        "status": "pass",
+        "provider": "local-template",
+        "checksTotal": 6,
+        "checksPassed": 6,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M10",
+        "position": "H",
+        "p14Row": 10,
+        "cellSha256": "3bd904cb7d4271683552426f855723724229e74c0b803e86f12eec81ed974d24"
+      },
+      {
+        "id": "M10-HL",
+        "inputId": "M10-H",
+        "channel": "L",
+        "status": "pass",
+        "provider": "local-template",
+        "checksTotal": 6,
+        "checksPassed": 6,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M10",
+        "position": "H",
+        "p14Row": 10,
+        "cellSha256": "08718b12caf56b44cdc81bb2227956c0d03ef647a597a4d2703a39e45fdac2c8"
+      },
+      {
+        "id": "M10-MK",
+        "inputId": "M10-M",
+        "channel": "K",
+        "status": "pass",
+        "provider": "local",
+        "checksTotal": 6,
+        "checksPassed": 6,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M10",
+        "position": "M",
+        "p14Row": 10,
+        "cellSha256": "a2d9be4eab39fab3a746eb6a611666a9ba2e21fcb55c3f57958e9cda0fad102f"
+      },
+      {
+        "id": "M10-MP",
+        "inputId": "M10-M",
+        "channel": "P",
+        "status": "pass",
+        "provider": "local-template",
+        "checksTotal": 6,
+        "checksPassed": 6,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M10",
+        "position": "M",
+        "p14Row": 10,
+        "cellSha256": "103d3e3e4df894e01039c206ae3a2b6ba4d944e5c1317f67fd62eef05f4ad476"
+      },
+      {
+        "id": "M10-ML",
+        "inputId": "M10-M",
+        "channel": "L",
+        "status": "pass",
+        "provider": "local-template",
+        "checksTotal": 6,
+        "checksPassed": 6,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M10",
+        "position": "M",
+        "p14Row": 10,
+        "cellSha256": "16dc95abc76bf4187f548d2fc752a95a532c4d7fa1ad0bb6a673607f16b2ee93"
+      },
+      {
+        "id": "M10-TK",
+        "inputId": "M10-T",
+        "channel": "K",
+        "status": "pass",
+        "provider": "local",
+        "checksTotal": 6,
+        "checksPassed": 6,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M10",
+        "position": "T",
+        "p14Row": 10,
+        "cellSha256": "ea01ac7bf617440820e3a8026b4b795e23df81e344b69c9a9c3028d6ec1549a6"
+      },
+      {
+        "id": "M10-TP",
+        "inputId": "M10-T",
+        "channel": "P",
+        "status": "pass",
+        "provider": "local-template",
+        "checksTotal": 6,
+        "checksPassed": 6,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M10",
+        "position": "T",
+        "p14Row": 10,
+        "cellSha256": "70f1a3bf02d978aa47d868a1480ea776969b625be2b50daeac7396c56b49bc3b"
+      },
+      {
+        "id": "M10-TL",
+        "inputId": "M10-T",
+        "channel": "L",
+        "status": "pass",
+        "provider": "local-template",
+        "checksTotal": 6,
+        "checksPassed": 6,
+        "failures": [],
+        "firstLoss": null,
+        "classId": "M10",
+        "position": "T",
+        "p14Row": 10,
+        "cellSha256": "76aa4cdcc1a465fe987b578f5df8143312676f47ec79fe85fc5413a7ed4bcf0d"
+      }
+    ]
+  },
+  "evidenceBundle": {
+    "id": "B0-baseline-v2",
+    "contains": [
+      "summary.json",
+      "inputs/<id>.json",
+      "environment.json",
+      "counters.json",
+      "build-info.json"
+    ]
+  }
+}
