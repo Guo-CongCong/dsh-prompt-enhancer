@@ -394,6 +394,7 @@ window.__ModuleLoader__.load({
       rewriteNone: '无模型结果',
       rewriteDirect: '直连 API',
       failureUnknown: '调用失败',
+      fallbackHistoryUnknown: '历史记录未保存失败原因',
       fallbackTitle: '本次为本地模板 · {label}',
       fallbackNoneTitle: '本次没有模型结果 · {label}',
       fallbackNoModel: '未调用模型；可先启用一个可用配置再重新生成。',
@@ -807,6 +808,7 @@ window.__ModuleLoader__.load({
       rewriteNone: 'no model result',
       rewriteDirect: 'Direct API',
       failureUnknown: 'Request failed',
+      fallbackHistoryUnknown: 'Failure reason was not saved with this history record',
       fallbackTitle: 'Local template · {label}',
       fallbackNoneTitle: 'No model result · {label}',
       fallbackNoModel: 'No model was called. Activate an available profile and generate again.',
@@ -4360,6 +4362,140 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
       return questionRaws(question).some((raw) => raw.length > 0 && String(text || '').includes(raw));
     }
 
+    /** 恢复元数据三态：缺字段 / 显式 null / {hint 或 fallbackHint 字符串}。 */
+    function restoredFallbackMeta(source) {
+      if (!source || typeof source !== 'object') return { present: false, state: 'missing', value: undefined };
+      if (Object.prototype.hasOwnProperty.call(source, 'fallbackHint')) {
+        const raw = source.fallbackHint;
+        if (typeof raw === 'string' && raw.trim().length > 0) {
+          return { present: true, state: 'hint', value: raw };
+        }
+        return { present: true, state: 'explicit-null', value: null };
+      }
+      if (Object.prototype.hasOwnProperty.call(source, 'failure')) {
+        const failure = source.failure;
+        if (failure && typeof failure === 'object' && typeof failure.hint === 'string' && failure.hint.trim().length > 0) {
+          return { present: true, state: 'hint', value: failure.hint };
+        }
+        return { present: true, state: 'explicit-null', value: null };
+      }
+      return { present: false, state: 'missing', value: undefined };
+    }
+
+    /** 本地模板/无模型结果的失败提示块：三态 + constraint 不渲染。 */
+    function resolveFallbackView(rewrite, translate) {
+      if (!rewrite) return { visible: false, state: 'none', hint: '', title: '' };
+      if (rewrite.stage === 'constraint') return { visible: false, state: 'constraint', hint: '', title: '' };
+      const provider = rewrite.provider || '';
+      if (provider !== 'local-template' && provider !== 'none') {
+        return { visible: false, state: 'none', hint: '', title: '' };
+      }
+      const meta = restoredFallbackMeta(rewrite);
+      const hint =
+        meta.state === 'hint' && typeof meta.value === 'string' && meta.value.length > 0
+          ? meta.value
+          : translate('fallbackHistoryUnknown');
+      const title = translate(provider === 'none' ? 'fallbackNoneTitle' : 'fallbackTitle').replace('{label}', hint);
+      return { visible: true, state: meta.state, hint, title };
+    }
+
+    /** 恢复历史结果/版本时，把结构化待确认项与 fallback 元数据一并带入 rewrite 状态。 */
+    function buildRestoredRewrite(item, origin) {
+      const questions = Array.isArray(item.questions) ? item.questions.slice() : null;
+      const assumptions = Array.isArray(item.assumptions) ? item.assumptions.slice() : null;
+      const fallback = restoredFallbackMeta(item);
+      return {
+        id: typeof item.id === 'string' ? item.id : '',
+        text: item.text,
+        stage: typeof item.stage === 'string' ? item.stage : '',
+        provider: item.provider || '',
+        model: item.model || '',
+        durationMs: item.durationMs || 0,
+        autoCompressed: item.autoCompressed || '',
+        autoCompressedCap: item.autoCompressedCap,
+        autoCompressedBefore: item.autoCompressedBefore,
+        autoCompressedAfter: item.autoCompressedAfter,
+        autoCompressedReason: item.autoCompressedReason || '',
+        compressCalls: item.compressCalls,
+        ...(questions !== null ? { questions } : {}),
+        ...(assumptions !== null ? { assumptions } : {}),
+        ...(fallback.present ? { fallbackHint: fallback.value } : {}),
+        restored: true,
+        restoredKind: origin,
+      };
+    }
+
+    /** 版本快照同步保存 questions / assumptions / fallback 元数据；旧快照缺字段保持缺字段。 */
+    function buildRewriteVersion(payload, sourceText, at) {
+      const version = {
+        at,
+        text: typeof payload.text === 'string' ? payload.text : '',
+        provider: payload.provider || '',
+        model: payload.model || '',
+        durationMs: payload.durationMs || 0,
+        stage: payload.stage === 'refine' ? 'refine' : 'expand',
+        sourceText: typeof sourceText === 'string' ? sourceText : '',
+      };
+      if (Array.isArray(payload.questions)) version.questions = payload.questions.slice();
+      if (Array.isArray(payload.assumptions)) version.assumptions = payload.assumptions.slice();
+      const fallback = restoredFallbackMeta(payload);
+      if (fallback.present) version.fallbackHint = fallback.value;
+      return version;
+    }
+
+    /** 待确认统计与摘要：恢复结果与实时结果共用同一口径。 */
+    function reviewStateFor(questions, activeText) {
+      const active = Array.isArray(questions) ? questions : [];
+      const open = active.filter((item) => questionOpen(item, activeText));
+      const blocking = open.filter((item) => item.priority === 'blocking');
+      const defaults = open.filter((item) => item.priority !== 'blocking');
+      return {
+        activeQuestions: active,
+        openQuestions: open,
+        blockingOpen: blocking,
+        defaultOpen: defaults,
+        answeredCount: active.length - open.length,
+      };
+    }
+
+    function reviewSummaryFor(state, translate) {
+      if (!state || state.activeQuestions.length === 0) return '';
+      return state.blockingOpen.length > 0
+        ? translate('reviewSummary')
+            .replace('{n}', String(state.openQuestions.length))
+            .replace('{b}', String(state.blockingOpen.length))
+        : translate('reviewSummaryAllDefault').replace('{n}', String(state.openQuestions.length));
+    }
+
+    /** 默认项替换：内部纯函数，供 applyAllDefaults / resolveRewriteText 与测试共用。 */
+    function replaceDefaultsInText(rewrite, currentText) {
+      const current = typeof currentText === 'string' ? currentText : rewrite && typeof rewrite.text === 'string' ? rewrite.text : '';
+      let next = current;
+      let applied = 0;
+      if (!rewrite || !Array.isArray(rewrite.assumptions) || rewrite.assumptions.length === 0) {
+        return { text: next, applied };
+      }
+      for (const assumption of rewrite.assumptions) {
+        const question = (rewrite.questions || []).find((item) => item.id === assumption.id);
+        const raws = question && Array.isArray(question.raws) ? question.raws : [];
+        for (const raw of raws) {
+          if (typeof raw === 'string' && raw.length > 0 && next.includes(raw)) {
+            next = next.split(raw).join(assumption.value);
+            applied += 1;
+          }
+        }
+      }
+      return { text: next, applied };
+    }
+
+    function applyAllDefaultsFor(rewrite, currentText) {
+      return replaceDefaultsInText(rewrite, currentText);
+    }
+
+    function resolveRewriteTextFor(rewrite, currentText) {
+      return replaceDefaultsInText(rewrite, currentText).text;
+    }
+
     /** 错误分类只决定用户读到的短句，原始 message 仍保留在详情里。 */
     const ERROR_KIND_KEYS = [
       'errorTimeout',
@@ -5575,15 +5711,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
             setAnswerDrafts({});
             setOtherFor('');
             setFocusQuestion('');
-            const version = {
-              at: Date.now(),
-              text: typeof payload.text === 'string' ? payload.text : '',
-              provider: payload.provider || '',
-              model: payload.model || '',
-              durationMs: payload.durationMs || 0,
-              stage: payload.stage === 'refine' ? 'refine' : 'expand',
-              sourceText: typeof sourceText === 'string' ? sourceText : '',
-            };
+            const version = buildRewriteVersion(payload, sourceText, Date.now());
             if (version.text.length > 0) {
               setVersions((previous) => {
                 const next = [version, ...previous.filter((item) => item.text !== version.text)].slice(0, 5);
@@ -6478,22 +6606,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           setSource('deep');
           setLeaveGuard(null);
           setRestoreCandidate(null);
-          setRewrite({
-            id: typeof item.id === 'string' ? item.id : '',
-            text: item.text,
-            stage: typeof item.stage === 'string' ? item.stage : '',
-            provider: item.provider || '',
-            model: item.model || '',
-            durationMs: item.durationMs || 0,
-            autoCompressed: item.autoCompressed || '',
-            autoCompressedCap: item.autoCompressedCap,
-            autoCompressedBefore: item.autoCompressedBefore,
-            autoCompressedAfter: item.autoCompressedAfter,
-            autoCompressedReason: item.autoCompressedReason || '',
-            compressCalls: item.compressCalls,
-            restored: true,
-            restoredKind: origin,
-          });
+          setRewrite(buildRestoredRewrite(item, origin));
           setRewriteAt(at);
           setRestoredAt(at);
           setRestoredKind(origin);
@@ -6543,18 +6656,9 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         function applyAllDefaults() {
           if (!rewrite || !Array.isArray(rewrite.assumptions) || rewrite.assumptions.length === 0) return;
           const current = rewriteText || rewrite.text || '';
-          let next = current;
-          let applied = 0;
-          for (const assumption of rewrite.assumptions) {
-            const question = (rewrite.questions || []).find((item) => item.id === assumption.id);
-            const raws = question && Array.isArray(question.raws) ? question.raws : [];
-            for (const raw of raws) {
-              if (next.includes(raw)) {
-                next = next.split(raw).join(assumption.value);
-                applied += 1;
-              }
-            }
-          }
+          const result = applyAllDefaultsFor(rewrite, current);
+          const next = result.text;
+          const applied = result.applied;
           if (applied === 0) {
             flash(t('reviewAnswered'));
             return;
@@ -6570,15 +6674,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         function resolveRewriteText() {
           if (!rewrite) return activeRewriteText;
           const current = rewriteText || rewrite.text || '';
-          let next = current;
-          for (const assumption of rewrite.assumptions || []) {
-            const question = (rewrite.questions || []).find((item) => item.id === assumption.id);
-            const raws = question && Array.isArray(question.raws) ? question.raws : [];
-            for (const raw of raws) {
-              if (next.includes(raw)) next = next.split(raw).join(assumption.value);
-            }
-          }
-          return next;
+          return resolveRewriteTextFor(rewrite, current);
         }
 
         function restoreRewriteText() {
@@ -6973,10 +7069,8 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
             : rewrite
               ? extractTodos(activeRewriteText).map((item, index) => ({ ...item, id: item.id || `legacy_${index}` }))
               : [];
-        const openQuestions = activeQuestions.filter((item) => questionOpen(item, activeRewriteText));
-        const blockingOpen = openQuestions.filter((item) => item.priority === 'blocking');
-        const defaultOpen = openQuestions.filter((item) => item.priority !== 'blocking');
-        const answeredCount = activeQuestions.length - openQuestions.length;
+        const reviewState = reviewStateFor(activeQuestions, activeRewriteText);
+        const { openQuestions, blockingOpen, defaultOpen, answeredCount } = reviewState;
         const rewriteDirty = Boolean(rewrite && activeRewriteText !== rewrite.text);
         const draftDirty = Boolean(rewrite && editingRewrite && rewriteDraft !== activeRewriteText);
         const current = tab === 'full' ? rewrite : notice;
@@ -7043,12 +7137,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           const time = formatDuration(rewrite.durationMs);
           return `${provider}${model}${time ? ` · ${time}` : ''}`;
         })();
-        const fallbackFailure =
-          rewrite && (rewrite.provider === 'local-template' || rewrite.provider === 'none') ? rewrite.failure || null : null;
-        const fallbackHint =
-          fallbackFailure && typeof fallbackFailure.hint === 'string' && fallbackFailure.hint.length > 0
-            ? fallbackFailure.hint
-            : t('failureUnknown');
+        const fallbackView = resolveFallbackView(rewrite, t);
         const fallbackCandidates = profiles.filter((item) => item && item.hasApiKey === true && item.id !== activeProfileId);
         const fallbackCandidate =
           rewrite && (rewrite.provider === 'local-template' || rewrite.provider === 'none')
@@ -7189,12 +7278,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           );
         };
 
-        const reviewSummaryText =
-          blockingOpen.length > 0
-            ? t('reviewSummary')
-                .replace('{n}', String(openQuestions.length))
-                .replace('{b}', String(blockingOpen.length))
-            : t('reviewSummaryAllDefault').replace('{n}', String(openQuestions.length));
+        const reviewSummaryText = reviewSummaryFor(reviewState, t);
 
         const dock = h(
           'div',
@@ -9280,7 +9364,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                             t('editResult'),
                           ),
                     ),
-                    rewrite.provider === 'local-template' || rewrite.provider === 'none'
+                    fallbackView.visible
                       ? h(
                           'div',
                           { className: 'pe-fallback', 'data-pe-fallback': 'true', 'data-pe-fallback-provider': rewrite.provider },
@@ -9290,7 +9374,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                             h(
                               'div',
                               { className: 'pe-fallback-title' },
-                              t(rewrite.provider === 'none' ? 'fallbackNoneTitle' : 'fallbackTitle').replace('{label}', fallbackHint),
+                              fallbackView.title,
                             ),
                             h(
                               'div',
@@ -9347,7 +9431,9 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                             ? h('div', { className: 'pe-fallback-detail', 'data-pe-fallback-detail': 'true' }, fallbackRaw)
                             : null,
                         )
-                      : h('div', { className: 'pe-hint' }, t('rewriteHint')),
+                        : rewrite.stage === 'constraint'
+                          ? null
+                          : h('div', { className: 'pe-hint' }, t('rewriteHint')),
                     rewrite.modelFallback && rewrite.modelFallback.to
                       ? h(
                           'div',
@@ -10263,6 +10349,15 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
 
     return {
       inject: ['slots', 'locale'],
+      __test: {
+        buildRestoredRewrite,
+        resolveFallbackView,
+        reviewStateFor,
+        reviewSummaryFor,
+        applyAllDefaults: applyAllDefaultsFor,
+        resolveRewriteText: resolveRewriteTextFor,
+        buildRewriteVersion,
+      },
       apply(ctx) {
         ctx.effect(() => {
           const offZh = ctx.locale.register(NS, 'zh', ZH);

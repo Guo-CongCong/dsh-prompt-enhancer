@@ -2731,6 +2731,9 @@ function finalizeRewrite(args: {
       durationMs,
       text: finalText,
       intent: classification.intent,
+      questions: questionBundle.questions,
+      assumptions: questionBundle.assumptions,
+      fallbackHint: failure && typeof failure.hint === 'string' && failure.hint.trim().length > 0 ? failure.hint : null,
       ...(poolAttempts && poolAttempts.length > 0 ? { poolAttempts } : {}),
       timings: {
         totalMs: durationMs,
@@ -3377,6 +3380,9 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
             durationMs,
             text: pack.constraintText,
             intent: pack.intent,
+            questions: [],
+            assumptions: [],
+            fallbackHint: null,
             timings: {
               totalMs: durationMs,
               outChars: pack.constraintText.length,
