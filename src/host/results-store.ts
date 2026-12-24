@@ -8,11 +8,18 @@
 
 import { appendFileSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import type { RewriteAssumption, RewriteQuestion, RewriteQuestionKind, RewriteQuestionOption, RewriteQuestionPriority } from '../core/questions.js';
 
 export const RESULTS_FILE = 'results.jsonl';
 export const RESULTS_LIMIT = 50;
 export const RESULT_TEXT_LIMIT = 16 * 1024;
 export const RESULT_LIST_LIMIT = 20;
+
+const STORED_QUESTIONS_LIMIT = 64;
+const STORED_ASSUMPTIONS_LIMIT = 64;
+const STORED_OPTIONS_LIMIT = 32;
+const STORED_STRING_LIMIT = 4096;
+const STORED_FALLBACK_HINT_LIMIT = 240;
 
 export type ResultStage = 'constraint' | 'expand';
 
@@ -67,6 +74,17 @@ export interface ResultRecord {
   truncated?: boolean;
   /** 分段耗时；缺省时不生成该字段 */
   timings?: ResultTimings;
+  /** 恢复用的结构化待确认项；只保存窄字段，旧记录缺省 */
+  questions?: RewriteQuestion[];
+  /** 恢复用的默认假设；与 questions 同源，旧记录缺省 */
+  assumptions?: RewriteAssumption[];
+  /**
+   * 恢复时的本地模板/失败提示，三态可区分：
+   * - 缺省：旧记录没有保存提示（恢复时走中性文案）；
+   * - null：记录显式声明无失败提示（恢复时也走中性文案）；
+   * - 非空字符串：实时 failure.hint（如“未配置 API key”）。
+   */
+  fallbackHint?: string | null;
 }
 
 export interface ResultSummary {
@@ -100,6 +118,9 @@ export interface AppendResultInput {
   intent?: string;
   timings?: ResultTimings;
   poolAttempts?: PoolAttemptSummary[];
+  questions?: RewriteQuestion[];
+  assumptions?: RewriteAssumption[];
+  fallbackHint?: string | null;
 }
 
 /** 列表查询：只作用于摘要，不返回正文。 */
@@ -213,6 +234,110 @@ export function normalizePoolAttempts(value: unknown): PoolAttemptSummary[] | un
   return out.length > 0 ? out : undefined;
 }
 
+function narrowStoredString(value: unknown): string | undefined {
+  if (typeof value !== 'string' || value.trim().length === 0 || value.length > STORED_STRING_LIMIT) return undefined;
+  return value;
+}
+
+/** 恢复元数据只接受界面需要的窄字段；任何原文/prompt/响应体/凭据字段都不会被复制。 */
+export function normalizeRestoreQuestions(value: unknown): RewriteQuestion[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const out: RewriteQuestion[] = [];
+  for (const raw of value.slice(0, STORED_QUESTIONS_LIMIT)) {
+    if (raw === null || typeof raw !== 'object') continue;
+    const item = raw as Record<string, unknown>;
+    const id = narrowStoredString(item.id);
+    const rawText = narrowStoredString(item.raw);
+    const label = narrowStoredString(item.label);
+    if (id === undefined || rawText === undefined || label === undefined) continue;
+    if (!Array.isArray(item.raws) || item.raws.length === 0 || item.raws.length > STORED_OPTIONS_LIMIT) continue;
+    const raws = item.raws.map((entry) => narrowStoredString(entry));
+    if (raws.some((entry) => entry === undefined)) continue;
+    const kind: RewriteQuestionKind | null =
+      item.kind === 'choice' || item.kind === 'boolean' || item.kind === 'text' ? item.kind : null;
+    const priority: RewriteQuestionPriority | null =
+      item.priority === 'blocking' || item.priority === 'defaultable' ? item.priority : null;
+    if (kind === null || priority === null || typeof item.allowOther !== 'boolean') continue;
+    if (!Array.isArray(item.options) || item.options.length > STORED_OPTIONS_LIMIT) continue;
+    const options: RewriteQuestionOption[] = [];
+    let optionsValid = true;
+    for (const optionRaw of item.options) {
+      if (optionRaw === null || typeof optionRaw !== 'object') {
+        optionsValid = false;
+        break;
+      }
+      const option = optionRaw as Record<string, unknown>;
+      const optionValue = narrowStoredString(option.value);
+      const optionLabel = narrowStoredString(option.label);
+      if (optionValue === undefined || optionLabel === undefined) {
+        optionsValid = false;
+        break;
+      }
+      options.push({ value: optionValue, label: optionLabel });
+    }
+    if (!optionsValid) continue;
+    out.push({
+      id,
+      raw: rawText,
+      raws: raws as string[],
+      label,
+      kind,
+      options,
+      priority,
+      allowOther: item.allowOther,
+      ...(typeof item.section === 'string' && item.section.length > 0 ? { section: item.section } : {}),
+      ...(typeof item.default === 'string' && item.default.length > 0 ? { default: item.default } : {}),
+      ...(typeof item.reason === 'string' && item.reason.length > 0 ? { reason: item.reason } : {}),
+    });
+  }
+  return out;
+}
+
+export function normalizeRestoreAssumptions(value: unknown): RewriteAssumption[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const out: RewriteAssumption[] = [];
+  for (const raw of value.slice(0, STORED_ASSUMPTIONS_LIMIT)) {
+    if (raw === null || typeof raw !== 'object') continue;
+    const item = raw as Record<string, unknown>;
+    const id = narrowStoredString(item.id);
+    const label = narrowStoredString(item.label);
+    const assumptionValue = narrowStoredString(item.value);
+    if (id === undefined || label === undefined || assumptionValue === undefined) continue;
+    out.push({ id, label, value: assumptionValue });
+  }
+  return out;
+}
+
+/**
+ * 读取三态 fallback 元数据：
+ * - 缺省：旧记录没有该字段；
+ * - 显式 null：新记录声明无提示，也兼容旧格式 failure:null；
+ * - 非空字符串：实时 failure.hint，或旧格式 failure:{hint}。
+ */
+export function normalizeRestoreFallback(value: unknown): { present: boolean; value?: string | null } {
+  if (value === null || typeof value !== 'object') return { present: false };
+  const item = value as Record<string, unknown>;
+  if (Object.prototype.hasOwnProperty.call(item, 'fallbackHint')) {
+    const raw = item.fallbackHint;
+    if (typeof raw === 'string' && raw.trim().length > 0 && raw.length <= STORED_FALLBACK_HINT_LIMIT) {
+      return { present: true, value: raw };
+    }
+    return { present: true, value: null };
+  }
+  if (Object.prototype.hasOwnProperty.call(item, 'failure')) {
+    const raw = item.failure;
+    if (raw === null) return { present: true, value: null };
+    if (raw !== null && typeof raw === 'object') {
+      const hint = (raw as Record<string, unknown>).hint;
+      if (typeof hint === 'string' && hint.trim().length > 0 && hint.length <= STORED_FALLBACK_HINT_LIMIT) {
+        return { present: true, value: hint };
+      }
+    }
+    return { present: true, value: null };
+  }
+  return { present: false };
+}
+
 function normalizeRecord(value: unknown): ResultRecord | null {
   if (value === null || typeof value !== 'object') return null;
   const item = value as Record<string, unknown>;
@@ -222,6 +347,9 @@ function normalizeRecord(value: unknown): ResultRecord | null {
   const chars = typeof item.chars === 'number' && Number.isFinite(item.chars) ? item.chars : item.text.length;
   const timings = normalizeTimings(item.timings);
   const poolAttempts = normalizePoolAttempts(item.poolAttempts);
+  const questions = normalizeRestoreQuestions(item.questions);
+  const assumptions = normalizeRestoreAssumptions(item.assumptions);
+  const fallback = normalizeRestoreFallback(item);
   return {
     id: item.id,
     at: typeof item.at === 'string' ? item.at : '',
@@ -237,6 +365,9 @@ function normalizeRecord(value: unknown): ResultRecord | null {
     ...(typeof item.intent === 'string' && item.intent.length > 0 ? { intent: item.intent } : {}),
     ...(item.truncated === true ? { truncated: true } : {}),
     ...(timings ? { timings } : {}),
+    ...(questions !== undefined ? { questions } : {}),
+    ...(assumptions !== undefined ? { assumptions } : {}),
+    ...(fallback.present ? { fallbackHint: fallback.value ?? null } : {}),
   };
 }
 
@@ -344,6 +475,9 @@ export function appendResult(dir: string, input: AppendResultInput): StoreWriteR
     const clipped = truncateResultText(input.text);
     const timings = normalizeTimings(input.timings);
     const poolAttempts = normalizePoolAttempts(input.poolAttempts);
+    const questions = normalizeRestoreQuestions(input.questions);
+    const assumptions = normalizeRestoreAssumptions(input.assumptions);
+    const fallback = normalizeRestoreFallback(input);
     const record: ResultRecord = {
       id: input.id,
       at: input.at ?? new Date().toISOString(),
@@ -357,6 +491,9 @@ export function appendResult(dir: string, input: AppendResultInput): StoreWriteR
       ...(poolAttempts ? { poolAttempts } : {}),
       ...(typeof input.startedAt === 'string' && input.startedAt.length > 0 ? { startedAt: input.startedAt } : {}),
       ...(input.intent && input.intent.length > 0 ? { intent: input.intent } : {}),
+      ...(questions !== undefined ? { questions } : {}),
+      ...(assumptions !== undefined ? { assumptions } : {}),
+      ...(fallback.present ? { fallbackHint: fallback.value ?? null } : {}),
       ...(clipped.truncated ? { truncated: true } : {}),
       ...(timings ? { timings } : {}),
     };

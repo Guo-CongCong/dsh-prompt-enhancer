@@ -1,0 +1,126 @@
+{
+  "mode": "legit",
+  "ok": true,
+  "failures": [],
+  "startedAt": "2026-12-22T09:35:54.738Z",
+  "clean": true,
+  "stateDir": "<TEMP>/pe-offline-evidence-legit",
+  "profileId": "pv-mxyidta5-h0hhaw",
+  "models": {
+    "items": [
+      "deepseek-chat",
+      "deepseek-reasoner"
+    ],
+    "recommended": "deepseek-chat",
+    "count": 2
+  },
+  "rewrite": {
+    "provider": "profile",
+    "model": "deepseek-chat",
+    "text": "【离线固定生成·非流式】按你的要求，用 Python 写一个爬虫：先完成请求与重试逻辑，再补充日志记录，最后给出可直接运行的示例。"
+  },
+  "stream": {
+    "types": [
+      "open",
+      "phase",
+      "phase",
+      "delta",
+      "delta",
+      "delta",
+      "done"
+    ],
+    "deltaText": "【离线固定生成·流式】按你的要求，用 Python 写一个爬虫：先完成请求与重试逻辑，再补充日志记录，最后给出可直接运行的示例。",
+    "doneText": "【离线固定生成·流式】按你的要求，用 Python 写一个爬虫：先完成请求与重试逻辑，再补充日志记录，最后给出可直接运行的示例。"
+  },
+  "health": {
+    "waitedMs": 1,
+    "entries": 1,
+    "entry": {
+      "profileId": "pv-mxyidta5-h0hhaw",
+      "model": "deepseek-chat",
+      "status": "ok",
+      "checkedAt": "2026-12-22T09:35:54.774Z",
+      "until": null,
+      "cooling": false,
+      "latencyMs": 1
+    }
+  },
+  "healthFile": {
+    "exists": true,
+    "entries": 1,
+    "status": "ok",
+    "model": "deepseek-chat",
+    "profileId": "pv-mxyidta5-h0hhaw"
+  },
+  "providersFile": {
+    "exists": true,
+    "activeIdMatches": true,
+    "itemCount": 1
+  },
+  "expected": {
+    "upstreamModels": [
+      "deepseek-chat",
+      "deepseek-reasoner",
+      "deepseek-embedding"
+    ],
+    "models": [
+      "deepseek-chat",
+      "deepseek-reasoner"
+    ],
+    "recommended": "deepseek-chat",
+    "rewriteText": "【离线固定生成·非流式】按你的要求，用 Python 写一个爬虫：先完成请求与重试逻辑，再补充日志记录，最后给出可直接运行的示例。",
+    "streamText": "【离线固定生成·流式】按你的要求，用 Python 写一个爬虫：先完成请求与重试逻辑，再补充日志记录，最后给出可直接运行的示例。"
+  },
+  "finishedAt": "2026-12-22T09:35:54.778Z",
+  "summary": {
+    "rules": 3,
+    "stubCalls": 4,
+    "stubCallsByRule": {
+      "models-list": 2,
+      "chat-completions": 1,
+      "chat-stream": 1
+    },
+    "outboundAttempts": 0,
+    "outboundByApi": {}
+  },
+  "ledger": {
+    "schemaVersion": 1,
+    "startedAt": "2026-12-22T09:35:54.701Z",
+    "rules": [
+      "models-list",
+      "chat-stream",
+      "chat-completions"
+    ],
+    "stubCalls": [
+      {
+        "rule": "models-list",
+        "api": "fetch",
+        "method": "GET",
+        "url": "https://api.deepseek.com/models",
+        "at": "2026-12-22T09:35:54.746Z"
+      },
+      {
+        "rule": "models-list",
+        "api": "fetch",
+        "method": "GET",
+        "url": "https://api.deepseek.com/models",
+        "at": "2026-12-22T09:35:54.752Z"
+      },
+      {
+        "rule": "chat-completions",
+        "api": "fetch",
+        "method": "POST",
+        "url": "https://api.deepseek.com/chat/completions",
+        "at": "2026-12-22T09:35:54.764Z"
+      },
+      {
+        "rule": "chat-stream",
+        "api": "fetch",
+        "method": "POST",
+        "url": "https://api.deepseek.com/chat/completions",
+        "at": "2026-12-22T09:35:54.773Z"
+      }
+    ],
+    "outboundAttempts": []
+  }
+}

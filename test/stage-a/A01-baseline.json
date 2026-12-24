@@ -1,0 +1,166 @@
+{
+  "schemaVersion": 1,
+  "recordId": "A01",
+  "generatedAt": "2026-12-22T17:39:35+08:00",
+  "title": "阶段 A 第一轮 · A01 封存可追溯基线",
+  "status": "PASS",
+  "repo": "<REPO>",
+  "remote": "https://github.com/Guo-CongCong/dsh-prompt-enhancer",
+  "candidateBranch": "stage-a",
+  "base": {
+    "tag": "v0.53.37",
+    "commit": "2624b0d048a0b938750ff68bbd3efac08bd23a8d",
+    "shortCommit": "2624b0d",
+    "tree": "c8f61530e281ea45fe1e25e3c396374966c567e3",
+    "parentCommit": "d432705e43d1db1fb5367a7076ba5932291691d7",
+    "version": "0.53.37",
+    "tagPointsAtCommit": true,
+    "localTags": {
+      "v0.53.34": "cf199a5",
+      "v0.53.35": "faaf044",
+      "v0.53.36": "010e7d3",
+      "v0.53.37": "2624b0d"
+    },
+    "previousVersionUnchanged": "本轮不 push / 不新建 tag / 不发布 Release / 不重新 npm pack；仅创建本地分支 stage-a 并提交 test/** 改动"
+  },
+  "resealedSameVersionNotice": {
+    "occurred": true,
+    "version": "0.53.37",
+    "supersededCommit": "d432705e43d1db1fb5367a7076ba5932291691d7",
+    "supersededTgz": {
+      "size": 446005,
+      "sha256": "A21865D30BD9C5732A3E56C6E7458D15C1C12D8DEE57C0F342EDD42EF7BC14BE"
+    },
+    "currentCommit": "2624b0d048a0b938750ff68bbd3efac08bd23a8d",
+    "currentTgz": {
+      "size": 451618,
+      "sha256": "C600DE2B085B2428BC84CB5A5A96703D78FAEC0A47E68811094DBA2DC8A44935"
+    },
+    "note": "v0.53.37 曾同号重发：旧 d432705 / 446,005 B 已作废，不追溯；本轮基线与制品一律以 2624b0d / 451,618 B 为准"
+  },
+  "lockfile": {
+    "packageJson": {
+      "path": "package.json",
+      "size": 1960,
+      "sha256": "A971E9E23BE43A2CC1095A568E7DF97C500804F6BDE6560910674D1F7E26A18F",
+      "version": "0.53.37"
+    },
+    "packageLock": {
+      "path": "package-lock.json",
+      "size": 1627,
+      "sha256": "8EFA617B44E174F16C76521526CCD98A806D4206EC3097CC38A020E860D4C808"
+    }
+  },
+  "artifact": {
+    "tgzName": "dsh-prompt-enhancer-0.53.37.tgz",
+    "size": 451618,
+    "sha256": "C600DE2B085B2428BC84CB5A5A96703D78FAEC0A47E68811094DBA2DC8A44935",
+    "fileCount": 149,
+    "buildInfo": {
+      "schemaVersion": 1,
+      "version": "0.53.37",
+      "gitSha": "2624b0d",
+      "dirty": false,
+      "builtAt": "2026-12-21T07:13:16.310Z",
+      "buildVersion": "0.53.37+2624b0d"
+    },
+    "release": {
+      "tag": "v0.53.37",
+      "releaseTitle": "v0.53.37",
+      "assetName": "dsh-prompt-enhancer-0.53.37.tgz",
+      "assetSize": 451618,
+      "assetDigest": "sha256:c600de2b085b2428bc84cb5a5a96703d78faec0a47e68811094dba2dc8a44935",
+      "ciRunId": 50749416205,
+      "ciHeadSha": "2624b0d",
+      "ciConclusion": "success"
+    }
+  },
+  "environment": {
+    "measuredAt": "2026-12-22T17:29:00+08:00",
+    "os": {
+      "caption": "Microsoft Windows 11 家庭版",
+      "registryProductName": "Windows 10 Home",
+      "displayVersion": "23H2",
+      "version": "10.0.22631",
+      "build": "22631",
+      "ubr": 4602,
+      "fullPatchVersion": "10.0.22631.4602",
+      "architecture": "64 位",
+      "editionId": "Core"
+    },
+    "node": {
+      "version": "v22.23.2",
+      "engines": "^22.19",
+      "enginesSatisfied": true
+    },
+    "npm": "10.9.8",
+    "processorArchitecture": "AMD64"
+  },
+  "dshHost": {
+    "installLocation": "<DSH_INSTALL>",
+    "executable": "<DSH_INSTALL>/DeepSeek Harness.exe",
+    "fileVersion": "0.3.0-rc.4",
+    "productVersion": "0.3.0.0",
+    "uninstallRegistry": {
+      "displayName": "DeepSeek Harness",
+      "displayVersion": "0.3.0-rc.4",
+      "installLocation": "<DSH_INSTALL>"
+    },
+    "notes": [
+      "<DSH_INSTALL>/version 为 Electron 44.11.5，不是宿主版本",
+      "现场无运行中的 DeepSeek Harness 进程",
+      "<DSH_INSTALL>/resources/app.asar 未解析"
+    ]
+  },
+  "sourceBuild": {
+    "kind": "源码构建（仓库内构建产物）",
+    "distBuildInfo": "dist/build-info.json",
+    "version": "0.53.37",
+    "gitSha": "2624b0d",
+    "dirty": false,
+    "builtAt": "2026-12-21T07:13:16.310Z",
+    "buildVersion": "0.53.37+2624b0d",
+    "note": "与发行制品同源（2624b0d）；A01 不改 dist/ 与版本号"
+  },
+  "releaseInstall": {
+    "kind": "发行安装（桌面 profile 安装态）",
+    "profileDir": "<HOME>/.dsh/profiles/desktop",
+    "profileDependency": "dsh-prompt-enhancer: file:<HOME>/.dsh/profiles/desktop/vendor/dsh-prompt-enhancer-0.53.37.tgz",
+    "installedBuildInfoPath": "<HOME>/.dsh/profiles/desktop/node_modules/dsh-prompt-enhancer/dist/build-info.json",
+    "installedBuildInfo": {
+      "schemaVersion": 1,
+      "version": "0.53.37",
+      "gitSha": "2624b0d",
+      "dirty": false,
+      "builtAt": "2026-12-21T07:13:16.310Z",
+      "buildVersion": "0.53.37+2624b0d"
+    },
+    "vendorTgz": {
+      "path": "<HOME>/.dsh/profiles/desktop/vendor/dsh-prompt-enhancer-0.53.37.tgz",
+      "size": 451618,
+      "sha256": "C600DE2B085B2428BC84CB5A5A96703D78FAEC0A47E68811094DBA2DC8A44935"
+    },
+    "otherVendorTgzObserved": ["dsh-prompt-enhancer-0.53.30.tgz", "dsh-prompt-enhancer-0.53.34.tgz"],
+    "staleSnapshotNote": "答疑快照里的『安装态 0.53.34 / 宿主 0.2.x』已过时，禁止伪报；本次现场实测：DSH 宿主 0.3.0-rc.4，桌面 profile 安装态 dsh-prompt-enhancer 0.53.37+2624b0d（dirty=false）"
+  },
+  "residueCleanup": {
+    "item": "仓库根未跟踪目录 package/",
+    "finding": "确认为 dsh-prompt-enhancer-0.53.37.tgz 解包残留：149 个文件，树摘要 5fd20e4df62ac54e727fe60e3f662401a03e9ef3a67c2be6e3f4cde20b7251c0，与 tmp 解包完全一致；build-info 为 0.53.37+2624b0d dirty=false",
+    "action": "移出仓库到 <TEMP>/<scratch>/residue-package-0.53.37-2624b0d（未删除，留存备查）",
+    "gitStatusAtStart": "clean（package/ 移出后、本轮新增 test/** 之前）",
+    "candidateBranch": "从 HEAD 2624b0d048a0b938750ff68bbd3efac08bd23a8d 创建本地分支 stage-a（git switch -c stage-a）"
+  },
+  "verificationCommands": [
+    "git -C <REPO> rev-parse HEAD / HEAD^{tree} / HEAD^ / branch --show-current / tag --points-at HEAD",
+    "Get-FileHash package.json,package-lock.json,dsh-prompt-enhancer-0.53.37.tgz -Algorithm SHA256",
+    "node -v; npm -v; (Get-CimInstance Win32_OperatingSystem); Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion'",
+    "(Get-Item '<DSH_INSTALL>/DeepSeek Harness.exe').VersionInfo; Get-ItemProperty HKLM/HKCU Uninstall\\* | Where DisplayName -match 'DeepSeek Harness'",
+    "Get-Content <HOME>/.dsh/profiles/desktop/node_modules/dsh-prompt-enhancer/dist/build-info.json; Get-FileHash <HOME>/.dsh/profiles/desktop/vendor/dsh-prompt-enhancer-0.53.37.tgz",
+    "gh run view 50749416205 --json databaseId,headSha,status,conclusion,name; gh release view v0.53.37 --json tagName,name,assets"
+  ],
+  "evidenceFiles": [
+    "test/stage-a/A01-baseline.json",
+    "test/stage-a/A01-baseline.md",
+    "test/stage-a/evidence/A04-R01-KPL-observation.json"
+  ]
+}

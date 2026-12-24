@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createPromptEnhancer } from '../src/plugin.js';
+import { buildFingerprint } from '../src/core/build-info.js';
 import { mountRealHost } from '../src/host/real-host.js';
 
 interface RegisteredCommand {
@@ -77,8 +78,9 @@ function makeInjectHarness() {
 test('真实宿主：通过 ctx.get 拿到 commands 并注册斜杠命令', async () => {
   const host = makeHost();
   const runtime = makeRuntime();
+  const probeDir = mkdtempSync(join(tmpdir(), 'pe-realhost-probe-'));
   try {
-    const report = mountRealHost({ ctx: host.ctx, runtime, config: runtime.resolvedConfig, log: () => {} });
+    const report = mountRealHost({ ctx: host.ctx, runtime, config: runtime.resolvedConfig, log: () => {}, probeDir });
     assert.equal(report.command, true, JSON.stringify(report));
     assert.equal(report.preStep, true, JSON.stringify(report));
     assert.ok(host.commands.has('enhance'));
@@ -88,11 +90,45 @@ test('真实宿主：通过 ctx.get 拿到 commands 并注册斜杠命令', asyn
     assert.equal(result.kind, 'success');
     assert.ok(result.text && result.text.includes('周报'));
 
-    const state = await handler({ rawInput: '', commandId: 'c2' });
+    const build = buildFingerprint();
+    const beforeMetrics = structuredClone(runtime.panelState().metrics);
+    const beforeLastResult = structuredClone(runtime.lastResult);
+    const beforeSnapshot = structuredClone(runtime.lastSnapshot());
+    const originalSubmit = runtime.submit;
+    let submitCalls = 0;
+    runtime.submit = async (input) => {
+      submitCalls += 1;
+      return originalSubmit.call(runtime, input);
+    };
+    const originalFetch = globalThis.fetch;
+    let fetchCalls = 0;
+    globalThis.fetch = (async () => {
+      fetchCalls += 1;
+      throw new Error('empty slash command must not fetch');
+    }) as unknown as typeof fetch;
+    let state: { kind: string; text?: string };
+    try {
+      state = await handler({ rawInput: '', commandId: 'c2' });
+    } finally {
+      globalThis.fetch = originalFetch;
+      runtime.submit = originalSubmit;
+    }
     assert.equal(state.kind, 'success');
     assert.ok(state.text && state.text.includes('/enhance'));
+    assert.ok(state.text && state.text.includes(build.version));
+    assert.ok(state.text && state.text.includes(build.buildVersion));
+    assert.equal(state.text?.includes('0.1.0'), false);
+    assert.equal(submitCalls, 0, '空命令不应进入模型调用链路');
+    assert.equal(fetchCalls, 0, '空命令不应发起外连');
+    assert.deepEqual(runtime.panelState().metrics, beforeMetrics);
+    assert.deepEqual(runtime.lastResult, beforeLastResult);
+    assert.deepEqual(runtime.lastSnapshot(), beforeSnapshot);
+    const mount = JSON.parse(readFileSync(join(probeDir, 'mount.json'), 'utf8')) as Record<string, unknown>;
+    assert.equal(mount.version, build.version);
+    assert.equal(mount.buildVersion, build.buildVersion);
   } finally {
     runtime.dispose();
+    rmSync(probeDir, { recursive: true, force: true });
   }
 });
 

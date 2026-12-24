@@ -1,0 +1,86 @@
+{
+  "schemaVersion": 1,
+  "recordId": "A04-R06-KPL-observation",
+  "capturedAt": "2026-12-23T09:43:32.754Z",
+  "version": "0.53.37",
+  "baseCommit": "2624b0d048a0b938750ff68bbd3efac08bd23a8d",
+  "note": "当前基线在断网守卫下的离线实测观察值（无 active provider、无宿主模型，本地模板通道）；只作原始正文留档与对照，不是独立预期，不得用于更新正确答案。",
+  "input": "请把这份销售明细整理成表格，按顺序保留日期、SKU、销售额、订单量、利润这五列。利润的计算口径还没有，先标待定。",
+  "K": {
+    "point": "K",
+    "endpoint": "/enhance (slash command)",
+    "mountReport": {
+      "command": true,
+      "preStep": true,
+      "previewMounted": false,
+      "previewReason": "webServer 不可用",
+      "lastPreviewFailure": "webServer 不可用",
+      "previewWaitMs": 0,
+      "previewTries": 1,
+      "reasons": []
+    },
+    "result": {
+      "kind": "success",
+      "text": "你是一名资深数据工程师。请完成下面这项任务：\n\n请把这份销售明细整理成表格，按顺序保留日期、SKU、销售额、订单量、利润这五列。利润的计算口径还没有，先标待定。\n\n请区分事实、推断与建议，每条结论给出可验证的下一步。\n不要用假设的数字代替缺失的数据。\n\n如果缺少数据或材料，请先列出需要补充的信息，不要自行假设。\n\n待补充：数据或材料\n需要确认：待补充：数据或材料"
+    }
+  },
+  "PL": {
+    "mountReport": {
+      "mounted": true
+    },
+    "P": {
+      "point": "P",
+      "endpoint": "/prompt-enhancer/constraints",
+      "ok": true,
+      "provider": "local-template",
+      "intent": "analysis",
+      "scene": "analysis",
+      "language": "zh",
+      "sourceText": "请把这份销售明细整理成表格，按顺序保留日期、SKU、销售额、订单量、利润这五列。利润的计算口径还没有，先标待定。",
+      "constraintText": "【执行边界】\n- 只处理下面的原任务，不扩展未要求的功能、范围或交付物。\n- 不编造原文未提供的业务事实、数据、接口、依赖或技术选型；缺失项先列出再执行。\n\n【约束】\n- 资深数据工程师\n- 如果缺少数据或材料，请先列出需要补充的信息，不要自行假设。\n\n【输出规范】\n- 先给结论，再展开；结构清晰，避免空话。\n- 完成时说明可执行的验证方式，不要只描述“应该能工作”。",
+      "composedText": "【执行边界】\n- 只处理下面的原任务，不扩展未要求的功能、范围或交付物。\n- 不编造原文未提供的业务事实、数据、接口、依赖或技术选型；缺失项先列出再执行。\n\n【约束】\n- 资深数据工程师\n- 如果缺少数据或材料，请先列出需要补充的信息，不要自行假设。\n\n【输出规范】\n- 先给结论，再展开；结构清晰，避免空话。\n- 完成时说明可执行的验证方式，不要只描述“应该能工作”。\n\n【原任务】\n请把这份销售明细整理成表格，按顺序保留日期、SKU、销售额、订单量、利润这五列。利润的计算口径还没有，先标待定。",
+      "noticeText": "提示词增强：追加 6 条边界与约束\n- 边界：只处理下面的原任务，不扩展未要求的功能、范围或交付物。\n- 边界：不编造原文未提供的业务事实、数据、接口、依赖或技术选型；缺失项先列出再执行。\n- 约束：资深数据工程师\n- 待补充：如果缺少数据或材料，请先列出需要补充的信息，不要自行假设。\n- 规范：先给结论，再展开；结构清晰，避免空话。\n- 规范：完成时说明可执行的验证方式，不要只描述“应该能工作”。",
+      "itemsCount": 6
+    },
+    "L": {
+      "point": "L",
+      "endpoint": "/prompt-enhancer/rewrite (stage=expand, text=baseText=composedText, sourceText=原文, constraintText=第一步约束, tier=deep)",
+      "ok": true,
+      "provider": "local-template",
+      "model": null,
+      "text": "【执行边界】\n- 只处理下面的原任务，不扩展未要求的功能、范围或交付物。\n- 不编造原文未提供的业务事实、数据、接口、依赖或技术选型；缺失项先列出再执行。\n\n【约束】\n- 资深数据工程师\n- 如果缺少数据或材料，请先列出需要补充的信息，不要自行假设。\n\n【输出规范】\n- 先给结论，再展开；结构清晰，避免空话。\n- 完成时说明可执行的验证方式，不要只描述“应该能工作”。\n\n请完成：把这份销售明细整理成表格，按顺序保留日期、SKU、销售额、订单量、利润这五列。利润的计算口径还没有，先标待定。\n\n目标\n- 完成后用一句话说明达到的效果\n\n要求\n- 【待补充：核心要求，逐条列出】\n- 边界与异常：【待补充：非法输入或失败时如何处理】\n\n交付\n- 说明如何运行或验证\n- 技术栈：【待补充：未指定时补充】\n\n验收\n- 【待补充：怎样算完成】",
+      "partial": false,
+      "failurePrimary": "no_config",
+      "error": null,
+      "expandHardening": {
+        "sections": [
+          "目标",
+          "数据范围",
+          "口径",
+          "分析维度",
+          "输出形式",
+          "验收"
+        ],
+        "kind": "generic",
+        "cap": 600,
+        "minChars": 200,
+        "before": 267,
+        "after": 267,
+        "normalized": false,
+        "trimmed": false,
+        "trimFailed": true,
+        "underMin": false
+      }
+    }
+  },
+  "guard": {
+    "summary": {
+      "rules": 3,
+      "stubCalls": 0,
+      "stubCallsByRule": {},
+      "outboundAttempts": 0,
+      "outboundByApi": {}
+    },
+    "outboundAttempts": []
+  }
+}

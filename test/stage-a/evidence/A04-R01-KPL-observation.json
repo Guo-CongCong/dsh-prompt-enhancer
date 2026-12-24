@@ -1,0 +1,86 @@
+{
+  "schemaVersion": 1,
+  "recordId": "A04-R01-KPL-observation",
+  "capturedAt": "2026-12-22T09:38:15.985Z",
+  "version": "0.53.37",
+  "baseCommit": "2624b0d048a0b938750ff68bbd3efac08bd23a8d",
+  "note": "当前基线在断网守卫下的离线实测观察值（无 active provider、无宿主模型，本地模板通道）；只作原始正文留档与对照，不是独立预期，不得用于更新正确答案。",
+  "input": "请分析美国站近30天的亚马逊广告报表，按活动分组，列出 CPC、CTR、ACOS 和转化率，找出高花费无订单的关键词并给出操作建议。每个活动日预算不超过5美元，不得暂停清仓款。",
+  "K": {
+    "point": "K",
+    "endpoint": "/enhance (slash command)",
+    "mountReport": {
+      "command": true,
+      "preStep": true,
+      "previewMounted": false,
+      "previewReason": "webServer 不可用",
+      "lastPreviewFailure": "webServer 不可用",
+      "previewWaitMs": 0,
+      "previewTries": 1,
+      "reasons": []
+    },
+    "result": {
+      "kind": "success",
+      "text": "你是一名资深数据工程师。请完成下面这项任务：\n\n请分析美国站近30天的亚马逊广告报表，按活动分组，列出 CPC、CTR、ACOS 和转化率，找出高花费无订单的关键词并给出操作建议。每个活动日预算不超过5美元，不得暂停清仓款。\n\n请区分事实、推断与建议，每条结论给出可验证的下一步。\n不要用假设的数字代替缺失的数据。\n\n如果缺少数据或材料，请先列出需要补充的信息，不要自行假设。\n\n待补充：数据或材料\n需要确认：待补充：数据或材料"
+    }
+  },
+  "PL": {
+    "mountReport": {
+      "mounted": true
+    },
+    "P": {
+      "point": "P",
+      "endpoint": "/prompt-enhancer/constraints",
+      "ok": true,
+      "provider": "local-template",
+      "intent": "analysis",
+      "scene": "analysis",
+      "language": "zh",
+      "sourceText": "请分析美国站近30天的亚马逊广告报表，按活动分组，列出 CPC、CTR、ACOS 和转化率，找出高花费无订单的关键词并给出操作建议。每个活动日预算不超过5美元，不得暂停清仓款。",
+      "constraintText": "【执行边界】\n- 只处理下面的原任务，不扩展未要求的功能、范围或交付物。\n- 不编造原文未提供的业务事实、数据、接口、依赖或技术选型；缺失项先列出再执行。\n\n【约束】\n- 资深数据工程师\n- 如果缺少数据或材料，请先列出需要补充的信息，不要自行假设。\n\n【输出规范】\n- 先给结论，再展开；结构清晰，避免空话。\n- 完成时说明可执行的验证方式，不要只描述“应该能工作”。",
+      "composedText": "【执行边界】\n- 只处理下面的原任务，不扩展未要求的功能、范围或交付物。\n- 不编造原文未提供的业务事实、数据、接口、依赖或技术选型；缺失项先列出再执行。\n\n【约束】\n- 资深数据工程师\n- 如果缺少数据或材料，请先列出需要补充的信息，不要自行假设。\n\n【输出规范】\n- 先给结论，再展开；结构清晰，避免空话。\n- 完成时说明可执行的验证方式，不要只描述“应该能工作”。\n\n【原任务】\n请分析美国站近30天的亚马逊广告报表，按活动分组，列出 CPC、CTR、ACOS 和转化率，找出高花费无订单的关键词并给出操作建议。每个活动日预算不超过5美元，不得暂停清仓款。",
+      "noticeText": "提示词增强：追加 6 条边界与约束\n- 边界：只处理下面的原任务，不扩展未要求的功能、范围或交付物。\n- 边界：不编造原文未提供的业务事实、数据、接口、依赖或技术选型；缺失项先列出再执行。\n- 约束：资深数据工程师\n- 待补充：如果缺少数据或材料，请先列出需要补充的信息，不要自行假设。\n- 规范：先给结论，再展开；结构清晰，避免空话。\n- 规范：完成时说明可执行的验证方式，不要只描述“应该能工作”。",
+      "itemsCount": 6
+    },
+    "L": {
+      "point": "L",
+      "endpoint": "/prompt-enhancer/rewrite (stage=expand, text=baseText=composedText, sourceText=原文, constraintText=第一步约束, tier=deep)",
+      "ok": true,
+      "provider": "local-template",
+      "model": null,
+      "text": "【执行边界】\n- 只处理下面的原任务，不扩展未要求的功能、范围或交付物。\n- 不编造原文未提供的业务事实、数据、接口、依赖或技术选型；缺失项先列出再执行。\n\n【约束】\n- 资深数据工程师\n- 如果缺少数据或材料，请先列出需要补充的信息，不要自行假设。\n\n【输出规范】\n- 先给结论，再展开；结构清晰，避免空话。\n- 完成时说明可执行的验证方式，不要只描述“应该能工作”。\n\n请完成「分析美国站近30天的亚马逊广告报表，按活动分组，列出 CPC、CTR、ACOS 和转化率，找出高花费无订单的关键词并给出」的分析。\n\n目标\n- 用一个明确结论回答一个问题，而不是罗列指标\n\n数据范围\n- 【待补充：时间区间、口径定义、样本量】\n\n分析维度\n- 【待补充：按什么拆（渠道 / 品类 / 客户 / 月度）】\n\n输出\n- 结论先行，再给支撑数据\n- 关键数字标注口径\n- 【待补充：交付形式：表格 / 图表 / 一句话结论】\n\n验收\n- 【待补充：怎样算分析到位】",
+      "partial": false,
+      "failurePrimary": "no_config",
+      "error": null,
+      "expandHardening": {
+        "sections": [
+          "目标",
+          "数据范围",
+          "口径",
+          "分析维度",
+          "输出形式",
+          "验收"
+        ],
+        "kind": "generic",
+        "cap": 600,
+        "minChars": 200,
+        "before": 292,
+        "after": 292,
+        "normalized": false,
+        "trimmed": false,
+        "trimFailed": true,
+        "underMin": false
+      }
+    }
+  },
+  "guard": {
+    "summary": {
+      "rules": 3,
+      "stubCalls": 0,
+      "stubCallsByRule": {},
+      "outboundAttempts": 0,
+      "outboundByApi": {}
+    },
+    "outboundAttempts": []
+  }
+}

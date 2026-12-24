@@ -1,0 +1,46 @@
+{
+  "schemaVersion": 1,
+  "suite": "stage-a-offline",
+  "version": "0.53.37",
+  "baseCommit": "2624b0d048a0b938750ff68bbd3efac08bd23a8d",
+  "note": "A02 断网测试固定响应夹具：只覆盖本套断网场景用到的 3 条外部请求（GET /models、POST /chat/completions 非流式与流式）。fixtureApiKey 是测试替身用的假 key（匹配 secret-scan FIXTURE_PATTERN），不是任何真实凭据；所有请求由 test/offline/preload.ts 在进程启动时阻断/替换，不会真的发网。",
+  "fixtureApiKey": "sk-test-offline-0001",
+  "expectations": {
+    "upstreamModels": ["deepseek-chat", "deepseek-reasoner", "deepseek-embedding"],
+    "models": ["deepseek-chat", "deepseek-reasoner"],
+    "recommended": "deepseek-chat",
+    "rewriteText": "【离线固定生成·非流式】按你的要求，用 Python 写一个爬虫：先完成请求与重试逻辑，再补充日志记录，最后给出可直接运行的示例。",
+    "streamText": "【离线固定生成·流式】按你的要求，用 Python 写一个爬虫：先完成请求与重试逻辑，再补充日志记录，最后给出可直接运行的示例。",
+    "profileName": "Offline Fixture",
+    "model": "deepseek-chat",
+    "baseURL": "https://api.deepseek.com",
+    "rewriteInput": "写个爬虫，用 Python，带重试和日志"
+  },
+  "rules": [
+    {
+      "id": "models-list",
+      "method": "GET",
+      "url": "https://api.deepseek.com/models",
+      "status": 200,
+      "headers": { "content-type": "application/json; charset=utf-8" },
+      "body": "{\"object\":\"list\",\"data\":[{\"id\":\"deepseek-chat\",\"object\":\"model\",\"owned_by\":\"deepseek\"},{\"id\":\"deepseek-reasoner\",\"object\":\"model\",\"owned_by\":\"deepseek\"},{\"id\":\"deepseek-embedding\",\"object\":\"model\",\"owned_by\":\"deepseek\"}]}"
+    },
+    {
+      "id": "chat-stream",
+      "method": "POST",
+      "url": "https://api.deepseek.com/chat/completions",
+      "bodyIncludes": "\"stream\":true",
+      "status": 200,
+      "headers": { "content-type": "text/event-stream; charset=utf-8" },
+      "body": "data: {\"choices\":[{\"delta\":{\"content\":\"【离线固定生成·流式】按你的要求，用 Python 写一个爬虫：\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"先完成请求与重试逻辑，再补充日志记录，\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"最后给出可直接运行的示例。\"}}]}\n\ndata: [DONE]\n\n"
+    },
+    {
+      "id": "chat-completions",
+      "method": "POST",
+      "url": "https://api.deepseek.com/chat/completions",
+      "status": 200,
+      "headers": { "content-type": "application/json; charset=utf-8" },
+      "body": "{\"id\":\"offline-stub\",\"object\":\"chat.completion\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"【离线固定生成·非流式】按你的要求，用 Python 写一个爬虫：先完成请求与重试逻辑，再补充日志记录，最后给出可直接运行的示例。\"},\"finish_reason\":\"stop\"}]}"
+    }
+  ]
+}
