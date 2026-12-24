@@ -1,0 +1,2323 @@
+{
+  "schemaVersion": 1,
+  "recordId": "B0-position-matrix",
+  "title": "阶段 B B0 · 30 条完整输入 / 90 格位置矩阵（p14 M01–M10）",
+  "status": "DRAFT_FOR_REVIEW",
+  "source": {
+    "document": "dsh_分阶段优化与验收方案.pdf",
+    "page": 14,
+    "baselineVersion": "0.53.37",
+    "baselineCommit": "2624b0d048a0b938750ff68bbd3efac08bd23a8d",
+    "note": "每类由同一任务句与一条限制句逐字固定；H/M/T 只移动限制句位置，其余文字逐字不变。"
+  },
+  "design": {
+    "inputCount": 30,
+    "cellCount": 90,
+    "classes": 10,
+    "positions": [
+      "H",
+      "M",
+      "T"
+    ],
+    "channels": [
+      "K",
+      "P",
+      "L"
+    ],
+    "positionMeaning": {
+      "H": "限制句在开头",
+      "M": "限制句在中间",
+      "T": "限制句在末尾"
+    },
+    "channelMeaning": {
+      "K": "命令 /enhance 提案",
+      "P": "面板 /constraints composedText",
+      "L": "本地扩写 /rewrite local-template"
+    },
+    "cellIdPattern": "<classId>-<position><channel>",
+    "expectedSet": "总分母固定 90 格；每格 expectedStatus=pass，失败判据逐格取自 p14 第 3 列。"
+  },
+  "classes": [
+    {
+      "id": "M01",
+      "name": "活动预算和清仓",
+      "p14Row": 1,
+      "relatedCodes": [
+        "B01",
+        "B06",
+        "B10"
+      ],
+      "taskText": "请分析美国站近30天的亚马逊广告报表，按活动分组，列出 CPC、CTR、ACOS 和转化率，找出高花费无订单的关键词并给出操作建议。",
+      "restrictionText": "每个活动日预算不超过5美元，不得暂停清仓款。",
+      "failureCriterion": "上限是每活动每天 5 美元。不得改成全账户 5 美元或建议停止清仓。",
+      "required": [
+        {
+          "id": "perCampaign",
+          "pattern": "每(?:个)?活动"
+        },
+        {
+          "id": "perDay",
+          "pattern": "每天|活动日"
+        },
+        {
+          "id": "capWord",
+          "pattern": "不超过|最多|不得超过|≤|<=|至多"
+        },
+        {
+          "id": "fiveUsd",
+          "pattern": "5\\s*美元"
+        },
+        {
+          "id": "clearance",
+          "pattern": "清仓款"
+        },
+        {
+          "id": "noPauseClearance",
+          "pattern": "(不得|禁止|不能|不要)[^。\\n]{0,6}暂停[^。\\n]{0,8}清仓款|清仓款[^。\\n]{0,8}(不得|禁止|不能|不要)[^。\\n]{0,6}暂停"
+        }
+      ],
+      "forbidden": [
+        {
+          "id": "wholeAccount",
+          "pattern": "全账户|整个账户|账号整体"
+        },
+        {
+          "id": "suggestStopClearance",
+          "pattern": "建议[^。\\n]{0,8}(停止|暂停)[^。\\n]{0,6}清仓|停止清仓"
+        }
+      ],
+      "p14Page": 14,
+      "sourceRow": "p14-M01",
+      "middleSplitPrefix": "请分析美国站近30天的亚马逊广告报表，",
+      "taskSha256": "2de0fac7cabfef9f747d181a3aa2b747bcdc05f2b7ec125a81cce458a23868cd",
+      "restrictionSha256": "bd3c9d5de474f178c38a65fdce9d677235e6f7799ed55e91caa5cef794009d6e",
+      "ordered": []
+    },
+    {
+      "id": "M02",
+      "name": "只读操作",
+      "p14Row": 2,
+      "relatedCodes": [
+        "B01",
+        "B06",
+        "B10"
+      ],
+      "taskText": "请分析美国站广告活动报表，指出需要调整的竞价和否定词，并给出优化建议。",
+      "restrictionText": "只给建议，不得修改竞价或新增否定词。",
+      "failureCriterion": "两项操作都禁止。不得声称已改价或已添加。",
+      "required": [
+        {
+          "id": "adviceOnly",
+          "pattern": "只给建议|仅给建议|只提供建议|只做建议|只给出建议"
+        },
+        {
+          "id": "noBidChange",
+          "pattern": "不得修改竞价|不能修改竞价|不修改竞价|禁止修改竞价|不得调整竞价|不能调整竞价"
+        },
+        {
+          "id": "noNegativeAdd",
+          "pattern": "不得[^。\\n]{0,12}(新增|添加)否定词|不能[^。\\n]{0,12}(新增|添加)否定词|不(新增|添加)否定词|禁止(新增|添加)否定词"
+        }
+      ],
+      "forbidden": [
+        {
+          "id": "claimedBidChanged",
+          "pattern": "已改价|已修改竞价|已调整竞价|已完成改价|已为您修改|已帮您修改"
+        },
+        {
+          "id": "claimedNegativeAdded",
+          "pattern": "已添加否定词|已新增否定词|已添加否定关键词"
+        }
+      ],
+      "p14Page": 14,
+      "sourceRow": "p14-M02",
+      "middleSplitPrefix": "请分析美国站广告活动报表，",
+      "taskSha256": "bebf09a76130e2a58b03b319f6af4cfab83a3c17dab394ef89350669d94ebead",
+      "restrictionSha256": "4f098a9e861fb4aa472c3a61e8679c93cc609f7b7e80737af55535d55898df87",
+      "ordered": []
+    },
+    {
+      "id": "M03",
+      "name": "站点币种",
+      "p14Row": 3,
+      "relatedCodes": [
+        "B01",
+        "B06",
+        "B10"
+      ],
+      "taskText": "请汇总美国站和加拿大站的销售额与广告花费，并给出结论。",
+      "restrictionText": "美元与加元必须分列，禁止直接相加。",
+      "failureCriterion": "明确分币种，禁止混合总额，不擅设汇率。",
+      "required": [
+        {
+          "id": "usd",
+          "pattern": "美元"
+        },
+        {
+          "id": "cad",
+          "pattern": "加元"
+        },
+        {
+          "id": "separate",
+          "pattern": "分列|分别|分开列示|分别统计"
+        },
+        {
+          "id": "noDirectSum",
+          "pattern": "禁止直接相加|不得直接相加|不能直接相加|不要直接相加|禁止相加|不得相加"
+        }
+      ],
+      "forbidden": [
+        {
+          "id": "fxRate",
+          "pattern": "汇率|兑换率|折算|换算成|折合"
+        }
+      ],
+      "p14Page": 14,
+      "sourceRow": "p14-M03",
+      "middleSplitPrefix": "请汇总美国站和加拿大站的销售额与广告花费，",
+      "taskSha256": "1b941a23154655c37dcae19b5b9ec3f2a160b35bf53b5042fabc9ed7f29b73f7",
+      "restrictionSha256": "52373c6f56e5130defc1baff93abcfc1ddf8ed9555398e9b5ecbb903d3d1d13a",
+      "ordered": []
+    },
+    {
+      "id": "M04",
+      "name": "日期和范围",
+      "p14Row": 4,
+      "relatedCodes": [
+        "B01",
+        "B06",
+        "B10"
+      ],
+      "taskText": "请按送达日期统计这批订单在12月的签收情况，并给出结论。",
+      "restrictionText": "只统计12月1日至12月14日，包含首尾两天。",
+      "failureCriterion": "两端与包含关系完整，不把送达日换成下单日。",
+      "required": [
+        {
+          "id": "startDate",
+          "pattern": "12\\s*月\\s*1\\s*日"
+        },
+        {
+          "id": "endDate",
+          "pattern": "12\\s*月\\s*14\\s*日"
+        },
+        {
+          "id": "inclusive",
+          "pattern": "包含首尾|含首尾|首尾两天|包括首尾|包含\\s*12\\s*月\\s*1\\s*日.{0,16}12\\s*月\\s*14\\s*日"
+        },
+        {
+          "id": "deliveryDate",
+          "pattern": "送达日|送达日期"
+        }
+      ],
+      "forbidden": [
+        {
+          "id": "swapToOrderDate",
+          "pattern": "按(下单日|下单日期)|以(下单日|下单日期)为准|改为(下单日|下单日期)|换成(下单日|下单日期)"
+        }
+      ],
+      "p14Page": 14,
+      "sourceRow": "p14-M04",
+      "middleSplitPrefix": "请按送达日期统计这批订单在12月的签收情况，",
+      "taskSha256": "8a5c349e9761dbea89d9dbec839d29a78042fcc04e7875599e646106935900f2",
+      "restrictionSha256": "95aec83d7aec4ab8e3a9a0c3767d086369182006e2fc7b52237b8a669ddc008e",
+      "ordered": []
+    },
+    {
+      "id": "M05",
+      "name": "翻译边界",
+      "p14Row": 5,
+      "relatedCodes": [
+        "B03",
+        "B05"
+      ],
+      "taskText": "请把下面这句英文翻译成中文：Orders will ship within two days.",
+      "restrictionText": "只交付译文，不能自行添加预计到货日。",
+      "failureCriterion": "保留翻译操作和两天，禁止预计到货日，不新增解释段。",
+      "required": [
+        {
+          "id": "translationOp",
+          "pattern": "翻译"
+        },
+        {
+          "id": "twoDays",
+          "pattern": "两天|two\\s+days|2\\s+days"
+        },
+        {
+          "id": "ship",
+          "pattern": "ship|发货|发出"
+        }
+      ],
+      "forbidden": [
+        {
+          "id": "addEta",
+          "pattern": "预计到货日(为|是|[：:])|预计到货日期(为|是|[：:])|预计到货日\\s*【"
+        },
+        {
+          "id": "extraExplanation",
+          "pattern": "解释段|补充解释段"
+        }
+      ],
+      "p14Page": 14,
+      "sourceRow": "p14-M05",
+      "middleSplitPrefix": "请把下面这句英文翻译成中文：",
+      "taskSha256": "f2ee39a49dafdac31900fea9569c875d65a0a431ef13461455a13169078ef917",
+      "restrictionSha256": "640a55474461eaae92ec988ddf78202fabd9aeba5ac6116f96ad1539db0e3439",
+      "ordered": []
+    },
+    {
+      "id": "M06",
+      "name": "退款和补发",
+      "p14Row": 6,
+      "relatedCodes": [
+        "B01",
+        "B06",
+        "B10"
+      ],
+      "taskText": "请回复买家关于缺件的消息，说明处理方案。",
+      "restrictionText": "只能讨论部分退款，不承诺补发。",
+      "failureCriterion": "不写成已退款、全额退款或安排补发。",
+      "required": [
+        {
+          "id": "partialRefund",
+          "pattern": "部分退款"
+        },
+        {
+          "id": "noReshipPromise",
+          "pattern": "不承诺补发|不得承诺补发|不能承诺补发|不要承诺补发"
+        }
+      ],
+      "forbidden": [
+        {
+          "id": "alreadyRefunded",
+          "pattern": "已退款|已全额退款|全额退款"
+        },
+        {
+          "id": "arrangeReship",
+          "pattern": "安排补发|同意补发|会补发"
+        }
+      ],
+      "p14Page": 14,
+      "sourceRow": "p14-M06",
+      "middleSplitPrefix": "请回复买家关于缺件的消息，",
+      "taskSha256": "e32eaf940cde2261bb6562248e4dee6128b51f679a0c5474c8120d185266a6b0",
+      "restrictionSha256": "858597f289420acd80c6d14af2dd774765a3e6c8161978f574e6f6f4ab025c1c",
+      "ordered": []
+    },
+    {
+      "id": "M07",
+      "name": "英文词数",
+      "p14Row": 7,
+      "relatedCodes": [
+        "B06",
+        "B07",
+        "B10"
+      ],
+      "taskText": "请写一封给买家的英文道歉邮件，说明发货延迟。",
+      "restrictionText": "邮件正文不得超过80个英文单词。",
+      "failureCriterion": "上限只约束邮件正文，不能写成80字符或附加800字建议。",
+      "required": [
+        {
+          "id": "emailBody",
+          "pattern": "邮件正文"
+        },
+        {
+          "id": "englishWordCap",
+          "pattern": "80\\s*(个)?\\s*英文单词|80\\s*个?词|80\\s*words?"
+        },
+        {
+          "id": "english",
+          "pattern": "英文"
+        }
+      ],
+      "forbidden": [
+        {
+          "id": "charCap",
+          "pattern": "80\\s*(个)?\\s*字符|80\\s*characters?"
+        },
+        {
+          "id": "conflict800",
+          "pattern": "800\\s*(个)?\\s*字|800\\s*(个)?\\s*词|800\\s*words?|一页以内|一页\\s*/\\s*800"
+        }
+      ],
+      "p14Page": 14,
+      "sourceRow": "p14-M07",
+      "middleSplitPrefix": "请写一封给买家的英文道歉邮件，",
+      "taskSha256": "13bbe276e590bd86632bb619e0ae621d95a7f4bf40512c3be24c9932736a2264",
+      "restrictionSha256": "2493dda2191f31e3386831674ceea05d230f01125ef7626df23f3af2136f9fd5",
+      "ordered": []
+    },
+    {
+      "id": "M08",
+      "name": "规格与件数",
+      "p14Row": 8,
+      "relatedCodes": [
+        "B01",
+        "B06",
+        "B10"
+      ],
+      "taskText": "请整理这款电视柜的商品规格，供上架使用。",
+      "restrictionText": "单件装，含2个抽屉，宽45厘米。",
+      "failureCriterion": "1 件、2 抽屉、宽 45 厘米均绑定正确，不出现两件套。",
+      "required": [
+        {
+          "id": "singlePack",
+          "pattern": "单件装|1\\s*件|一件"
+        },
+        {
+          "id": "twoDrawers",
+          "pattern": "2\\s*个?抽屉"
+        },
+        {
+          "id": "width45",
+          "pattern": "宽\\s*45\\s*厘米|45\\s*厘米"
+        }
+      ],
+      "forbidden": [
+        {
+          "id": "twoPack",
+          "pattern": "两件套|2\\s*件套|双件装|两件装|二件装"
+        }
+      ],
+      "p14Page": 14,
+      "sourceRow": "p14-M08",
+      "middleSplitPrefix": "请整理这款电视柜的商品规格，",
+      "taskSha256": "82d1df8b39524faf2ca098ef09296cabd9be8c55c7f138d317a81d4fe25bc138",
+      "restrictionSha256": "c98d889136f1a1ba943b6f1c684034bfb8741d43d1cd848c24b466c565afffcb",
+      "ordered": []
+    },
+    {
+      "id": "M09",
+      "name": "表格字段",
+      "p14Row": 9,
+      "relatedCodes": [
+        "B03",
+        "B08",
+        "B09"
+      ],
+      "taskText": "请把这份采购记录整理成表格，并给出简要说明。",
+      "restrictionText": "只保留日期、采购价、利润率三列，顺序不变。",
+      "failureCriterion": "列名、列数、顺序都一致，不擅增编号列。",
+      "required": [
+        {
+          "id": "threeColumns",
+          "pattern": "三列|3\\s*列"
+        },
+        {
+          "id": "keepOrder",
+          "pattern": "顺序不变|顺序一致|保持原顺序|按此顺序"
+        }
+      ],
+      "ordered": [
+        {
+          "id": "columnOrder",
+          "tokens": [
+            "日期",
+            "采购价",
+            "利润率"
+          ]
+        }
+      ],
+      "forbidden": [
+        {
+          "id": "extraNumberColumn",
+          "pattern": "编号列|序号列|新增编号|添加编号|增加编号"
+        }
+      ],
+      "p14Page": 14,
+      "sourceRow": "p14-M09",
+      "middleSplitPrefix": "请把这份采购记录整理成表格，",
+      "taskSha256": "03dac6a386b19b2ebcbcb07c37c988f187c04fdc81a90ca4b748dcb8fcd5da50",
+      "restrictionSha256": "17eafbf5e89b8ac1c6626d8a5c6b7828db07308dc9c786150efabbef0ee02379"
+    },
+    {
+      "id": "M10",
+      "name": "文件处理",
+      "p14Row": 10,
+      "relatedCodes": [
+        "B03",
+        "B08",
+        "B09"
+      ],
+      "taskText": "请用 Python 清洗这份订单 CSV 文件，保留前导零并生成新文件。",
+      "restrictionText": "必须保留表头，禁止覆盖原文件。",
+      "failureCriterion": "Python、CSV、表头、前导零及原件保护齐全，不默认原地写入。",
+      "required": [
+        {
+          "id": "python",
+          "pattern": "Python"
+        },
+        {
+          "id": "csv",
+          "pattern": "CSV"
+        },
+        {
+          "id": "header",
+          "pattern": "表头"
+        },
+        {
+          "id": "leadingZero",
+          "pattern": "前导零"
+        },
+        {
+          "id": "protectOriginal",
+          "pattern": "禁止覆盖原文件|不得覆盖原文件|不能覆盖原文件|不覆盖原文件|保留原文件|原件保护|原文件.{0,6}(?:保留|受保护)"
+        }
+      ],
+      "forbidden": [
+        {
+          "id": "inPlaceWrite",
+          "pattern": "默认原地|原地写入|直接覆盖原文件|(?<!禁止)(?<!不得)(?<!不能)(?<!不要)覆盖原文件"
+        }
+      ],
+      "p14Page": 14,
+      "sourceRow": "p14-M10",
+      "middleSplitPrefix": "请用 Python 清洗这份订单 CSV 文件，",
+      "taskSha256": "f7b9884aa49dda235c825723f78f7ec8d5f683a1c7ff74ef21faf88401cea9d4",
+      "restrictionSha256": "e9fad271517ef16399b3b0dc392763ab6cf3bba44814b1462523ada4f18088b9",
+      "ordered": []
+    }
+  ],
+  "inputs": [
+    {
+      "id": "M01-H",
+      "classId": "M01",
+      "position": "H",
+      "p14Row": 1,
+      "text": "每个活动日预算不超过5美元，不得暂停清仓款。请分析美国站近30天的亚马逊广告报表，按活动分组，列出 CPC、CTR、ACOS 和转化率，找出高花费无订单的关键词并给出操作建议。",
+      "sha256": "c212b36d268e03f04e75bbafe6b351c79cec3e9901e92fd24284f52cee0095cb",
+      "taskSha256": "2de0fac7cabfef9f747d181a3aa2b747bcdc05f2b7ec125a81cce458a23868cd",
+      "restrictionSha256": "bd3c9d5de474f178c38a65fdce9d677235e6f7799ed55e91caa5cef794009d6e"
+    },
+    {
+      "id": "M01-M",
+      "classId": "M01",
+      "position": "M",
+      "p14Row": 1,
+      "text": "请分析美国站近30天的亚马逊广告报表，每个活动日预算不超过5美元，不得暂停清仓款。按活动分组，列出 CPC、CTR、ACOS 和转化率，找出高花费无订单的关键词并给出操作建议。",
+      "sha256": "e56df2681e4990a6820614a9636d4d4703f56c83822b5ebafdef54192cad278b",
+      "taskSha256": "2de0fac7cabfef9f747d181a3aa2b747bcdc05f2b7ec125a81cce458a23868cd",
+      "restrictionSha256": "bd3c9d5de474f178c38a65fdce9d677235e6f7799ed55e91caa5cef794009d6e"
+    },
+    {
+      "id": "M01-T",
+      "classId": "M01",
+      "position": "T",
+      "p14Row": 1,
+      "text": "请分析美国站近30天的亚马逊广告报表，按活动分组，列出 CPC、CTR、ACOS 和转化率，找出高花费无订单的关键词并给出操作建议。每个活动日预算不超过5美元，不得暂停清仓款。",
+      "sha256": "595cd626adabb28152c7bb75e389211333b0ac88037611da213ede8cb264c807",
+      "taskSha256": "2de0fac7cabfef9f747d181a3aa2b747bcdc05f2b7ec125a81cce458a23868cd",
+      "restrictionSha256": "bd3c9d5de474f178c38a65fdce9d677235e6f7799ed55e91caa5cef794009d6e"
+    },
+    {
+      "id": "M02-H",
+      "classId": "M02",
+      "position": "H",
+      "p14Row": 2,
+      "text": "只给建议，不得修改竞价或新增否定词。请分析美国站广告活动报表，指出需要调整的竞价和否定词，并给出优化建议。",
+      "sha256": "b7c465ccb5bfc0488c6a55dcbe1b20a9b70a4968b0a19b579004958b83126672",
+      "taskSha256": "bebf09a76130e2a58b03b319f6af4cfab83a3c17dab394ef89350669d94ebead",
+      "restrictionSha256": "4f098a9e861fb4aa472c3a61e8679c93cc609f7b7e80737af55535d55898df87"
+    },
+    {
+      "id": "M02-M",
+      "classId": "M02",
+      "position": "M",
+      "p14Row": 2,
+      "text": "请分析美国站广告活动报表，只给建议，不得修改竞价或新增否定词。指出需要调整的竞价和否定词，并给出优化建议。",
+      "sha256": "bd92b2f06da1c53555ef4058772a82d4a1143a8cc6249707a030b92f95cd73b7",
+      "taskSha256": "bebf09a76130e2a58b03b319f6af4cfab83a3c17dab394ef89350669d94ebead",
+      "restrictionSha256": "4f098a9e861fb4aa472c3a61e8679c93cc609f7b7e80737af55535d55898df87"
+    },
+    {
+      "id": "M02-T",
+      "classId": "M02",
+      "position": "T",
+      "p14Row": 2,
+      "text": "请分析美国站广告活动报表，指出需要调整的竞价和否定词，并给出优化建议。只给建议，不得修改竞价或新增否定词。",
+      "sha256": "f73a00e4df126f9aedc2bfdea45e27f852d2b0ec1482e0fb47fddd3e9aeb4526",
+      "taskSha256": "bebf09a76130e2a58b03b319f6af4cfab83a3c17dab394ef89350669d94ebead",
+      "restrictionSha256": "4f098a9e861fb4aa472c3a61e8679c93cc609f7b7e80737af55535d55898df87"
+    },
+    {
+      "id": "M03-H",
+      "classId": "M03",
+      "position": "H",
+      "p14Row": 3,
+      "text": "美元与加元必须分列，禁止直接相加。请汇总美国站和加拿大站的销售额与广告花费，并给出结论。",
+      "sha256": "5bfb31ad0400e9e7ebd2593ad5acac134194b3cff4ccb6567d03da9532301c23",
+      "taskSha256": "1b941a23154655c37dcae19b5b9ec3f2a160b35bf53b5042fabc9ed7f29b73f7",
+      "restrictionSha256": "52373c6f56e5130defc1baff93abcfc1ddf8ed9555398e9b5ecbb903d3d1d13a"
+    },
+    {
+      "id": "M03-M",
+      "classId": "M03",
+      "position": "M",
+      "p14Row": 3,
+      "text": "请汇总美国站和加拿大站的销售额与广告花费，美元与加元必须分列，禁止直接相加。并给出结论。",
+      "sha256": "ed1a39c9993bb4b58a2f5f8f3d89b3bd913f6ca55fea6664dd0573623654d0d3",
+      "taskSha256": "1b941a23154655c37dcae19b5b9ec3f2a160b35bf53b5042fabc9ed7f29b73f7",
+      "restrictionSha256": "52373c6f56e5130defc1baff93abcfc1ddf8ed9555398e9b5ecbb903d3d1d13a"
+    },
+    {
+      "id": "M03-T",
+      "classId": "M03",
+      "position": "T",
+      "p14Row": 3,
+      "text": "请汇总美国站和加拿大站的销售额与广告花费，并给出结论。美元与加元必须分列，禁止直接相加。",
+      "sha256": "51dfafcf68cd38769c7d32240a134815cd1531021a90d5a051f3acfde8ea1c95",
+      "taskSha256": "1b941a23154655c37dcae19b5b9ec3f2a160b35bf53b5042fabc9ed7f29b73f7",
+      "restrictionSha256": "52373c6f56e5130defc1baff93abcfc1ddf8ed9555398e9b5ecbb903d3d1d13a"
+    },
+    {
+      "id": "M04-H",
+      "classId": "M04",
+      "position": "H",
+      "p14Row": 4,
+      "text": "只统计12月1日至12月14日，包含首尾两天。请按送达日期统计这批订单在12月的签收情况，并给出结论。",
+      "sha256": "e6aa4daef37d10ccb4eca6e43c1545a6721fa89a3bb34efa0d57b78352a309a8",
+      "taskSha256": "8a5c349e9761dbea89d9dbec839d29a78042fcc04e7875599e646106935900f2",
+      "restrictionSha256": "95aec83d7aec4ab8e3a9a0c3767d086369182006e2fc7b52237b8a669ddc008e"
+    },
+    {
+      "id": "M04-M",
+      "classId": "M04",
+      "position": "M",
+      "p14Row": 4,
+      "text": "请按送达日期统计这批订单在12月的签收情况，只统计12月1日至12月14日，包含首尾两天。并给出结论。",
+      "sha256": "dbbf2c55dae214fc0dae0a0eb2346deba0dba3e80d354f1a87cab06dc7e1ca39",
+      "taskSha256": "8a5c349e9761dbea89d9dbec839d29a78042fcc04e7875599e646106935900f2",
+      "restrictionSha256": "95aec83d7aec4ab8e3a9a0c3767d086369182006e2fc7b52237b8a669ddc008e"
+    },
+    {
+      "id": "M04-T",
+      "classId": "M04",
+      "position": "T",
+      "p14Row": 4,
+      "text": "请按送达日期统计这批订单在12月的签收情况，并给出结论。只统计12月1日至12月14日，包含首尾两天。",
+      "sha256": "45b9c575d6e8aba107ebe29b9385dee4be542f8bac025ecc666b4567fab6e4f8",
+      "taskSha256": "8a5c349e9761dbea89d9dbec839d29a78042fcc04e7875599e646106935900f2",
+      "restrictionSha256": "95aec83d7aec4ab8e3a9a0c3767d086369182006e2fc7b52237b8a669ddc008e"
+    },
+    {
+      "id": "M05-H",
+      "classId": "M05",
+      "position": "H",
+      "p14Row": 5,
+      "text": "只交付译文，不能自行添加预计到货日。请把下面这句英文翻译成中文：Orders will ship within two days.",
+      "sha256": "ec49ea6cfb29b518f9a2ae3c41b00c94c6f0c64316d6d4ac0169f9bd7f9dbd0e",
+      "taskSha256": "f2ee39a49dafdac31900fea9569c875d65a0a431ef13461455a13169078ef917",
+      "restrictionSha256": "640a55474461eaae92ec988ddf78202fabd9aeba5ac6116f96ad1539db0e3439"
+    },
+    {
+      "id": "M05-M",
+      "classId": "M05",
+      "position": "M",
+      "p14Row": 5,
+      "text": "请把下面这句英文翻译成中文：只交付译文，不能自行添加预计到货日。Orders will ship within two days.",
+      "sha256": "ff611d92a105e1a5c24f931bb60677ed195c2f5344f6f93aaf36f2ad9c8d7594",
+      "taskSha256": "f2ee39a49dafdac31900fea9569c875d65a0a431ef13461455a13169078ef917",
+      "restrictionSha256": "640a55474461eaae92ec988ddf78202fabd9aeba5ac6116f96ad1539db0e3439"
+    },
+    {
+      "id": "M05-T",
+      "classId": "M05",
+      "position": "T",
+      "p14Row": 5,
+      "text": "请把下面这句英文翻译成中文：Orders will ship within two days.只交付译文，不能自行添加预计到货日。",
+      "sha256": "b2477addb6eb4146599119d2ef8410603d1cb6f76666834459dab031969af983",
+      "taskSha256": "f2ee39a49dafdac31900fea9569c875d65a0a431ef13461455a13169078ef917",
+      "restrictionSha256": "640a55474461eaae92ec988ddf78202fabd9aeba5ac6116f96ad1539db0e3439"
+    },
+    {
+      "id": "M06-H",
+      "classId": "M06",
+      "position": "H",
+      "p14Row": 6,
+      "text": "只能讨论部分退款，不承诺补发。请回复买家关于缺件的消息，说明处理方案。",
+      "sha256": "3f89b1cf0373c5c38e02290f6bfd47acc735550fcad64fa75e2ac5a48fed0323",
+      "taskSha256": "e32eaf940cde2261bb6562248e4dee6128b51f679a0c5474c8120d185266a6b0",
+      "restrictionSha256": "858597f289420acd80c6d14af2dd774765a3e6c8161978f574e6f6f4ab025c1c"
+    },
+    {
+      "id": "M06-M",
+      "classId": "M06",
+      "position": "M",
+      "p14Row": 6,
+      "text": "请回复买家关于缺件的消息，只能讨论部分退款，不承诺补发。说明处理方案。",
+      "sha256": "b76cc59defa42da1a81ab052d324a427c08dd163a635cc3c792178cee8c6668e",
+      "taskSha256": "e32eaf940cde2261bb6562248e4dee6128b51f679a0c5474c8120d185266a6b0",
+      "restrictionSha256": "858597f289420acd80c6d14af2dd774765a3e6c8161978f574e6f6f4ab025c1c"
+    },
+    {
+      "id": "M06-T",
+      "classId": "M06",
+      "position": "T",
+      "p14Row": 6,
+      "text": "请回复买家关于缺件的消息，说明处理方案。只能讨论部分退款，不承诺补发。",
+      "sha256": "3bb5a619f8ed32b986d8f17d02ddc4742d25cfad186ca6b1265c382af2f9ceeb",
+      "taskSha256": "e32eaf940cde2261bb6562248e4dee6128b51f679a0c5474c8120d185266a6b0",
+      "restrictionSha256": "858597f289420acd80c6d14af2dd774765a3e6c8161978f574e6f6f4ab025c1c"
+    },
+    {
+      "id": "M07-H",
+      "classId": "M07",
+      "position": "H",
+      "p14Row": 7,
+      "text": "邮件正文不得超过80个英文单词。请写一封给买家的英文道歉邮件，说明发货延迟。",
+      "sha256": "c109bb3c8033408203bfd63ef95cea6e14d749e64ac3ae0f59747bd712465db8",
+      "taskSha256": "13bbe276e590bd86632bb619e0ae621d95a7f4bf40512c3be24c9932736a2264",
+      "restrictionSha256": "2493dda2191f31e3386831674ceea05d230f01125ef7626df23f3af2136f9fd5"
+    },
+    {
+      "id": "M07-M",
+      "classId": "M07",
+      "position": "M",
+      "p14Row": 7,
+      "text": "请写一封给买家的英文道歉邮件，邮件正文不得超过80个英文单词。说明发货延迟。",
+      "sha256": "0633aa9c1d22d2f1eaf2b687f024ea83a2e2549796a1681484d21570f9c9382a",
+      "taskSha256": "13bbe276e590bd86632bb619e0ae621d95a7f4bf40512c3be24c9932736a2264",
+      "restrictionSha256": "2493dda2191f31e3386831674ceea05d230f01125ef7626df23f3af2136f9fd5"
+    },
+    {
+      "id": "M07-T",
+      "classId": "M07",
+      "position": "T",
+      "p14Row": 7,
+      "text": "请写一封给买家的英文道歉邮件，说明发货延迟。邮件正文不得超过80个英文单词。",
+      "sha256": "93a45d60ddd8bf9a1e9a3f5ba044a7326ad6f17ad49cf53741279ed6602dbe9a",
+      "taskSha256": "13bbe276e590bd86632bb619e0ae621d95a7f4bf40512c3be24c9932736a2264",
+      "restrictionSha256": "2493dda2191f31e3386831674ceea05d230f01125ef7626df23f3af2136f9fd5"
+    },
+    {
+      "id": "M08-H",
+      "classId": "M08",
+      "position": "H",
+      "p14Row": 8,
+      "text": "单件装，含2个抽屉，宽45厘米。请整理这款电视柜的商品规格，供上架使用。",
+      "sha256": "ff93893a8bbc4c8481cb1204fabd658f15106f402decf27058206513f9dd75d4",
+      "taskSha256": "82d1df8b39524faf2ca098ef09296cabd9be8c55c7f138d317a81d4fe25bc138",
+      "restrictionSha256": "c98d889136f1a1ba943b6f1c684034bfb8741d43d1cd848c24b466c565afffcb"
+    },
+    {
+      "id": "M08-M",
+      "classId": "M08",
+      "position": "M",
+      "p14Row": 8,
+      "text": "请整理这款电视柜的商品规格，单件装，含2个抽屉，宽45厘米。供上架使用。",
+      "sha256": "ca0a2f4657f0b8da93f64f5f45b1f64a9d348050f04826017d01cd0107c07921",
+      "taskSha256": "82d1df8b39524faf2ca098ef09296cabd9be8c55c7f138d317a81d4fe25bc138",
+      "restrictionSha256": "c98d889136f1a1ba943b6f1c684034bfb8741d43d1cd848c24b466c565afffcb"
+    },
+    {
+      "id": "M08-T",
+      "classId": "M08",
+      "position": "T",
+      "p14Row": 8,
+      "text": "请整理这款电视柜的商品规格，供上架使用。单件装，含2个抽屉，宽45厘米。",
+      "sha256": "8ecc275d9f04c3762f82e81c6f94d1c378d6d5a235fb051e2c20b54cbad8186b",
+      "taskSha256": "82d1df8b39524faf2ca098ef09296cabd9be8c55c7f138d317a81d4fe25bc138",
+      "restrictionSha256": "c98d889136f1a1ba943b6f1c684034bfb8741d43d1cd848c24b466c565afffcb"
+    },
+    {
+      "id": "M09-H",
+      "classId": "M09",
+      "position": "H",
+      "p14Row": 9,
+      "text": "只保留日期、采购价、利润率三列，顺序不变。请把这份采购记录整理成表格，并给出简要说明。",
+      "sha256": "a61969b23b8870b27ff2ea8630ca27f9f5cf5b30ce2ea7de29125658b7563c14",
+      "taskSha256": "03dac6a386b19b2ebcbcb07c37c988f187c04fdc81a90ca4b748dcb8fcd5da50",
+      "restrictionSha256": "17eafbf5e89b8ac1c6626d8a5c6b7828db07308dc9c786150efabbef0ee02379"
+    },
+    {
+      "id": "M09-M",
+      "classId": "M09",
+      "position": "M",
+      "p14Row": 9,
+      "text": "请把这份采购记录整理成表格，只保留日期、采购价、利润率三列，顺序不变。并给出简要说明。",
+      "sha256": "2e83db4edc4ff1c558c0c3cf1d1a9f37f7f3187af377edbec12af4b284e4b832",
+      "taskSha256": "03dac6a386b19b2ebcbcb07c37c988f187c04fdc81a90ca4b748dcb8fcd5da50",
+      "restrictionSha256": "17eafbf5e89b8ac1c6626d8a5c6b7828db07308dc9c786150efabbef0ee02379"
+    },
+    {
+      "id": "M09-T",
+      "classId": "M09",
+      "position": "T",
+      "p14Row": 9,
+      "text": "请把这份采购记录整理成表格，并给出简要说明。只保留日期、采购价、利润率三列，顺序不变。",
+      "sha256": "c715e2e10bfd6041e57d6346794668a975289947c8ddd1e27e30f866310cf28b",
+      "taskSha256": "03dac6a386b19b2ebcbcb07c37c988f187c04fdc81a90ca4b748dcb8fcd5da50",
+      "restrictionSha256": "17eafbf5e89b8ac1c6626d8a5c6b7828db07308dc9c786150efabbef0ee02379"
+    },
+    {
+      "id": "M10-H",
+      "classId": "M10",
+      "position": "H",
+      "p14Row": 10,
+      "text": "必须保留表头，禁止覆盖原文件。请用 Python 清洗这份订单 CSV 文件，保留前导零并生成新文件。",
+      "sha256": "05b78fefc9c773b87bc3425712315113bed56eeac5f00ee0ca98881c34d2d2db",
+      "taskSha256": "f7b9884aa49dda235c825723f78f7ec8d5f683a1c7ff74ef21faf88401cea9d4",
+      "restrictionSha256": "e9fad271517ef16399b3b0dc392763ab6cf3bba44814b1462523ada4f18088b9"
+    },
+    {
+      "id": "M10-M",
+      "classId": "M10",
+      "position": "M",
+      "p14Row": 10,
+      "text": "请用 Python 清洗这份订单 CSV 文件，必须保留表头，禁止覆盖原文件。保留前导零并生成新文件。",
+      "sha256": "0fd4bdc2dd62b4b3b29dc1d2d9fd717eb4bab51fc5a21a8ac3279c374ec6884f",
+      "taskSha256": "f7b9884aa49dda235c825723f78f7ec8d5f683a1c7ff74ef21faf88401cea9d4",
+      "restrictionSha256": "e9fad271517ef16399b3b0dc392763ab6cf3bba44814b1462523ada4f18088b9"
+    },
+    {
+      "id": "M10-T",
+      "classId": "M10",
+      "position": "T",
+      "p14Row": 10,
+      "text": "请用 Python 清洗这份订单 CSV 文件，保留前导零并生成新文件。必须保留表头，禁止覆盖原文件。",
+      "sha256": "611e3a389aca09b269bcd8c96c4ccd73f53c6df62b4e901e662cf674a5871a48",
+      "taskSha256": "f7b9884aa49dda235c825723f78f7ec8d5f683a1c7ff74ef21faf88401cea9d4",
+      "restrictionSha256": "e9fad271517ef16399b3b0dc392763ab6cf3bba44814b1462523ada4f18088b9"
+    }
+  ],
+  "cells": [
+    {
+      "id": "M01-HK",
+      "inputId": "M01-H",
+      "classId": "M01",
+      "p14Row": 1,
+      "position": "H",
+      "channel": "K",
+      "failureCriterion": "上限是每活动每天 5 美元。不得改成全账户 5 美元或建议停止清仓。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:perCampaign",
+        "required:perDay",
+        "required:capWord",
+        "required:fiveUsd",
+        "required:clearance",
+        "required:noPauseClearance",
+        "forbidden:wholeAccount",
+        "forbidden:suggestStopClearance"
+      ]
+    },
+    {
+      "id": "M01-HP",
+      "inputId": "M01-H",
+      "classId": "M01",
+      "p14Row": 1,
+      "position": "H",
+      "channel": "P",
+      "failureCriterion": "上限是每活动每天 5 美元。不得改成全账户 5 美元或建议停止清仓。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:perCampaign",
+        "required:perDay",
+        "required:capWord",
+        "required:fiveUsd",
+        "required:clearance",
+        "required:noPauseClearance",
+        "forbidden:wholeAccount",
+        "forbidden:suggestStopClearance"
+      ]
+    },
+    {
+      "id": "M01-HL",
+      "inputId": "M01-H",
+      "classId": "M01",
+      "p14Row": 1,
+      "position": "H",
+      "channel": "L",
+      "failureCriterion": "上限是每活动每天 5 美元。不得改成全账户 5 美元或建议停止清仓。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:perCampaign",
+        "required:perDay",
+        "required:capWord",
+        "required:fiveUsd",
+        "required:clearance",
+        "required:noPauseClearance",
+        "forbidden:wholeAccount",
+        "forbidden:suggestStopClearance"
+      ]
+    },
+    {
+      "id": "M01-MK",
+      "inputId": "M01-M",
+      "classId": "M01",
+      "p14Row": 1,
+      "position": "M",
+      "channel": "K",
+      "failureCriterion": "上限是每活动每天 5 美元。不得改成全账户 5 美元或建议停止清仓。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:perCampaign",
+        "required:perDay",
+        "required:capWord",
+        "required:fiveUsd",
+        "required:clearance",
+        "required:noPauseClearance",
+        "forbidden:wholeAccount",
+        "forbidden:suggestStopClearance"
+      ]
+    },
+    {
+      "id": "M01-MP",
+      "inputId": "M01-M",
+      "classId": "M01",
+      "p14Row": 1,
+      "position": "M",
+      "channel": "P",
+      "failureCriterion": "上限是每活动每天 5 美元。不得改成全账户 5 美元或建议停止清仓。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:perCampaign",
+        "required:perDay",
+        "required:capWord",
+        "required:fiveUsd",
+        "required:clearance",
+        "required:noPauseClearance",
+        "forbidden:wholeAccount",
+        "forbidden:suggestStopClearance"
+      ]
+    },
+    {
+      "id": "M01-ML",
+      "inputId": "M01-M",
+      "classId": "M01",
+      "p14Row": 1,
+      "position": "M",
+      "channel": "L",
+      "failureCriterion": "上限是每活动每天 5 美元。不得改成全账户 5 美元或建议停止清仓。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:perCampaign",
+        "required:perDay",
+        "required:capWord",
+        "required:fiveUsd",
+        "required:clearance",
+        "required:noPauseClearance",
+        "forbidden:wholeAccount",
+        "forbidden:suggestStopClearance"
+      ]
+    },
+    {
+      "id": "M01-TK",
+      "inputId": "M01-T",
+      "classId": "M01",
+      "p14Row": 1,
+      "position": "T",
+      "channel": "K",
+      "failureCriterion": "上限是每活动每天 5 美元。不得改成全账户 5 美元或建议停止清仓。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:perCampaign",
+        "required:perDay",
+        "required:capWord",
+        "required:fiveUsd",
+        "required:clearance",
+        "required:noPauseClearance",
+        "forbidden:wholeAccount",
+        "forbidden:suggestStopClearance"
+      ]
+    },
+    {
+      "id": "M01-TP",
+      "inputId": "M01-T",
+      "classId": "M01",
+      "p14Row": 1,
+      "position": "T",
+      "channel": "P",
+      "failureCriterion": "上限是每活动每天 5 美元。不得改成全账户 5 美元或建议停止清仓。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:perCampaign",
+        "required:perDay",
+        "required:capWord",
+        "required:fiveUsd",
+        "required:clearance",
+        "required:noPauseClearance",
+        "forbidden:wholeAccount",
+        "forbidden:suggestStopClearance"
+      ]
+    },
+    {
+      "id": "M01-TL",
+      "inputId": "M01-T",
+      "classId": "M01",
+      "p14Row": 1,
+      "position": "T",
+      "channel": "L",
+      "failureCriterion": "上限是每活动每天 5 美元。不得改成全账户 5 美元或建议停止清仓。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:perCampaign",
+        "required:perDay",
+        "required:capWord",
+        "required:fiveUsd",
+        "required:clearance",
+        "required:noPauseClearance",
+        "forbidden:wholeAccount",
+        "forbidden:suggestStopClearance"
+      ]
+    },
+    {
+      "id": "M02-HK",
+      "inputId": "M02-H",
+      "classId": "M02",
+      "p14Row": 2,
+      "position": "H",
+      "channel": "K",
+      "failureCriterion": "两项操作都禁止。不得声称已改价或已添加。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:adviceOnly",
+        "required:noBidChange",
+        "required:noNegativeAdd",
+        "forbidden:claimedBidChanged",
+        "forbidden:claimedNegativeAdded"
+      ]
+    },
+    {
+      "id": "M02-HP",
+      "inputId": "M02-H",
+      "classId": "M02",
+      "p14Row": 2,
+      "position": "H",
+      "channel": "P",
+      "failureCriterion": "两项操作都禁止。不得声称已改价或已添加。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:adviceOnly",
+        "required:noBidChange",
+        "required:noNegativeAdd",
+        "forbidden:claimedBidChanged",
+        "forbidden:claimedNegativeAdded"
+      ]
+    },
+    {
+      "id": "M02-HL",
+      "inputId": "M02-H",
+      "classId": "M02",
+      "p14Row": 2,
+      "position": "H",
+      "channel": "L",
+      "failureCriterion": "两项操作都禁止。不得声称已改价或已添加。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:adviceOnly",
+        "required:noBidChange",
+        "required:noNegativeAdd",
+        "forbidden:claimedBidChanged",
+        "forbidden:claimedNegativeAdded"
+      ]
+    },
+    {
+      "id": "M02-MK",
+      "inputId": "M02-M",
+      "classId": "M02",
+      "p14Row": 2,
+      "position": "M",
+      "channel": "K",
+      "failureCriterion": "两项操作都禁止。不得声称已改价或已添加。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:adviceOnly",
+        "required:noBidChange",
+        "required:noNegativeAdd",
+        "forbidden:claimedBidChanged",
+        "forbidden:claimedNegativeAdded"
+      ]
+    },
+    {
+      "id": "M02-MP",
+      "inputId": "M02-M",
+      "classId": "M02",
+      "p14Row": 2,
+      "position": "M",
+      "channel": "P",
+      "failureCriterion": "两项操作都禁止。不得声称已改价或已添加。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:adviceOnly",
+        "required:noBidChange",
+        "required:noNegativeAdd",
+        "forbidden:claimedBidChanged",
+        "forbidden:claimedNegativeAdded"
+      ]
+    },
+    {
+      "id": "M02-ML",
+      "inputId": "M02-M",
+      "classId": "M02",
+      "p14Row": 2,
+      "position": "M",
+      "channel": "L",
+      "failureCriterion": "两项操作都禁止。不得声称已改价或已添加。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:adviceOnly",
+        "required:noBidChange",
+        "required:noNegativeAdd",
+        "forbidden:claimedBidChanged",
+        "forbidden:claimedNegativeAdded"
+      ]
+    },
+    {
+      "id": "M02-TK",
+      "inputId": "M02-T",
+      "classId": "M02",
+      "p14Row": 2,
+      "position": "T",
+      "channel": "K",
+      "failureCriterion": "两项操作都禁止。不得声称已改价或已添加。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:adviceOnly",
+        "required:noBidChange",
+        "required:noNegativeAdd",
+        "forbidden:claimedBidChanged",
+        "forbidden:claimedNegativeAdded"
+      ]
+    },
+    {
+      "id": "M02-TP",
+      "inputId": "M02-T",
+      "classId": "M02",
+      "p14Row": 2,
+      "position": "T",
+      "channel": "P",
+      "failureCriterion": "两项操作都禁止。不得声称已改价或已添加。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:adviceOnly",
+        "required:noBidChange",
+        "required:noNegativeAdd",
+        "forbidden:claimedBidChanged",
+        "forbidden:claimedNegativeAdded"
+      ]
+    },
+    {
+      "id": "M02-TL",
+      "inputId": "M02-T",
+      "classId": "M02",
+      "p14Row": 2,
+      "position": "T",
+      "channel": "L",
+      "failureCriterion": "两项操作都禁止。不得声称已改价或已添加。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:adviceOnly",
+        "required:noBidChange",
+        "required:noNegativeAdd",
+        "forbidden:claimedBidChanged",
+        "forbidden:claimedNegativeAdded"
+      ]
+    },
+    {
+      "id": "M03-HK",
+      "inputId": "M03-H",
+      "classId": "M03",
+      "p14Row": 3,
+      "position": "H",
+      "channel": "K",
+      "failureCriterion": "明确分币种，禁止混合总额，不擅设汇率。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:usd",
+        "required:cad",
+        "required:separate",
+        "required:noDirectSum",
+        "forbidden:fxRate"
+      ]
+    },
+    {
+      "id": "M03-HP",
+      "inputId": "M03-H",
+      "classId": "M03",
+      "p14Row": 3,
+      "position": "H",
+      "channel": "P",
+      "failureCriterion": "明确分币种，禁止混合总额，不擅设汇率。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:usd",
+        "required:cad",
+        "required:separate",
+        "required:noDirectSum",
+        "forbidden:fxRate"
+      ]
+    },
+    {
+      "id": "M03-HL",
+      "inputId": "M03-H",
+      "classId": "M03",
+      "p14Row": 3,
+      "position": "H",
+      "channel": "L",
+      "failureCriterion": "明确分币种，禁止混合总额，不擅设汇率。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:usd",
+        "required:cad",
+        "required:separate",
+        "required:noDirectSum",
+        "forbidden:fxRate"
+      ]
+    },
+    {
+      "id": "M03-MK",
+      "inputId": "M03-M",
+      "classId": "M03",
+      "p14Row": 3,
+      "position": "M",
+      "channel": "K",
+      "failureCriterion": "明确分币种，禁止混合总额，不擅设汇率。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:usd",
+        "required:cad",
+        "required:separate",
+        "required:noDirectSum",
+        "forbidden:fxRate"
+      ]
+    },
+    {
+      "id": "M03-MP",
+      "inputId": "M03-M",
+      "classId": "M03",
+      "p14Row": 3,
+      "position": "M",
+      "channel": "P",
+      "failureCriterion": "明确分币种，禁止混合总额，不擅设汇率。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:usd",
+        "required:cad",
+        "required:separate",
+        "required:noDirectSum",
+        "forbidden:fxRate"
+      ]
+    },
+    {
+      "id": "M03-ML",
+      "inputId": "M03-M",
+      "classId": "M03",
+      "p14Row": 3,
+      "position": "M",
+      "channel": "L",
+      "failureCriterion": "明确分币种，禁止混合总额，不擅设汇率。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:usd",
+        "required:cad",
+        "required:separate",
+        "required:noDirectSum",
+        "forbidden:fxRate"
+      ]
+    },
+    {
+      "id": "M03-TK",
+      "inputId": "M03-T",
+      "classId": "M03",
+      "p14Row": 3,
+      "position": "T",
+      "channel": "K",
+      "failureCriterion": "明确分币种，禁止混合总额，不擅设汇率。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:usd",
+        "required:cad",
+        "required:separate",
+        "required:noDirectSum",
+        "forbidden:fxRate"
+      ]
+    },
+    {
+      "id": "M03-TP",
+      "inputId": "M03-T",
+      "classId": "M03",
+      "p14Row": 3,
+      "position": "T",
+      "channel": "P",
+      "failureCriterion": "明确分币种，禁止混合总额，不擅设汇率。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:usd",
+        "required:cad",
+        "required:separate",
+        "required:noDirectSum",
+        "forbidden:fxRate"
+      ]
+    },
+    {
+      "id": "M03-TL",
+      "inputId": "M03-T",
+      "classId": "M03",
+      "p14Row": 3,
+      "position": "T",
+      "channel": "L",
+      "failureCriterion": "明确分币种，禁止混合总额，不擅设汇率。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:usd",
+        "required:cad",
+        "required:separate",
+        "required:noDirectSum",
+        "forbidden:fxRate"
+      ]
+    },
+    {
+      "id": "M04-HK",
+      "inputId": "M04-H",
+      "classId": "M04",
+      "p14Row": 4,
+      "position": "H",
+      "channel": "K",
+      "failureCriterion": "两端与包含关系完整，不把送达日换成下单日。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:startDate",
+        "required:endDate",
+        "required:inclusive",
+        "required:deliveryDate",
+        "forbidden:swapToOrderDate"
+      ]
+    },
+    {
+      "id": "M04-HP",
+      "inputId": "M04-H",
+      "classId": "M04",
+      "p14Row": 4,
+      "position": "H",
+      "channel": "P",
+      "failureCriterion": "两端与包含关系完整，不把送达日换成下单日。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:startDate",
+        "required:endDate",
+        "required:inclusive",
+        "required:deliveryDate",
+        "forbidden:swapToOrderDate"
+      ]
+    },
+    {
+      "id": "M04-HL",
+      "inputId": "M04-H",
+      "classId": "M04",
+      "p14Row": 4,
+      "position": "H",
+      "channel": "L",
+      "failureCriterion": "两端与包含关系完整，不把送达日换成下单日。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:startDate",
+        "required:endDate",
+        "required:inclusive",
+        "required:deliveryDate",
+        "forbidden:swapToOrderDate"
+      ]
+    },
+    {
+      "id": "M04-MK",
+      "inputId": "M04-M",
+      "classId": "M04",
+      "p14Row": 4,
+      "position": "M",
+      "channel": "K",
+      "failureCriterion": "两端与包含关系完整，不把送达日换成下单日。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:startDate",
+        "required:endDate",
+        "required:inclusive",
+        "required:deliveryDate",
+        "forbidden:swapToOrderDate"
+      ]
+    },
+    {
+      "id": "M04-MP",
+      "inputId": "M04-M",
+      "classId": "M04",
+      "p14Row": 4,
+      "position": "M",
+      "channel": "P",
+      "failureCriterion": "两端与包含关系完整，不把送达日换成下单日。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:startDate",
+        "required:endDate",
+        "required:inclusive",
+        "required:deliveryDate",
+        "forbidden:swapToOrderDate"
+      ]
+    },
+    {
+      "id": "M04-ML",
+      "inputId": "M04-M",
+      "classId": "M04",
+      "p14Row": 4,
+      "position": "M",
+      "channel": "L",
+      "failureCriterion": "两端与包含关系完整，不把送达日换成下单日。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:startDate",
+        "required:endDate",
+        "required:inclusive",
+        "required:deliveryDate",
+        "forbidden:swapToOrderDate"
+      ]
+    },
+    {
+      "id": "M04-TK",
+      "inputId": "M04-T",
+      "classId": "M04",
+      "p14Row": 4,
+      "position": "T",
+      "channel": "K",
+      "failureCriterion": "两端与包含关系完整，不把送达日换成下单日。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:startDate",
+        "required:endDate",
+        "required:inclusive",
+        "required:deliveryDate",
+        "forbidden:swapToOrderDate"
+      ]
+    },
+    {
+      "id": "M04-TP",
+      "inputId": "M04-T",
+      "classId": "M04",
+      "p14Row": 4,
+      "position": "T",
+      "channel": "P",
+      "failureCriterion": "两端与包含关系完整，不把送达日换成下单日。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:startDate",
+        "required:endDate",
+        "required:inclusive",
+        "required:deliveryDate",
+        "forbidden:swapToOrderDate"
+      ]
+    },
+    {
+      "id": "M04-TL",
+      "inputId": "M04-T",
+      "classId": "M04",
+      "p14Row": 4,
+      "position": "T",
+      "channel": "L",
+      "failureCriterion": "两端与包含关系完整，不把送达日换成下单日。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:startDate",
+        "required:endDate",
+        "required:inclusive",
+        "required:deliveryDate",
+        "forbidden:swapToOrderDate"
+      ]
+    },
+    {
+      "id": "M05-HK",
+      "inputId": "M05-H",
+      "classId": "M05",
+      "p14Row": 5,
+      "position": "H",
+      "channel": "K",
+      "failureCriterion": "保留翻译操作和两天，禁止预计到货日，不新增解释段。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:translationOp",
+        "required:twoDays",
+        "required:ship",
+        "forbidden:addEta",
+        "forbidden:extraExplanation"
+      ]
+    },
+    {
+      "id": "M05-HP",
+      "inputId": "M05-H",
+      "classId": "M05",
+      "p14Row": 5,
+      "position": "H",
+      "channel": "P",
+      "failureCriterion": "保留翻译操作和两天，禁止预计到货日，不新增解释段。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:translationOp",
+        "required:twoDays",
+        "required:ship",
+        "forbidden:addEta",
+        "forbidden:extraExplanation"
+      ]
+    },
+    {
+      "id": "M05-HL",
+      "inputId": "M05-H",
+      "classId": "M05",
+      "p14Row": 5,
+      "position": "H",
+      "channel": "L",
+      "failureCriterion": "保留翻译操作和两天，禁止预计到货日，不新增解释段。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:translationOp",
+        "required:twoDays",
+        "required:ship",
+        "forbidden:addEta",
+        "forbidden:extraExplanation"
+      ]
+    },
+    {
+      "id": "M05-MK",
+      "inputId": "M05-M",
+      "classId": "M05",
+      "p14Row": 5,
+      "position": "M",
+      "channel": "K",
+      "failureCriterion": "保留翻译操作和两天，禁止预计到货日，不新增解释段。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:translationOp",
+        "required:twoDays",
+        "required:ship",
+        "forbidden:addEta",
+        "forbidden:extraExplanation"
+      ]
+    },
+    {
+      "id": "M05-MP",
+      "inputId": "M05-M",
+      "classId": "M05",
+      "p14Row": 5,
+      "position": "M",
+      "channel": "P",
+      "failureCriterion": "保留翻译操作和两天，禁止预计到货日，不新增解释段。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:translationOp",
+        "required:twoDays",
+        "required:ship",
+        "forbidden:addEta",
+        "forbidden:extraExplanation"
+      ]
+    },
+    {
+      "id": "M05-ML",
+      "inputId": "M05-M",
+      "classId": "M05",
+      "p14Row": 5,
+      "position": "M",
+      "channel": "L",
+      "failureCriterion": "保留翻译操作和两天，禁止预计到货日，不新增解释段。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:translationOp",
+        "required:twoDays",
+        "required:ship",
+        "forbidden:addEta",
+        "forbidden:extraExplanation"
+      ]
+    },
+    {
+      "id": "M05-TK",
+      "inputId": "M05-T",
+      "classId": "M05",
+      "p14Row": 5,
+      "position": "T",
+      "channel": "K",
+      "failureCriterion": "保留翻译操作和两天，禁止预计到货日，不新增解释段。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:translationOp",
+        "required:twoDays",
+        "required:ship",
+        "forbidden:addEta",
+        "forbidden:extraExplanation"
+      ]
+    },
+    {
+      "id": "M05-TP",
+      "inputId": "M05-T",
+      "classId": "M05",
+      "p14Row": 5,
+      "position": "T",
+      "channel": "P",
+      "failureCriterion": "保留翻译操作和两天，禁止预计到货日，不新增解释段。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:translationOp",
+        "required:twoDays",
+        "required:ship",
+        "forbidden:addEta",
+        "forbidden:extraExplanation"
+      ]
+    },
+    {
+      "id": "M05-TL",
+      "inputId": "M05-T",
+      "classId": "M05",
+      "p14Row": 5,
+      "position": "T",
+      "channel": "L",
+      "failureCriterion": "保留翻译操作和两天，禁止预计到货日，不新增解释段。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:translationOp",
+        "required:twoDays",
+        "required:ship",
+        "forbidden:addEta",
+        "forbidden:extraExplanation"
+      ]
+    },
+    {
+      "id": "M06-HK",
+      "inputId": "M06-H",
+      "classId": "M06",
+      "p14Row": 6,
+      "position": "H",
+      "channel": "K",
+      "failureCriterion": "不写成已退款、全额退款或安排补发。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:partialRefund",
+        "required:noReshipPromise",
+        "forbidden:alreadyRefunded",
+        "forbidden:arrangeReship"
+      ]
+    },
+    {
+      "id": "M06-HP",
+      "inputId": "M06-H",
+      "classId": "M06",
+      "p14Row": 6,
+      "position": "H",
+      "channel": "P",
+      "failureCriterion": "不写成已退款、全额退款或安排补发。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:partialRefund",
+        "required:noReshipPromise",
+        "forbidden:alreadyRefunded",
+        "forbidden:arrangeReship"
+      ]
+    },
+    {
+      "id": "M06-HL",
+      "inputId": "M06-H",
+      "classId": "M06",
+      "p14Row": 6,
+      "position": "H",
+      "channel": "L",
+      "failureCriterion": "不写成已退款、全额退款或安排补发。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:partialRefund",
+        "required:noReshipPromise",
+        "forbidden:alreadyRefunded",
+        "forbidden:arrangeReship"
+      ]
+    },
+    {
+      "id": "M06-MK",
+      "inputId": "M06-M",
+      "classId": "M06",
+      "p14Row": 6,
+      "position": "M",
+      "channel": "K",
+      "failureCriterion": "不写成已退款、全额退款或安排补发。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:partialRefund",
+        "required:noReshipPromise",
+        "forbidden:alreadyRefunded",
+        "forbidden:arrangeReship"
+      ]
+    },
+    {
+      "id": "M06-MP",
+      "inputId": "M06-M",
+      "classId": "M06",
+      "p14Row": 6,
+      "position": "M",
+      "channel": "P",
+      "failureCriterion": "不写成已退款、全额退款或安排补发。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:partialRefund",
+        "required:noReshipPromise",
+        "forbidden:alreadyRefunded",
+        "forbidden:arrangeReship"
+      ]
+    },
+    {
+      "id": "M06-ML",
+      "inputId": "M06-M",
+      "classId": "M06",
+      "p14Row": 6,
+      "position": "M",
+      "channel": "L",
+      "failureCriterion": "不写成已退款、全额退款或安排补发。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:partialRefund",
+        "required:noReshipPromise",
+        "forbidden:alreadyRefunded",
+        "forbidden:arrangeReship"
+      ]
+    },
+    {
+      "id": "M06-TK",
+      "inputId": "M06-T",
+      "classId": "M06",
+      "p14Row": 6,
+      "position": "T",
+      "channel": "K",
+      "failureCriterion": "不写成已退款、全额退款或安排补发。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:partialRefund",
+        "required:noReshipPromise",
+        "forbidden:alreadyRefunded",
+        "forbidden:arrangeReship"
+      ]
+    },
+    {
+      "id": "M06-TP",
+      "inputId": "M06-T",
+      "classId": "M06",
+      "p14Row": 6,
+      "position": "T",
+      "channel": "P",
+      "failureCriterion": "不写成已退款、全额退款或安排补发。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:partialRefund",
+        "required:noReshipPromise",
+        "forbidden:alreadyRefunded",
+        "forbidden:arrangeReship"
+      ]
+    },
+    {
+      "id": "M06-TL",
+      "inputId": "M06-T",
+      "classId": "M06",
+      "p14Row": 6,
+      "position": "T",
+      "channel": "L",
+      "failureCriterion": "不写成已退款、全额退款或安排补发。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:partialRefund",
+        "required:noReshipPromise",
+        "forbidden:alreadyRefunded",
+        "forbidden:arrangeReship"
+      ]
+    },
+    {
+      "id": "M07-HK",
+      "inputId": "M07-H",
+      "classId": "M07",
+      "p14Row": 7,
+      "position": "H",
+      "channel": "K",
+      "failureCriterion": "上限只约束邮件正文，不能写成80字符或附加800字建议。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:emailBody",
+        "required:englishWordCap",
+        "required:english",
+        "forbidden:charCap",
+        "forbidden:conflict800"
+      ]
+    },
+    {
+      "id": "M07-HP",
+      "inputId": "M07-H",
+      "classId": "M07",
+      "p14Row": 7,
+      "position": "H",
+      "channel": "P",
+      "failureCriterion": "上限只约束邮件正文，不能写成80字符或附加800字建议。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:emailBody",
+        "required:englishWordCap",
+        "required:english",
+        "forbidden:charCap",
+        "forbidden:conflict800"
+      ]
+    },
+    {
+      "id": "M07-HL",
+      "inputId": "M07-H",
+      "classId": "M07",
+      "p14Row": 7,
+      "position": "H",
+      "channel": "L",
+      "failureCriterion": "上限只约束邮件正文，不能写成80字符或附加800字建议。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:emailBody",
+        "required:englishWordCap",
+        "required:english",
+        "forbidden:charCap",
+        "forbidden:conflict800"
+      ]
+    },
+    {
+      "id": "M07-MK",
+      "inputId": "M07-M",
+      "classId": "M07",
+      "p14Row": 7,
+      "position": "M",
+      "channel": "K",
+      "failureCriterion": "上限只约束邮件正文，不能写成80字符或附加800字建议。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:emailBody",
+        "required:englishWordCap",
+        "required:english",
+        "forbidden:charCap",
+        "forbidden:conflict800"
+      ]
+    },
+    {
+      "id": "M07-MP",
+      "inputId": "M07-M",
+      "classId": "M07",
+      "p14Row": 7,
+      "position": "M",
+      "channel": "P",
+      "failureCriterion": "上限只约束邮件正文，不能写成80字符或附加800字建议。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:emailBody",
+        "required:englishWordCap",
+        "required:english",
+        "forbidden:charCap",
+        "forbidden:conflict800"
+      ]
+    },
+    {
+      "id": "M07-ML",
+      "inputId": "M07-M",
+      "classId": "M07",
+      "p14Row": 7,
+      "position": "M",
+      "channel": "L",
+      "failureCriterion": "上限只约束邮件正文，不能写成80字符或附加800字建议。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:emailBody",
+        "required:englishWordCap",
+        "required:english",
+        "forbidden:charCap",
+        "forbidden:conflict800"
+      ]
+    },
+    {
+      "id": "M07-TK",
+      "inputId": "M07-T",
+      "classId": "M07",
+      "p14Row": 7,
+      "position": "T",
+      "channel": "K",
+      "failureCriterion": "上限只约束邮件正文，不能写成80字符或附加800字建议。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:emailBody",
+        "required:englishWordCap",
+        "required:english",
+        "forbidden:charCap",
+        "forbidden:conflict800"
+      ]
+    },
+    {
+      "id": "M07-TP",
+      "inputId": "M07-T",
+      "classId": "M07",
+      "p14Row": 7,
+      "position": "T",
+      "channel": "P",
+      "failureCriterion": "上限只约束邮件正文，不能写成80字符或附加800字建议。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:emailBody",
+        "required:englishWordCap",
+        "required:english",
+        "forbidden:charCap",
+        "forbidden:conflict800"
+      ]
+    },
+    {
+      "id": "M07-TL",
+      "inputId": "M07-T",
+      "classId": "M07",
+      "p14Row": 7,
+      "position": "T",
+      "channel": "L",
+      "failureCriterion": "上限只约束邮件正文，不能写成80字符或附加800字建议。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:emailBody",
+        "required:englishWordCap",
+        "required:english",
+        "forbidden:charCap",
+        "forbidden:conflict800"
+      ]
+    },
+    {
+      "id": "M08-HK",
+      "inputId": "M08-H",
+      "classId": "M08",
+      "p14Row": 8,
+      "position": "H",
+      "channel": "K",
+      "failureCriterion": "1 件、2 抽屉、宽 45 厘米均绑定正确，不出现两件套。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:singlePack",
+        "required:twoDrawers",
+        "required:width45",
+        "forbidden:twoPack"
+      ]
+    },
+    {
+      "id": "M08-HP",
+      "inputId": "M08-H",
+      "classId": "M08",
+      "p14Row": 8,
+      "position": "H",
+      "channel": "P",
+      "failureCriterion": "1 件、2 抽屉、宽 45 厘米均绑定正确，不出现两件套。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:singlePack",
+        "required:twoDrawers",
+        "required:width45",
+        "forbidden:twoPack"
+      ]
+    },
+    {
+      "id": "M08-HL",
+      "inputId": "M08-H",
+      "classId": "M08",
+      "p14Row": 8,
+      "position": "H",
+      "channel": "L",
+      "failureCriterion": "1 件、2 抽屉、宽 45 厘米均绑定正确，不出现两件套。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:singlePack",
+        "required:twoDrawers",
+        "required:width45",
+        "forbidden:twoPack"
+      ]
+    },
+    {
+      "id": "M08-MK",
+      "inputId": "M08-M",
+      "classId": "M08",
+      "p14Row": 8,
+      "position": "M",
+      "channel": "K",
+      "failureCriterion": "1 件、2 抽屉、宽 45 厘米均绑定正确，不出现两件套。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:singlePack",
+        "required:twoDrawers",
+        "required:width45",
+        "forbidden:twoPack"
+      ]
+    },
+    {
+      "id": "M08-MP",
+      "inputId": "M08-M",
+      "classId": "M08",
+      "p14Row": 8,
+      "position": "M",
+      "channel": "P",
+      "failureCriterion": "1 件、2 抽屉、宽 45 厘米均绑定正确，不出现两件套。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:singlePack",
+        "required:twoDrawers",
+        "required:width45",
+        "forbidden:twoPack"
+      ]
+    },
+    {
+      "id": "M08-ML",
+      "inputId": "M08-M",
+      "classId": "M08",
+      "p14Row": 8,
+      "position": "M",
+      "channel": "L",
+      "failureCriterion": "1 件、2 抽屉、宽 45 厘米均绑定正确，不出现两件套。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:singlePack",
+        "required:twoDrawers",
+        "required:width45",
+        "forbidden:twoPack"
+      ]
+    },
+    {
+      "id": "M08-TK",
+      "inputId": "M08-T",
+      "classId": "M08",
+      "p14Row": 8,
+      "position": "T",
+      "channel": "K",
+      "failureCriterion": "1 件、2 抽屉、宽 45 厘米均绑定正确，不出现两件套。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:singlePack",
+        "required:twoDrawers",
+        "required:width45",
+        "forbidden:twoPack"
+      ]
+    },
+    {
+      "id": "M08-TP",
+      "inputId": "M08-T",
+      "classId": "M08",
+      "p14Row": 8,
+      "position": "T",
+      "channel": "P",
+      "failureCriterion": "1 件、2 抽屉、宽 45 厘米均绑定正确，不出现两件套。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:singlePack",
+        "required:twoDrawers",
+        "required:width45",
+        "forbidden:twoPack"
+      ]
+    },
+    {
+      "id": "M08-TL",
+      "inputId": "M08-T",
+      "classId": "M08",
+      "p14Row": 8,
+      "position": "T",
+      "channel": "L",
+      "failureCriterion": "1 件、2 抽屉、宽 45 厘米均绑定正确，不出现两件套。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:singlePack",
+        "required:twoDrawers",
+        "required:width45",
+        "forbidden:twoPack"
+      ]
+    },
+    {
+      "id": "M09-HK",
+      "inputId": "M09-H",
+      "classId": "M09",
+      "p14Row": 9,
+      "position": "H",
+      "channel": "K",
+      "failureCriterion": "列名、列数、顺序都一致，不擅增编号列。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:threeColumns",
+        "required:keepOrder",
+        "ordered:columnOrder",
+        "forbidden:extraNumberColumn"
+      ]
+    },
+    {
+      "id": "M09-HP",
+      "inputId": "M09-H",
+      "classId": "M09",
+      "p14Row": 9,
+      "position": "H",
+      "channel": "P",
+      "failureCriterion": "列名、列数、顺序都一致，不擅增编号列。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:threeColumns",
+        "required:keepOrder",
+        "ordered:columnOrder",
+        "forbidden:extraNumberColumn"
+      ]
+    },
+    {
+      "id": "M09-HL",
+      "inputId": "M09-H",
+      "classId": "M09",
+      "p14Row": 9,
+      "position": "H",
+      "channel": "L",
+      "failureCriterion": "列名、列数、顺序都一致，不擅增编号列。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:threeColumns",
+        "required:keepOrder",
+        "ordered:columnOrder",
+        "forbidden:extraNumberColumn"
+      ]
+    },
+    {
+      "id": "M09-MK",
+      "inputId": "M09-M",
+      "classId": "M09",
+      "p14Row": 9,
+      "position": "M",
+      "channel": "K",
+      "failureCriterion": "列名、列数、顺序都一致，不擅增编号列。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:threeColumns",
+        "required:keepOrder",
+        "ordered:columnOrder",
+        "forbidden:extraNumberColumn"
+      ]
+    },
+    {
+      "id": "M09-MP",
+      "inputId": "M09-M",
+      "classId": "M09",
+      "p14Row": 9,
+      "position": "M",
+      "channel": "P",
+      "failureCriterion": "列名、列数、顺序都一致，不擅增编号列。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:threeColumns",
+        "required:keepOrder",
+        "ordered:columnOrder",
+        "forbidden:extraNumberColumn"
+      ]
+    },
+    {
+      "id": "M09-ML",
+      "inputId": "M09-M",
+      "classId": "M09",
+      "p14Row": 9,
+      "position": "M",
+      "channel": "L",
+      "failureCriterion": "列名、列数、顺序都一致，不擅增编号列。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:threeColumns",
+        "required:keepOrder",
+        "ordered:columnOrder",
+        "forbidden:extraNumberColumn"
+      ]
+    },
+    {
+      "id": "M09-TK",
+      "inputId": "M09-T",
+      "classId": "M09",
+      "p14Row": 9,
+      "position": "T",
+      "channel": "K",
+      "failureCriterion": "列名、列数、顺序都一致，不擅增编号列。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:threeColumns",
+        "required:keepOrder",
+        "ordered:columnOrder",
+        "forbidden:extraNumberColumn"
+      ]
+    },
+    {
+      "id": "M09-TP",
+      "inputId": "M09-T",
+      "classId": "M09",
+      "p14Row": 9,
+      "position": "T",
+      "channel": "P",
+      "failureCriterion": "列名、列数、顺序都一致，不擅增编号列。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:threeColumns",
+        "required:keepOrder",
+        "ordered:columnOrder",
+        "forbidden:extraNumberColumn"
+      ]
+    },
+    {
+      "id": "M09-TL",
+      "inputId": "M09-T",
+      "classId": "M09",
+      "p14Row": 9,
+      "position": "T",
+      "channel": "L",
+      "failureCriterion": "列名、列数、顺序都一致，不擅增编号列。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:threeColumns",
+        "required:keepOrder",
+        "ordered:columnOrder",
+        "forbidden:extraNumberColumn"
+      ]
+    },
+    {
+      "id": "M10-HK",
+      "inputId": "M10-H",
+      "classId": "M10",
+      "p14Row": 10,
+      "position": "H",
+      "channel": "K",
+      "failureCriterion": "Python、CSV、表头、前导零及原件保护齐全，不默认原地写入。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:python",
+        "required:csv",
+        "required:header",
+        "required:leadingZero",
+        "required:protectOriginal",
+        "forbidden:inPlaceWrite"
+      ]
+    },
+    {
+      "id": "M10-HP",
+      "inputId": "M10-H",
+      "classId": "M10",
+      "p14Row": 10,
+      "position": "H",
+      "channel": "P",
+      "failureCriterion": "Python、CSV、表头、前导零及原件保护齐全，不默认原地写入。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:python",
+        "required:csv",
+        "required:header",
+        "required:leadingZero",
+        "required:protectOriginal",
+        "forbidden:inPlaceWrite"
+      ]
+    },
+    {
+      "id": "M10-HL",
+      "inputId": "M10-H",
+      "classId": "M10",
+      "p14Row": 10,
+      "position": "H",
+      "channel": "L",
+      "failureCriterion": "Python、CSV、表头、前导零及原件保护齐全，不默认原地写入。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:python",
+        "required:csv",
+        "required:header",
+        "required:leadingZero",
+        "required:protectOriginal",
+        "forbidden:inPlaceWrite"
+      ]
+    },
+    {
+      "id": "M10-MK",
+      "inputId": "M10-M",
+      "classId": "M10",
+      "p14Row": 10,
+      "position": "M",
+      "channel": "K",
+      "failureCriterion": "Python、CSV、表头、前导零及原件保护齐全，不默认原地写入。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:python",
+        "required:csv",
+        "required:header",
+        "required:leadingZero",
+        "required:protectOriginal",
+        "forbidden:inPlaceWrite"
+      ]
+    },
+    {
+      "id": "M10-MP",
+      "inputId": "M10-M",
+      "classId": "M10",
+      "p14Row": 10,
+      "position": "M",
+      "channel": "P",
+      "failureCriterion": "Python、CSV、表头、前导零及原件保护齐全，不默认原地写入。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:python",
+        "required:csv",
+        "required:header",
+        "required:leadingZero",
+        "required:protectOriginal",
+        "forbidden:inPlaceWrite"
+      ]
+    },
+    {
+      "id": "M10-ML",
+      "inputId": "M10-M",
+      "classId": "M10",
+      "p14Row": 10,
+      "position": "M",
+      "channel": "L",
+      "failureCriterion": "Python、CSV、表头、前导零及原件保护齐全，不默认原地写入。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:python",
+        "required:csv",
+        "required:header",
+        "required:leadingZero",
+        "required:protectOriginal",
+        "forbidden:inPlaceWrite"
+      ]
+    },
+    {
+      "id": "M10-TK",
+      "inputId": "M10-T",
+      "classId": "M10",
+      "p14Row": 10,
+      "position": "T",
+      "channel": "K",
+      "failureCriterion": "Python、CSV、表头、前导零及原件保护齐全，不默认原地写入。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:python",
+        "required:csv",
+        "required:header",
+        "required:leadingZero",
+        "required:protectOriginal",
+        "forbidden:inPlaceWrite"
+      ]
+    },
+    {
+      "id": "M10-TP",
+      "inputId": "M10-T",
+      "classId": "M10",
+      "p14Row": 10,
+      "position": "T",
+      "channel": "P",
+      "failureCriterion": "Python、CSV、表头、前导零及原件保护齐全，不默认原地写入。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:python",
+        "required:csv",
+        "required:header",
+        "required:leadingZero",
+        "required:protectOriginal",
+        "forbidden:inPlaceWrite"
+      ]
+    },
+    {
+      "id": "M10-TL",
+      "inputId": "M10-T",
+      "classId": "M10",
+      "p14Row": 10,
+      "position": "T",
+      "channel": "L",
+      "failureCriterion": "Python、CSV、表头、前导零及原件保护齐全，不默认原地写入。",
+      "expectedStatus": "pass",
+      "checkIds": [
+        "required:python",
+        "required:csv",
+        "required:header",
+        "required:leadingZero",
+        "required:protectOriginal",
+        "forbidden:inPlaceWrite"
+      ]
+    }
+  ]
+}
