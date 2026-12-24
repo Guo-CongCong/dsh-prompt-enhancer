@@ -11,7 +11,7 @@ import {
   type RouteDecision,
 } from '../types.js';
 import type { ResolvedConfig } from '../types.js';
-import type { ClassifyResult } from './classify.js';
+import type { ClassifyResult, TaskDecision } from './classify.js';
 import { selectTier } from './classify.js';
 import { guardPrompt, type GuardInput } from './guard.js';
 import { preprocess, type PreprocessResult } from './preprocess.js';
@@ -24,6 +24,8 @@ export interface EngineInput {
   request: EnhanceRequest;
   preprocessed: PreprocessResult;
   classification: ClassifyResult;
+  /** B03：可选单一任务决定；缺省沿用 classification.decision */
+  decision?: TaskDecision;
   /** 本轮路由；引擎据此选模式与模型，自定义引擎可忽略 */
   route?: RouteDecision;
 }
@@ -162,7 +164,7 @@ export async function runPipeline(request: EnhanceRequest, deps: PipelineDeps): 
     // 4. 本地增强（预算 300ms）。引擎异常不抛出，按原文放行；本地结果同时是云端兜底。
     let draft: LocalDraft;
     try {
-      draft = deps.engine.local({ request, preprocessed: pre, classification });
+      draft = deps.engine.local({ request, preprocessed: pre, classification, decision: classification.decision });
     } catch {
       return result('degraded', classification.tier, elapsed(), EMPTY_GUARD, {
         reasonCode: 'engine_unavailable',
@@ -189,6 +191,8 @@ export async function runPipeline(request: EnhanceRequest, deps: PipelineDeps): 
       requireKeyAnchors: true,
       // 云改写常带完整代码块；只要成对就允许，本地路径仍要求围栏数量不变
       allowFences: true,
+      requirements: pre.requirements,
+      lengthLimits: pre.lengthLimits,
     });
 
     // 5. 混合路由：本地基线 → 缓存 → 云端（可重试）→ 失败保留本地
@@ -223,7 +227,7 @@ export async function runPipeline(request: EnhanceRequest, deps: PipelineDeps): 
           try {
             const cloud = await withTimeout(
               deps.engine.cloud!(
-                { request, preprocessed: pre, classification, route },
+                { request, preprocessed: pre, classification, decision: classification.decision, route },
                 draft,
                 controller.signal,
                 attempt,
@@ -275,6 +279,8 @@ export async function runPipeline(request: EnhanceRequest, deps: PipelineDeps): 
         tier: classification.tier,
         language: classification.language,
         maxOutputChars: deps.config.values.maxOutputChars,
+        requirements: pre.requirements,
+        lengthLimits: pre.lengthLimits,
         ...(draft.source === 'cloud' ? cloudGuardInput(draft) : {}),
       });
       if (clock.now() - guardStarted > budgets.guardMs) {

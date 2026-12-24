@@ -48,13 +48,130 @@ export function fencesBalanced(text: string): boolean {
   return countFences(text) % 2 === 0;
 }
 
+type GraphemeSegmenter = { segment(input: string): Iterable<{ segment: string; index: number }> };
+const SegmenterCtor = (Intl as unknown as { Segmenter?: new (locale?: string, options?: { granularity: string }) => GraphemeSegmenter }).Segmenter;
+const GRAPHEME_SEGMENTER: GraphemeSegmenter | null = SegmenterCtor
+  ? new SegmenterCtor(undefined, { granularity: 'grapheme' })
+  : null;
+
+export interface GraphemePiece {
+  segment: string;
+  index: number;
+}
+
+/** 按 Unicode 字素簇切分；旧运行时退回按码点切分，绝不按 UTF-16 code unit 切断代理对。 */
+export function graphemeSegments(text: string): GraphemePiece[] {
+  const value = String(text ?? '');
+  if (value.length === 0) return [];
+  if (GRAPHEME_SEGMENTER) {
+    return Array.from(GRAPHEME_SEGMENTER.segment(value), (item) => ({ segment: item.segment, index: item.index }));
+  }
+  const out: GraphemePiece[] = [];
+  let index = 0;
+  for (const segment of Array.from(value)) {
+    out.push({ segment, index });
+    index += segment.length;
+  }
+  return out;
+}
+
+export function graphemeLength(text: string): number {
+  return graphemeSegments(text).length;
+}
+
+export function sliceGraphemes(text: string, max: number): string {
+  const value = String(text ?? '');
+  if (max <= 0) return '';
+  const pieces = graphemeSegments(value);
+  if (pieces.length <= max) return value;
+  return pieces.slice(0, max).map((piece) => piece.segment).join('');
+}
+
+export function truncateGrapheme(text: string, max: number, ellipsis = '…'): string {
+  const value = String(text ?? '');
+  if (max <= 0) return '';
+  if (graphemeLength(value) <= max) return value;
+  return `${sliceGraphemes(value, max)}${ellipsis}`;
+}
+
 export function firstLine(text: string, max = 80): string {
-  const line = text.split('\n').find((item) => item.trim().length > 0) ?? '';
-  return line.length > max ? `${line.slice(0, max)}…` : line;
+  const line = text.split(/\r\n?|\n/).find((item) => item.trim().length > 0) ?? '';
+  return graphemeLength(line) > max ? `${sliceGraphemes(line, max)}…` : line;
 }
 
 export function truncate(text: string, max: number): string {
-  return text.length <= max ? text : `${text.slice(0, max)}…`;
+  return truncateGrapheme(text, max);
+}
+
+export interface TextSearchView {
+  /** 原始文本，逐字不动（含 CRLF、编号、全角、emoji/组合字符） */
+  raw: string;
+  /** 独立搜索视图：统一换行、全角 ASCII/空格折半角，不改 raw */
+  search: string;
+  /** search 的 UTF-16 边界索引 -> raw 的 UTF-16 偏移；长度 = search.length + 1 */
+  boundaryToRaw: number[];
+}
+
+/** 建立与原文分离的规范搜索视图，并保留逐边界回原偏移映射。 */
+export function buildSearchView(rawText: string): TextSearchView {
+  const raw = String(rawText ?? '');
+  const parts: string[] = [];
+  const boundaryToRaw: number[] = [];
+  let i = 0;
+  while (i < raw.length) {
+    const code = raw.charCodeAt(i);
+    if (code === 0x0d) {
+      const step = raw.charCodeAt(i + 1) === 0x0a ? 2 : 1;
+      boundaryToRaw.push(i);
+      parts.push('\n');
+      i += step;
+      continue;
+    }
+    const cp = raw.codePointAt(i) ?? code;
+    const ch = String.fromCodePoint(cp);
+    let out = ch;
+    if (cp === 0x3000) out = ' ';
+    else if (cp >= 0xff01 && cp <= 0xff5e) out = String.fromCodePoint(cp - 0xfee0);
+    for (let unit = 0; unit < out.length; unit += 1) {
+      boundaryToRaw.push(i);
+      parts.push(out[unit]);
+    }
+    i += ch.length;
+  }
+  boundaryToRaw.push(raw.length);
+  return { raw, search: parts.join(''), boundaryToRaw };
+}
+
+export function mapSearchRangeToRaw(view: TextSearchView, start: number, end: number): { start: number; end: number } {
+  const clamp = (value: number) => Math.max(0, Math.min(view.boundaryToRaw.length - 1, value));
+  return {
+    start: view.boundaryToRaw[clamp(start)] ?? 0,
+    end: view.boundaryToRaw[clamp(end)] ?? view.raw.length,
+  };
+}
+
+export interface RawSearchRange {
+  start: number;
+  end: number;
+  viewStart: number;
+  viewEnd: number;
+}
+
+/** 在规范视图里查找，再映射回原文区间，供高亮原文使用。 */
+export function findRawRanges(rawText: string, query: string): RawSearchRange[] {
+  const view = buildSearchView(rawText);
+  const needle = buildSearchView(query).search;
+  if (needle.length === 0) return [];
+  const out: RawSearchRange[] = [];
+  let from = 0;
+  while (from <= view.search.length - needle.length) {
+    const at = view.search.indexOf(needle, from);
+    if (at < 0) break;
+    const mapped = mapSearchRangeToRaw(view, at, at + needle.length);
+    out.push({ ...mapped, viewStart: at, viewEnd: at + needle.length });
+    from = at + Math.max(1, needle.length);
+  }
+  return out;
 }
 
 const STOPWORDS = new Set([

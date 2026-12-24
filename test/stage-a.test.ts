@@ -241,12 +241,12 @@ test('A01 留证：基线与现场实测记录自洽，且包摘要与仓库锁�
 
   const pkgCurrentLf = normalizeLf(readFileSync(pkgPath, 'utf8'));
   const lockCurrentLf = normalizeLf(readFileSync(lockPath, 'utf8'));
-  const pkgVersionOccurrences = pkgCurrentLf.split('0.53.38').length - 1;
-  const lockVersionOccurrences = lockCurrentLf.split('0.53.38').length - 1;
-  assert.equal(pkgVersionOccurrences, 1, 'package.json 中 0.53.38 必须恰出现 1 次（仅版本字段）');
-  assert.equal(lockVersionOccurrences, 2, 'package-lock.json 中 0.53.38 必须恰出现 2 次（顶层与 packages[""]）');
-  const pkgRestoredLf = pkgCurrentLf.replace(/0\.53\.38/g, '0.53.37');
-  const lockRestoredLf = lockCurrentLf.replace(/0\.53\.38/g, '0.53.37');
+  const pkgVersionOccurrences = pkgCurrentLf.split(VERSION).length - 1;
+  const lockVersionOccurrences = lockCurrentLf.split(VERSION).length - 1;
+  assert.equal(pkgVersionOccurrences, 1, `package.json 中 ${VERSION} 必须恰出现 1 次（仅版本字段）`);
+  assert.equal(lockVersionOccurrences, 2, `package-lock.json 中 ${VERSION} 必须恰出现 2 次（顶层与 packages[""]）`);
+  const pkgRestoredLf = pkgCurrentLf.replace(new RegExp(VERSION.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g'), '0.53.37');
+  const lockRestoredLf = lockCurrentLf.replace(new RegExp(VERSION.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g'), '0.53.37');
   assert.equal(pkgRestoredLf, baselinePkgLf, 'package.json 除版本字段外不得偏离 0.53.37 基线');
   assert.equal(lockRestoredLf, baselineLockLf, 'package-lock.json 除两处版本字段外不得偏离 0.53.37 基线');
   const pkgCurrent = JSON.parse(pkgCurrentLf) as { version: string };

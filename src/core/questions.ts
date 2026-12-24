@@ -43,13 +43,21 @@ export interface RewriteQuestionBundle {
   assumptions: RewriteAssumption[];
 }
 
+export interface NormalizeQuestionsOptions {
+  /** B03/B08：复用单一任务决定与已知字段，不再自行猜场景或追问已给信息 */
+  decision?: import('./classify.js').TaskDecision;
+  known?: import('./classify.js').TaskKnownFields;
+}
+
 const SECTION_TITLES = new Set([
   '目标', '功能', '界面与体验', '界面', '交付', '验收', '要求', '需求',
   '读者', '结构', '必须包含', '篇幅', '语气', '数据范围', '分析维度',
   '输出', '合规', '需要提供', '沟通要点', '边界与异常', '技术栈',
+  '原始材料', '目标语言',
   'Goal', 'Features', 'UI', 'Delivery', 'Acceptance', 'Requirements',
   'Reader', 'Structure', 'Must include', 'Length', 'Tone', 'Scope',
   'Dimensions', 'Output', 'Compliance', 'Provide', 'Message', 'Edge cases', 'Stack',
+  'Source material', 'Target language',
 ]);
 
 const TODO_RE = /【待补充：([^】\]]*)(?:】|\])/g;
@@ -98,7 +106,12 @@ function topicKey(label: string): string {
   if (/暂停/u.test(text)) return 'pause';
   if (/最高分|本地保存|本地存储/u.test(text)) return 'highscore';
   if (/目标设备|棋盘|移动端|适配|设备/u.test(text)) return 'device';
-  if (/技术栈|技术选型/u.test(text)) return 'stack';
+  if (/技术栈|技术选型|编程语言|开发语言|实现方式|技术框架/u.test(text)) return 'stack';
+  if (/写给谁|收件人|目标读者|读者|受众|写给/u.test(text)) return 'recipient';
+  if (/目标语言|输出语言|译文语言|翻译成什么语言/u.test(text)) return 'language';
+  if (/时间区间|时间范围|周期|日期范围|统计周期/u.test(text)) return 'period';
+  if (/拆分维度|分析维度|按什么拆|分组维度|分组/u.test(text)) return 'dimension';
+  if (/站点|哪个市场|目标市场/u.test(text)) return 'site';
   if (/操作方式/u.test(text)) return 'operation';
   if (/视觉|配色|主题|风格/u.test(text)) return 'visual';
   if (/交付形态|运行方式|交付|运行/u.test(text)) return 'delivery';
@@ -162,10 +175,26 @@ function isBlocking(label: string, kind: RewriteQuestionKind): boolean {
   return /技术栈|技术选型|数据源|字段|存储方式|权限|接口|目标平台/u.test(label);
 }
 
+function knownCoversTopic(key: string, known?: import('./classify.js').TaskKnownFields): boolean {
+  if (!known) return false;
+  if (key === 'recipient') return Boolean(known.recipient);
+  if (key === 'period') return Boolean(known.period);
+  if (key === 'dimension') return Boolean(known.groupBy);
+  if (key === 'site') return Boolean(known.site);
+  if (key === 'language') return Boolean(known.language);
+  if (key === 'stack') return Boolean(known.stack);
+  return false;
+}
+
 /** 把一段改写文本里的【待补充：…】收成结构化问题 */
-export function normalizeRewriteQuestions(text: string, scene?: string): RewriteQuestionBundle {
+export function normalizeRewriteQuestions(
+  text: string,
+  scene?: string,
+  options?: NormalizeQuestionsOptions,
+): RewriteQuestionBundle {
   const source = String(text || '');
-  const activeScene = scene || inferScene(source);
+  const activeScene = options?.decision?.scene ?? scene ?? inferScene(source);
+  const known = options?.known ?? options?.decision?.known;
   const questions: RewriteQuestion[] = [];
   const assumptions: RewriteAssumption[] = [];
   const seen = new Map<string, RewriteQuestion>();
@@ -237,6 +266,8 @@ export function normalizeRewriteQuestions(text: string, scene?: string): Rewrite
     if (label.length > 18) label = `${label.slice(0, 17)}…`;
 
     const key = topicKey(label);
+    // B08：输入里已经给出的字段不再追问（只在有 decision/known 时生效，兼容旧调用）
+    if (knownCoversTopic(key, known)) continue;
     const existing = seen.get(key);
     if (existing) {
       // 同一主题的重复占位：保留第一条 raw，其余 raw 记在 raws 里一起替换
@@ -309,8 +340,8 @@ export function normalizeRewriteQuestions(text: string, scene?: string): Rewrite
   return { questions, assumptions };
 }
 
-/** 只算需要用户确认的主问题：阻塞项优先，默认项降级 */
-export function primaryQuestions(questions: RewriteQuestion[], limit = 5): RewriteQuestion[] {
+/** 只算需要用户确认的主问题：阻塞项优先，默认项降级；B08 默认最多先问 2 项 */
+export function primaryQuestions(questions: RewriteQuestion[], limit = 2): RewriteQuestion[] {
   const blocking = questions.filter((q) => q.priority === 'blocking');
   const defaultable = questions.filter((q) => q.priority === 'defaultable');
   return [...blocking, ...defaultable].slice(0, Math.max(1, limit));

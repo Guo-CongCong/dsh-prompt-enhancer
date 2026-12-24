@@ -10,8 +10,14 @@
  *   它不是“假装生成”——所有未知项都留占位符，不编造业务规则。
  */
 import type { IntentKind, Language } from '../types.js';
+import { decideTask, type TaskDecision, type TaskKnownFields, type TaskScene } from './classify.js';
 import { detectSpecForm, schemaForScene, specFormLabel, specFormRule } from './spec-schema.js';
 import { explicitSectionList, specHeadingTitles } from './outline.js';
+import { sliceGraphemes } from './text.js';
+import { extractRequirementContext, formatLengthLimit, type LengthLimit } from './preprocess.js';
+
+export { formatLengthLimit, parseLengthLimits } from './preprocess.js';
+export type { LengthLimit, LengthLimits, LengthUnit } from './preprocess.js';
 
 export type RewriteProvider = 'profile' | 'host-llm' | 'deepseek-api' | 'local-template' | 'none';
 
@@ -48,31 +54,121 @@ export interface RewriteOutcome {
 const TODO = '【待补充：';
 
 /** 场景模板：给的是该场景的通用清单，具体业务值一律留占位 */
+interface SceneContext {
+  lengthLimit: LengthLimit | null;
+  decision?: TaskDecision;
+  known?: TaskKnownFields;
+}
+
 interface Scene {
-  name: string;
-  match: RegExp;
-  build: (topic: string, language: Language) => string;
+  name: TaskScene;
+  build: (topic: string, language: Language, context?: SceneContext) => string;
 }
 
 function zhBlock(title: string, lines: string[]): string {
   return `${title}\n${lines.map((line) => `- ${line}`).join('\n')}`;
 }
 
-export type TaskScene =
-  | 'game'
-  | 'crud'
-  | 'crawler'
-  | 'analysis'
-  | 'writing'
-  | 'life'
-  | 'translation'
-  | 'research'
-  | 'generic';
+export type { TaskScene, TaskDecision } from './classify.js';
+
+const CN_COUNTS = ['零', '一', '二', '三', '四', '五', '六', '七', '八', '九', '十'];
+
+/** B09：表格 / CSV 任务的真实表格模板（不是分析报告，也不是软件工程方案） */
+function buildSpreadsheetTemplate(topic: string, language: Language, context?: SceneContext): string {
+  const sp = context?.decision?.spreadsheet;
+  const columns = sp?.columns ?? [];
+  const structureColumns = sp?.structureColumns ?? [];
+  const effectiveColumns = columns.length > 0 ? columns : structureColumns;
+  const colText = effectiveColumns.join('、');
+  const countLabel = CN_COUNTS[effectiveColumns.length] ?? String(effectiveColumns.length);
+  const pending = sp?.pendingColumns ?? [];
+  const pendingNames = new Set(pending.map((item) => item.column));
+  const derived = (sp?.derivedColumns ?? []).filter((column) => !pendingNames.has(column));
+  const constraints = sp?.constraints ?? [];
+  const stack = sp?.stack;
+  const isCsv = sp?.format === 'csv' || sp?.operation === 'clean';
+  const existing = sp?.existingStructure ?? 'none';
+  const hasExisting = existing !== 'none';
+  const explanation = sp?.explanationRequested ?? false;
+  const existingLabel =
+    existing === 'markdown_table' ? 'Markdown 表格' : existing === 'csv' ? 'CSV 数据' : existing === 'outline' ? '显式提纲' : '';
+
+  if (language === 'en') {
+    const lines: string[] = [`Handle this spreadsheet/CSV task:\n${topic}`, ''];
+    lines.push('Table structure');
+    if (effectiveColumns.length > 0) {
+      lines.push(`- Keep these ${effectiveColumns.length} columns in order: ${colText}.`);
+    } else {
+      lines.push('- Keep the input columns in their original order; do not add or rename columns.');
+    }
+    if (sp?.preserveOrder) lines.push('- Preserve the given column order exactly.');
+    if (hasExisting) {
+      lines.push(`- Existing ${existingLabel} detected (${effectiveColumns.join(', ')}): keep its header, column order and existing rows; only fill gaps, do not stack generic sections.`);
+    }
+    lines.push('');
+    lines.push('Columns and constraints');
+    for (const column of derived) lines.push(`- ${column}: compute and keep this derived column.`);
+    for (const item of pending) lines.push(`- ${item.column}: definition is pending; mark it "pending" (待定) and do not guess the formula or drop the column.`);
+    if (constraints.some((item) => item.id === 'keep-header')) lines.push('- Keep the header row.');
+    if (constraints.some((item) => item.id === 'protect-original')) lines.push('- Never overwrite the original file.');
+    if (constraints.some((item) => item.id === 'leading-zero')) lines.push('- Preserve leading zeros.');
+    if (constraints.some((item) => item.id === 'new-file')) lines.push('- Write the result to a new file.');
+    if (stack) lines.push(`- Use ${stack} for the CSV processing.`);
+    lines.push('');
+    lines.push('Delivery & checks');
+    lines.push(
+      isCsv
+        ? '- Output a script that reads the input CSV and writes the cleaned result to a new file; keep the header, leading zeros and original file untouched.'
+        : `- Output a Markdown table whose header row is exactly: ${colText || 'the given columns in order'}.${explanation ? ' Add a brief note (1-2 sentences) after the table.' : ''}`,
+    );
+    lines.push('- Output only the table/CSV result and its brief note; do not add unrelated sections or software plans.');
+    lines.push('- Check before delivery: column names, count and order match; pending items stay marked; all constraints above still hold.');
+    return lines.join('\n');
+  }
+
+  const lines: string[] = [`请处理以下表格任务：\n${topic}`, ''];
+  lines.push('表格结构');
+  if (effectiveColumns.length > 0) {
+    lines.push(`- 列名与顺序：${colText}（共${countLabel}列，顺序不变，按原顺序保留，不额外增列或改列名）`);
+  } else {
+    lines.push('- 列名与顺序：沿用输入已有表头和列顺序，不改列名，不额外增列');
+  }
+  if (hasExisting) {
+    lines.push(`- 已有${existingLabel}：列名 ${effectiveColumns.join('、')}；保留已有表头、列顺序与已有内容，只补充缺漏`);
+    lines.push('- 不叠加通用章节或软件工程方案，不改写已有行，不机械重排');
+  }
+  lines.push('');
+  lines.push('列约束与派生项');
+  for (const column of derived) lines.push(`- ${column}：按给定口径计算并保留该列`);
+  for (const item of pending) {
+    lines.push(`- ${item.column}：计算口径未明确，先标“待定”，不得自行补口径或删除该列`);
+  }
+  if (effectiveColumns.length > 0) lines.push('- 列数、列名与顺序均按给定，不额外增列，不改变列顺序');
+  if (constraints.some((item) => item.id === 'keep-header')) lines.push('- 必须保留表头');
+  if (constraints.some((item) => item.id === 'protect-original')) lines.push('- 禁止覆盖原文件，也不得改写原文件');
+  if (constraints.some((item) => item.id === 'leading-zero')) lines.push('- 保留前导零（订单号等字段按文本保留）');
+  if (constraints.some((item) => item.id === 'new-file')) lines.push('- 生成新文件保存处理结果');
+  if (stack) lines.push(`- 使用 ${stack} 处理该 CSV 文件`);
+  if (constraints.some((item) => item.id === 'preserve-existing-structure')) {
+    lines.push('- 保留已有表头、列顺序与已有内容，只补充缺漏');
+  }
+  lines.push('');
+  lines.push('交付与校验');
+  if (isCsv) {
+    lines.push('- 使用 Python 清洗订单 CSV 文件，输出可直接运行的 Python 脚本与清洗后的 CSV 新文件；保留原表头与前导零');
+    lines.push('- 原文件保持原样，不在原文件上改写；处理结果写入新文件');
+  } else {
+    lines.push(`- 直接输出 Markdown 表格；第一行表头依次为：${effectiveColumns.length > 0 ? effectiveColumns.join(' | ') : '按给定列名与顺序'}`);
+    if (explanation) lines.push('- 表格后补 1–2 句简要说明，说明列与待确认项，不增加额外列');
+    lines.push('- 仅输出表格本身，不追加无关章节或软件工程方案');
+  }
+  lines.push('- 交付前逐项核对：列名、列数与列顺序一致；待定标识保留；上述约束全部满足');
+  return lines.join('\n');
+}
 
 const SCENES: Scene[] = [
   {
     name: 'game',
-    match: /(贪吃蛇|俄罗斯方块|扫雷|2048|五子棋|井字棋|小游戏|游戏|game)/i,
     build: (topic, language) =>
       language === 'en'
         ? [
@@ -106,7 +202,6 @@ const SCENES: Scene[] = [
   },
   {
     name: 'crud',
-    match: /(增删改查|CRUD|管理后台|后台管理|管理系统|台账|后台)/i,
     build: (topic, language) =>
       language === 'en'
         ? [
@@ -140,7 +235,6 @@ const SCENES: Scene[] = [
   },
   {
     name: 'crawler',
-    match: /(爬虫|抓取|采集|爬取|crawler|scrape)/i,
     build: (topic, language) =>
       language === 'en'
         ? [
@@ -173,81 +267,135 @@ const SCENES: Scene[] = [
           ].join('\n\n'),
   },
   {
+    name: 'spreadsheet',
+    build: (topic, language, context) => buildSpreadsheetTemplate(topic, language, context),
+  },
+  {
     name: 'analysis',
-    match: /(分析|报表|洞察|趋势|统计|核对|比对|校验|筛查|找出.{0,8}(误差|异常|不一致))/,
-    build: (topic, language) =>
-      language === 'en'
-        ? [
-            `Analyse the following: ${topic}.`,
-            zhBlock('Goal', ['Answer one explicit question with data, not a list of metrics']),
-            zhBlock('Data scope', [`${TODO}time range, metric definitions, sample size]`]),
-            zhBlock('Dimensions', [`${TODO}split by channel / category / month]`]),
-            zhBlock('Output', ['Conclusion first, then supporting numbers', 'State the definition behind every key figure', `${TODO}delivery form: table / chart / one-line answer]`]),
-            zhBlock('Acceptance', [`${TODO}what counts as a complete analysis]`]),
-          ].join('\n\n')
-        : [
-            `请完成「${topic}」的分析。`,
-            zhBlock('目标', ['用一个明确结论回答一个问题，而不是罗列指标']),
-            zhBlock('数据范围', [`${TODO}时间区间、口径定义、样本量]`]),
-            zhBlock('分析维度', [`${TODO}按什么拆（渠道 / 品类 / 客户 / 月度）]`]),
-            zhBlock('输出', ['结论先行，再给支撑数据', '关键数字标注口径', `${TODO}交付形式：表格 / 图表 / 一句话结论]`]),
-            zhBlock('验收', [`${TODO}怎样算分析到位]`]),
-          ].join('\n\n'),
+    build: (topic, language, context) => {
+      const known = context?.known;
+      if (language === 'en') {
+        const scopeLines: string[] = [];
+        if (known?.site) scopeLines.push(`Site: ${known.site}`);
+        if (known?.period) scopeLines.push(`Period: ${known.period}`);
+        if (scopeLines.length === 0) scopeLines.push(`${TODO}time range, metric definitions, sample size]`);
+        const dimLine = known?.groupBy ? `Split by: ${known.groupBy}` : `${TODO}split by channel / category / month]`;
+        return [
+          `Analyse the following: ${topic}.`,
+          zhBlock('Goal', ['Answer one explicit question with data, not a list of metrics']),
+          zhBlock('Data scope', scopeLines),
+          zhBlock('Dimensions', [dimLine]),
+          zhBlock('Output', ['Conclusion first, then supporting numbers', 'State the definition behind every key figure', `${TODO}delivery form: table / chart / one-line answer]`]),
+          zhBlock('Acceptance', [`${TODO}what counts as a complete analysis]`]),
+        ].join('\n\n');
+      }
+      const scopeLines: string[] = [];
+      if (known?.site) scopeLines.push(`站点：${known.site}`);
+      if (known?.period) scopeLines.push(`时间范围：${known.period}`);
+      if (scopeLines.length === 0) scopeLines.push(`${TODO}时间区间、口径定义、样本量]`);
+      const dimLine = known?.groupBy ? `按${known.groupBy}分组` : `${TODO}按什么拆（渠道 / 品类 / 客户 / 月度）]`;
+      return [
+        `请完成「${topic}」的分析。`,
+        zhBlock('目标', ['用一个明确结论回答一个问题，而不是罗列指标']),
+        zhBlock('数据范围', scopeLines),
+        zhBlock('分析维度', [dimLine]),
+        zhBlock('输出', ['结论先行，再给支撑数据', '关键数字标注口径', `${TODO}交付形式：表格 / 图表 / 一句话结论]`]),
+        zhBlock('验收', [`${TODO}怎样算分析到位]`]),
+      ].join('\n\n');
+    },
   },
   {
     name: 'writing',
     // 裸“写/方案”会把“写回复客户投诉”“设计工具房方案”带进写作场景；
     // 这里只认“写 + 写作产物”和“写/汇报/总结 + 方案”，行业方案留给 research。
-    match: /(写|撰写|起草)(一封|一份|个|条)?\s*(邮件|通知|说明|话术)|(写|撰写|起草).{0,12}(邮件|通知|说明|公告)|(写|撰写|汇报|总结|评审).{0,8}方案|周报|日报|月报|文案|稿子|提纲|讲稿|报告|总结|汇报|release note|changelog|postmortem|rfc|design doc|(写|撰写|起草)[^，。；\n]{0,20}(?:指南|手册|教程|操作指南)/i,
-    build: (topic, language) =>
-      language === 'en'
-        ? [
-            `Write ${topic}.`,
-            zhBlock('Reader', [`${TODO}who reads it and what they care about]`]),
-            zhBlock('Structure', ['Conclusion first, then supporting points', 'One point per paragraph']),
-            zhBlock('Must include', [`${TODO}facts, numbers or sections that cannot be omitted]`]),
-            zhBlock('Length', [`${TODO}target length, e.g. one page / 800 words]`]),
-            zhBlock('Tone', ['Concrete, no filler adjectives']),
-          ].join('\n\n')
-        : [
-            `请撰写「${topic}」。`,
-            zhBlock('读者', [`${TODO}写给谁看、他最关心什么]`]),
-            zhBlock('结构', ['结论先行，再展开支撑点', '每段只讲一件事']),
-            zhBlock('必须包含', [`${TODO}不能省略的事实、数字或章节]`]),
-            zhBlock('篇幅', [`${TODO}目标篇幅，如一页 / 800 字]`]),
-            zhBlock('语气', ['具体、克制，不用空洞形容词']),
-          ].join('\n\n'),
+    build: (topic, language, context) => {
+      const known = context?.known;
+      const recipient = known?.recipient;
+      if (language === 'en') {
+        return [
+          `Write ${topic}.`,
+          zhBlock('Reader', [recipient ? `Recipient: ${recipient}` : `${TODO}who reads it and what they care about]`]),
+          zhBlock('Structure', ['Conclusion first, then supporting points', 'One point per paragraph']),
+          zhBlock('Must include', [`${TODO}facts, numbers or sections that cannot be omitted]`]),
+          zhBlock('Length', [context?.lengthLimit ? `Limit: ${formatLengthLimit(context.lengthLimit, 'en')}` : `${TODO}target length]`]),
+          zhBlock('Tone', ['Concrete, no filler adjectives']),
+        ].join('\n\n');
+      }
+      return [
+        `请撰写「${topic}」。`,
+        zhBlock('读者', [recipient ? `收件人：${recipient}` : `${TODO}写给谁看、他最关心什么]`]),
+        zhBlock('结构', ['结论先行，再展开支撑点', '每段只讲一件事']),
+        zhBlock('必须包含', [`${TODO}不能省略的事实、数字或章节]`]),
+        zhBlock('篇幅', [context?.lengthLimit ? `上限：${formatLengthLimit(context.lengthLimit)}` : `${TODO}目标篇幅]`]),
+        zhBlock('语气', ['具体、克制，不用空洞形容词']),
+      ].join('\n\n');
+    },
+  },
+  {
+    name: 'translation',
+    build: (_topic, language, context) => {
+      const translation = context?.decision?.translation;
+      const material = translation?.sourceMaterial ?? _topic;
+      const targetZh = translation?.targetLabel ?? '中文';
+      if (language === 'en') {
+        const targetEn = targetZh === '英文' ? 'English' : targetZh === '中文' ? 'Chinese' : targetZh;
+        return [
+          'Translation task. Deliver only the translation.',
+          zhBlock('Source material', [material]),
+          zhBlock('Target language', [targetEn]),
+          zhBlock('Requirements', [
+            'Convey the original meaning and every fact faithfully',
+            'Do not add information, notes, extra paragraphs, or new claims that are not in the source',
+            'Do not omit or soften any negation or limitation in the source',
+          ]),
+        ].join('\n\n');
+      }
+      return [
+        '翻译任务：只交付译文。',
+        zhBlock('原始材料', [material]),
+        zhBlock('目标语言', [targetZh]),
+        zhBlock('要求', [
+          '忠实传达原意与全部事实，不改变原有否定和限定',
+          '不添加原始材料没有的信息、附注或额外段落',
+          '不增删细节，不把否定改成肯定',
+        ]),
+      ].join('\n\n');
+    },
   },
   {
     name: 'life',
-    match: /(发货|退款|退货|退换|快递|物流|报销|请假|发票|催一下|催单|客服|投诉|售后|配件|缺件|少发|漏发|补发|订单(状态|号))/,
-    build: (topic, language) =>
-      language === 'en'
-        ? [
-            `Handle the following: ${topic}.`,
-            zhBlock('Goal', ['State exactly what the other side should do, and the next step']),
-            zhBlock('Provide', [`${TODO}order id or item reference]`, `${TODO}deadline]`]),
-            zhBlock('Message', ['Facts first: order time and current status', 'Then the request: ship / refund / resend', `${TODO}channel: chat / phone / email]`]),
-            zhBlock('Acceptance', ['The other side gives a clear outcome and a time']),
-          ].join('\n\n')
-        : [
-            `请处理「${topic}」。`,
-            zhBlock('目标', ['说清楚要对方做什么，以及下一步是什么']),
-            zhBlock('需要提供', [`${TODO}订单号或对象]`, `${TODO}期望时间]`]),
-            zhBlock('沟通要点', ['先陈述事实：下单时间、当前状态', '再说明诉求：发货 / 退款 / 补发', `${TODO}渠道：在线客服 / 电话 / 邮件]`]),
-            zhBlock('验收', ['对方给出明确处理结论与时间点']),
-          ].join('\n\n'),
+    build: (topic, language, context) => {
+      const known = context?.known;
+      const channel = known?.channel;
+      if (language === 'en') {
+        return [
+          `Handle the following: ${topic}.`,
+          zhBlock('Goal', ['State exactly what the other side should do, and the next step']),
+          zhBlock('Provide', [`${TODO}order id or item reference]`, `${TODO}deadline]`]),
+          zhBlock('Message', ['Facts first: order time and current status', 'Then the request: ship / refund / resend', `${TODO}channel: chat / phone / email]`]),
+          zhBlock('Acceptance', ['The other side gives a clear outcome and a time']),
+        ].join('\n\n');
+      }
+      return [
+        `请处理「${topic}」。`,
+        zhBlock('目标', ['说清楚要对方做什么，以及下一步是什么']),
+        zhBlock('需要提供', [`${TODO}订单号或对象]`, `${TODO}期望时间]`]),
+        zhBlock('沟通要点', ['先陈述事实：下单时间、当前状态', '再说明诉求：发货 / 退款 / 补发', channel ? `渠道：${channel}` : `${TODO}渠道：在线客服 / 电话 / 邮件]`]),
+        zhBlock('验收', ['对方给出明确处理结论与时间点']),
+      ].join('\n\n');
+    },
   },
 ];
 
 /** 没命中任何场景时的通用骨架 */
-function genericBuild(topic: string, language: Language): string {
+function genericBuild(topic: string, language: Language, known?: TaskKnownFields): string {
+  const stack = known?.stack;
   if (language === 'en') {
     return [
       `Do the following: ${topic}.`,
       zhBlock('Goal', ['State the outcome in one sentence after finishing']),
       zhBlock('Requirements', [`${TODO}core requirements, one per line]`, `Edge cases: ${TODO}what happens on invalid input or failure]`]),
-      zhBlock('Delivery', ['Explain how to run or verify it', `Stack: ${TODO}if not specified]`]),
+      zhBlock('Delivery', ['Explain how to run or verify it', stack ? `Implementation: ${stack}` : `Stack: ${TODO}if not specified]`]),
       zhBlock('Acceptance', [`${TODO}what counts as done]`]),
     ].join('\n\n');
   }
@@ -255,80 +403,42 @@ function genericBuild(topic: string, language: Language): string {
     `请完成：${topic}。`,
     zhBlock('目标', ['完成后用一句话说明达到的效果']),
     zhBlock('要求', [`${TODO}核心要求，逐条列出]`, `边界与异常：${TODO}非法输入或失败时如何处理]`]),
-    zhBlock('交付', ['说明如何运行或验证', `技术栈：${TODO}未指定时补充]`]),
+    zhBlock('交付', ['说明如何运行或验证', stack ? `实现方式：${stack}` : `技术栈：${TODO}未指定时补充]`]),
     zhBlock('验收', [`${TODO}怎样算完成]`]),
   ].join('\n\n');
 }
 
 /**
- * 是否是“文档形态”的写作：邮件/信函/模板/报告，或“一封……说明”这类明确
- * 以文档为交付物的说法。普通的“帮我写回复，说明补发时间”仍是沟通任务。
+ * 场景识别：只委托 B03 单一任务决定，不再维护第二套匹配规则。
+ * 保留 intent 参数兼容旧调用者。
  */
-function isDocumentForm(rawText: string): boolean {
-  return (
-    /(邮件|书信|信件|信函|函件|模板|文案|报告|方案|文章|稿件|草稿)/.test(rawText) ||
-    /(?:一封|一份|拟一份|写一份)[^，。；,.;！？!?]{0,16}(?:说明|公告)/.test(rawText)
-  );
+export function detectScene(rawText: string, intent?: IntentKind): TaskScene {
+  return decideTask(rawText, intent ? { intent } : {}).scene;
 }
 
 /**
- * 场景识别：建议槽位与改写模板共用。
- *
- * 顺序即优先级——「写个爬虫」必须先命中爬虫，而不是被「写」字带到写作场景。
- * 这是实测出来的：classifyIntent('写个爬虫') 返回 writing，单靠 intent 会给出「读者/篇幅」建议。
+ * B01/B02：完整保留原文（只去掉“帮我/麻烦”这类客套前缀），不压空白、不截断；
+ * 换行、编号、全角字符与 emoji/组合字符原样进入模板，避免丢失句尾限制。
  */
-export function detectScene(rawText: string, intent?: IntentKind): TaskScene {
-  // 翻译/调研是“任务方式”，不能被正文里的“发货”“对比”带到生活或分析场景。
-  if (intent === 'translation') return 'translation';
-  if (intent === 'research') return 'research';
-  // 文档形态优先于售后话术：即使“买家”出现在“退款”之后，写模板/信函仍是写作。
-  if (
-    intent === 'writing' &&
-    isDocumentForm(rawText) &&
-    /(退款|退货|售后|补发|漏发|缺件|配件)/.test(rawText)
-  ) {
-    return 'writing';
-  }
-  if (intent === 'writing' && /(客户|买家).{0,12}(退款|退货|少发|漏发|缺件|配件|售后)|(补发|漏发|缺件)/.test(rawText)) {
-    // 退款/补件是事实，但“写邮件/信/模板/说明”是文档形态：此时要的是写作
-    // 骨架，而不是售后沟通话术。仅在没有文档形态时才落 life。
-    return isDocumentForm(rawText) ? 'writing' : 'life';
-  }
-  // 0.53.24：SQL 查询是代码交付物，不是分析报告；必须在 analysis 的「统计」场景之前拦下。
-  // 只有查询/语句语境才算，避免「介绍一下 SQL 查询原理」这类问答被套上 code 骨架。
-  if (
-    (intent === 'code_change' || intent === 'writing') &&
-    /\bSQL\b/i.test(rawText) &&
-    /(?:查询|语句|统计|汇总|select|query)/i.test(rawText)
-  ) {
-    return 'generic';
-  }
-  for (const scene of SCENES) {
-    // 代码任务里的“退款/订单”是业务对象，不是售后沟通；life 模板会给出错误的沟通骨架。
-    if (scene.name === 'life' && (intent === 'code_debug' || intent === 'code_change')) continue;
-    if (scene.match.test(rawText)) return scene.name as TaskScene;
-  }
-  if (intent === 'analysis') return 'analysis';
-  if (intent === 'writing') return 'writing';
-  return 'generic';
-}
-
-/** 从原文里取出“做什么”，去掉客套与标点尾巴 */
 function topicOf(rawText: string): string {
-  return rawText
-    .replace(/\s+/g, ' ')
-    .replace(/^(帮我|请|麻烦|帮忙|给我)\s*/u, '')
-    .replace(/[。！!？?]+$/u, '')
+  return String(rawText ?? '')
     .trim()
-    .slice(0, 60);
+    .replace(/^(?:请)?(?:帮我|麻烦|帮忙|给我)\s*/u, '')
+    .trim();
 }
 
-export function localRewrite(rawText: string, intent: IntentKind, language: Language): RewriteOutcome {
+export function localRewrite(
+  rawText: string,
+  intent: IntentKind,
+  language: Language,
+  decision?: TaskDecision,
+): RewriteOutcome {
   const topic = topicOf(rawText);
-  const scene =
-    SCENES.find((item) => item.match.test(rawText)) ??
-    (intent === 'writing' ? SCENES.find((item) => item.name === 'writing') : undefined);
-  const text = scene ? scene.build(topic, language) : genericBuild(topic, language);
+  const task = decision ?? decideTask(rawText, { intent, language });
+  const scene = SCENES.find((item) => item.name === task.scene);
+  const lengthLimit = extractRequirementContext(rawText).lengthLimits.deliverable;
+  const context: SceneContext = { lengthLimit, decision: task, known: task.known };
+  const text = scene ? scene.build(topic, language, context) : genericBuild(topic, language, task.known);
   // 模板历史里用的是 ASCII `]` 收尾；统一成中文 `】`，否则前端无法识别占位符
   return { text: text.replace(/【待补充：([^\]\n]*)\]/g, '【待补充：$1】'), provider: 'local-template' };
 }
@@ -349,6 +459,61 @@ export function countHanzi(text: string): number {
 export function measureSpecLength(text: string, language: Language): number {
   const raw = String(text ?? '');
   return language === 'en' ? raw.length : countHanzi(raw);
+}
+
+export interface TemplateFirstTrimResult {
+  text: string;
+  originalPreserved: boolean;
+  removedTemplateChars: number;
+  overCapByOriginal: boolean;
+}
+
+function splitKeepingNewlines(text: string): string[] {
+  return text.match(/[^\n]*\n|[^\n]+$/g) ?? [];
+}
+
+/**
+ * B01：超限时先去掉原文之外的模板说明与占位，不裁剪原文原意。
+ * 原文本身超过上限时也完整保留原文，并标记 overCapByOriginal。
+ */
+export function trimTemplateBeforeOriginal(
+  renderedText: string,
+  originalText: string,
+  maxChars: number,
+  language: Language = 'zh',
+): TemplateFirstTrimResult {
+  const rendered = String(renderedText ?? '');
+  const original = String(originalText ?? '');
+  if (original.length === 0 || maxChars <= 0 || !rendered.includes(original)) {
+    return { text: rendered, originalPreserved: false, removedTemplateChars: 0, overCapByOriginal: false };
+  }
+  const beforeMeasure = measureSpecLength(rendered, language);
+  if (beforeMeasure <= maxChars) {
+    return { text: rendered, originalPreserved: true, removedTemplateChars: 0, overCapByOriginal: false };
+  }
+  const start = rendered.indexOf(original);
+  const before = rendered.slice(0, start);
+  const after = rendered.slice(start + original.length);
+
+  // 先整体去掉原文之后的模板说明
+  let candidate = `${before}${original}`;
+  if (measureSpecLength(candidate, language) > maxChars) {
+    const beforeParts = splitKeepingNewlines(before);
+    for (let index = beforeParts.length - 1; index >= 0; index -= 1) {
+      const nextParts = beforeParts.slice(0, index).concat(beforeParts.slice(index + 1));
+      const next = `${nextParts.join('')}${original}`;
+      candidate = next;
+      if (measureSpecLength(next, language) <= maxChars) break;
+    }
+  }
+  if (measureSpecLength(candidate, language) > maxChars) candidate = original;
+  const afterMeasure = measureSpecLength(candidate, language);
+  return {
+    text: candidate,
+    originalPreserved: true,
+    removedTemplateChars: Math.max(0, beforeMeasure - afterMeasure),
+    overCapByOriginal: afterMeasure > maxChars,
+  };
 }
 
 /** expand 交付形态：窗口只由形态决定，不在产品里按 baseline id 写死。 */
@@ -981,11 +1146,13 @@ function additionRule(rawText: string, language: Language): string {
   if (DELETE_WORD_RE.test(rawText)) return '';
   if (!/(新增|加入|补充|加一条|必须包含|add|include)/i.test(rawText)) return '';
   const tail = rawText.split(/[：:]/).pop() ?? rawText;
-  const item = tail
-    .replace(/^(必须包含|新增|加入|补充|加一条|add|include)\s*/i, '')
-    .replace(/[。；;].*$/, '')
-    .trim()
-    .slice(0, 80);
+  const item = sliceGraphemes(
+    tail
+      .replace(/^(必须包含|新增|加入|补充|加一条|add|include)\s*/i, '')
+      .replace(/[。；;].*$/, '')
+      .trim(),
+    80,
+  );
   if (item.length === 0) return '';
   return language === 'en'
     ? `This additional requirement is an addition: add "${item}" exactly once in the most relevant section; keep every other section verbatim, do not expand, restructure, or repeat it. Apart from that item, total growth must stay within 10% of the current spec. Do not repeat it in Goal, Delivery, or Acceptance.`
@@ -1010,7 +1177,9 @@ export function buildRewriteMessages(
   sourceText = rawText,
   constraintText = '',
   scene?: TaskScene,
+  decision?: TaskDecision,
 ): { system: string; user: string } {
+  const resolvedScene = decision ? decision.scene : scene;
   const refine = stage === 'refine';
   const expand = stage === 'expand';
   // refine 的小节必须来自当前规格本身：场景骨架只服务 expand/raw。
@@ -1049,7 +1218,7 @@ export function buildRewriteMessages(
       ? 'Preserve every section heading of the current spec verbatim and in order, including "What you need to provide"; never omit, merge, or rename a heading. Before output, scan every English identifier, field name, URL, number+unit, and quoted phrase in the current spec: if any is missing, put it back and delete explanatory text in the same section instead. Do not replace identifiers with Chinese paraphrases.'
       : '必须逐字保留当前规格的全部小节标题与顺序，包括「需要你提供」；不得省略、合并或改名。输出前逐项扫描当前规格中的英文标识符、字段名、URL、数字+单位和引号短语：缺一项就补回，并删同节的解释性文字腾字数；不得用中文同义描述替代英文标识符。'
     : '';
-  if (scene === undefined) {
+  if (resolvedScene === undefined) {
     if (language === 'en') {
       return {
         system: [
@@ -1128,9 +1297,9 @@ export function buildRewriteMessages(
     };
   }
 
-  const schema = schemaForScene(scene, language);
-  const form = detectSpecForm(sourceText, scene);
-  const templateRule = scene === 'writing' && form === 'template'
+  const schema = schemaForScene(resolvedScene, language);
+  const form = detectSpecForm(sourceText, resolvedScene);
+  const templateRule = resolvedScene === 'writing' && form === 'template'
     ? language === 'en'
       ? 'When executing a template, use at most 5 [TODO] placeholders in total (including the "What you need to provide" list); if over, merge progress / risk / next-week / support into one summary instead of per-item placeholders.'
       : '模板执行时全文【待补充】占位总数最多 5 个（含「需要你提供」清单）；若超出，把「本周进展 / 风险 / 下周计划 / 需要支持」合并为一条概述，不得逐项留空。'

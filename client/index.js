@@ -231,6 +231,14 @@ window.__ModuleLoader__.load({
       saveEdit: '保存',
       cancelEdit: '取消',
       unsavedTag: '未保存',
+      deliveryBlockedTitle: '交付校验未通过',
+      deliveryBlockedHint: '有 {n} 项约束未满足或冲突，已隐藏“写入聊天框/采用”推荐；请先修正或重新生成。',
+      deliveryManualTitle: '需人工复核',
+      deliveryManualHint: '存在歧义或模糊约束，不能按已通过自动采用，请人工确认后再写入。',
+      deliveryFailedList: '不通过项',
+      deliveryManualList: '需人工复核项',
+      footDeliveryBlocked: '交付校验未通过 · {n} 项不通过，已禁用采用',
+      footDeliveryManual: '需人工复核后再采用',
       restoreTitle: '恢复历史版本？',
       restoreBody: '将替换当前面板内容为 {time} · {source} 的版本，聊天框不会改变。',
       restoreDirtyBody: '当前编辑还没保存，恢复会丢弃这些修改；聊天框不会改变。版本：{time} · {source}。',
@@ -645,6 +653,14 @@ window.__ModuleLoader__.load({
       saveEdit: 'Save',
       cancelEdit: 'Cancel',
       unsavedTag: 'Unsaved',
+      deliveryBlockedTitle: 'Delivery check failed',
+      deliveryBlockedHint: '{n} constraint(s) are missing or conflicting; “Apply” is hidden. Fix the text or regenerate first.',
+      deliveryManualTitle: 'Manual review required',
+      deliveryManualHint: 'Some constraints are ambiguous; do not auto-apply as passed—review before writing.',
+      deliveryFailedList: 'Failed items',
+      deliveryManualList: 'Items needing review',
+      footDeliveryBlocked: 'Delivery check failed · {n} item(s); apply disabled',
+      footDeliveryManual: 'Review manually before applying',
       restoreTitle: 'Restore this version?',
       restoreBody: 'Replaces the panel with the {time} · {source} version. Composer text stays unchanged.',
       restoreDirtyBody: 'Your edits are unsaved. Restoring discards them; composer text stays unchanged. Version: {time} · {source}.',
@@ -4496,6 +4512,57 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
       return replaceDefaultsInText(rewrite, currentText).text;
     }
 
+    /**
+     * B10：把路由返回的 deliveryCheck/blocked/manualReview 归一为客户端可见状态。
+     * blocked/missing/conflict 优先阻断自动采用；存在 ambiguous 或编辑后未复核时需人工复核。
+     */
+    function deliveryStateOf(rewrite, activeText) {
+      const check =
+        rewrite && rewrite.deliveryCheck && typeof rewrite.deliveryCheck === 'object' ? rewrite.deliveryCheck : null;
+      const items = check && Array.isArray(check.items) ? check.items.filter(Boolean) : [];
+      const failedItems = items.filter((item) => item.verdict === 'missing' || item.verdict === 'conflict');
+      const ambiguousItems = items.filter((item) => item.verdict === 'ambiguous');
+      let blocked = Boolean(
+        (rewrite && rewrite.blocked === true) ||
+          (check && (check.blocked === true || check.status === 'blocked')) ||
+          failedItems.length > 0,
+      );
+      let manualReview = Boolean(
+        (rewrite && rewrite.manualReview === true) ||
+          (check && (check.manualReview === true || check.status === 'manual')) ||
+          ambiguousItems.length > 0,
+      );
+      if (
+        typeof activeText === 'string' &&
+        rewrite &&
+        typeof rewrite.text === 'string' &&
+        activeText !== rewrite.text &&
+        !blocked
+      ) {
+        manualReview = true;
+        ambiguousItems.push({
+          id: 'edited-text',
+          requirementId: 'delivery.edited',
+          object: '编辑后的正文',
+          expected: '编辑后重新逐条核对约束',
+          actual: '正文已被编辑，尚未重新校验',
+          verdict: 'ambiguous',
+          evidence: '编辑后需人工复核约束是否仍全部满足',
+        });
+      }
+      if (blocked) manualReview = false;
+      const status = blocked ? 'blocked' : manualReview ? 'manual' : 'pass';
+      return {
+        status,
+        blocked,
+        manualReview,
+        items,
+        failedItems,
+        ambiguousItems,
+        canAutoAdopt: !blocked && !manualReview,
+      };
+    }
+
     /** 错误分类只决定用户读到的短句，原始 message 仍保留在详情里。 */
     const ERROR_KIND_KEYS = [
       'errorTimeout',
@@ -4602,6 +4669,32 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         .replace(/^[-·•]\s*/, '')
         .trim();
       return stripped.length > 0 ? stripped : raw;
+    }
+
+    /** B02：客户端展示摘要按字素簇切分，禁止切断 emoji/组合字符/ZWJ 序列 */
+    function sliceGraphemesClient(text, max) {
+      const value = String(text || '');
+      if (max <= 0) return '';
+      const Segmenter = typeof Intl !== 'undefined' && Intl && Intl.Segmenter;
+      if (Segmenter) {
+        const pieces = Array.from(new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(value), (item) => item.segment);
+        return pieces.length <= max ? value : pieces.slice(0, max).join('');
+      }
+      const pieces = Array.from(value);
+      return pieces.length <= max ? value : pieces.slice(0, max).join('');
+    }
+
+    /** 独立展示摘要：不写回原文、不参与正文生成；仅按字素簇安全截断 */
+    function displaySummaryFor(rawText, max = 120) {
+      const clean = String(rawText || '').replace(/\s+/g, ' ').trim();
+      if (!clean) return '—';
+      if (clean.length === 0) return '—';
+      const Segmenter = typeof Intl !== 'undefined' && Intl && Intl.Segmenter;
+      const pieces = Segmenter
+        ? Array.from(new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(clean), (item) => item.segment)
+        : Array.from(clean);
+      if (pieces.length <= max) return clean;
+      return `${pieces.slice(0, max).join('')}…`;
     }
 
     /** 行内 token：待补充占位、[TODO]、**加粗** 三种 */
@@ -7072,6 +7165,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         const reviewState = reviewStateFor(activeQuestions, activeRewriteText);
         const { openQuestions, blockingOpen, defaultOpen, answeredCount } = reviewState;
         const rewriteDirty = Boolean(rewrite && activeRewriteText !== rewrite.text);
+        const deliveryState = tab === 'full' ? deliveryStateOf(rewrite, activeRewriteText) : deliveryStateOf(null);
         const draftDirty = Boolean(rewrite && editingRewrite && rewriteDraft !== activeRewriteText);
         const current = tab === 'full' ? rewrite : notice;
         const displayError = error || (tab === 'full' ? rewriteError : '');
@@ -8411,7 +8505,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                         h('span', null, item.stage === 'refine' ? t('historyRefined') : t('historyRewritten')),
                         h('span', null, item.model || item.provider || 'local'),
                       ),
-                      h('div', { className: 'pe-hist-text' }, String(item.text || '').trim().slice(0, 120) || '—'),
+                      h('div', { className: 'pe-hist-text' }, displaySummaryFor(item.text, 120)),
                     ),
                   ),
                 ),
@@ -8480,7 +8574,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                           item.inject === true ? t('historyInjected') : item.inject === false ? t('historySkipped') : '—',
                         ),
                       ),
-                      h('div', { className: 'pe-hist-text' }, String(item.text || '').trim().slice(0, 120) || '—'),
+                      h('div', { className: 'pe-hist-text' }, displaySummaryFor(item.text, 120)),
                     ),
                   ),
                 ),
@@ -9555,6 +9649,43 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                           ]
                         : null,
                     ),
+                    deliveryState.status !== 'pass' && !editingRewrite
+                      ? h(
+                          'div',
+                          {
+                            className: `pe-delivery pe-delivery-${deliveryState.status}`,
+                            key: 'delivery-check',
+                            'data-pe-delivery': deliveryState.status,
+                            role: 'alert',
+                          },
+                          h(
+                            'div',
+                            { className: 'pe-delivery-title', key: 'delivery-title' },
+                            deliveryState.blocked ? t('deliveryBlockedTitle') : t('deliveryManualTitle'),
+                          ),
+                          h(
+                            'div',
+                            { className: 'pe-delivery-hint', key: 'delivery-hint' },
+                            deliveryState.blocked
+                              ? t('deliveryBlockedHint').replace('{n}', String(deliveryState.failedItems.length))
+                              : t('deliveryManualHint'),
+                          ),
+                          ...deliveryState.failedItems.slice(0, 6).map((item, index) =>
+                            h(
+                              'div',
+                              { className: 'pe-delivery-item', key: `delivery-fail-${index}` },
+                              `${t('deliveryFailedList')}：${item.object || item.requirementId || ''} — ${item.evidence || item.verdict}`,
+                            ),
+                          ),
+                          ...deliveryState.ambiguousItems.slice(0, 4).map((item, index) =>
+                            h(
+                              'div',
+                              { className: 'pe-delivery-item', key: `delivery-amb-${index}` },
+                              `${t('deliveryManualList')}：${item.object || item.requirementId || ''} — ${item.evidence || item.verdict}`,
+                            ),
+                          ),
+                        )
+                      : null,
                     activeQuestions.length > 0 && !editingRewrite
                       ? [
                           h(
@@ -9825,12 +9956,14 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           notice.composedText.length > 0 &&
           !busy;
         const stageTwoPending = tab === 'full' && rewrite !== null && !rewriting;
+        const stageTwoDelivery = deliveryStateOf(stageTwoPending ? rewrite : null, stageTwoPending ? activeRewriteText : undefined);
         const canApply =
           viewState === 'ready' &&
           !applied &&
           !busy &&
           !rewriting &&
           !editingRewrite &&
+          !(stageTwoPending && !stageTwoDelivery.canAutoAdopt) &&
           ((stageOnePending && !stale) || (stageTwoPending && !rewriteStale));
         const applyAction = stageOnePending
           ? () => applyText(notice.composedText, notice.id)
@@ -9859,6 +9992,12 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           footNote = t('footEditing');
         } else if (viewState === 'stale') {
           footNote = t('footStale');
+          footWarn = true;
+        } else if (stageTwoPending && stageTwoDelivery.blocked) {
+          footNote = t('footDeliveryBlocked').replace('{n}', String(stageTwoDelivery.failedItems.length));
+          footWarn = true;
+        } else if (stageTwoPending && stageTwoDelivery.manualReview) {
+          footNote = t('footDeliveryManual');
           footWarn = true;
         } else if (stageTwoPending && blockingOpen.length > 0) {
           footNote = t('footBlocking').replace('{n}', String(blockingOpen.length));
@@ -10356,7 +10495,10 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         reviewSummaryFor,
         applyAllDefaults: applyAllDefaultsFor,
         resolveRewriteText: resolveRewriteTextFor,
+        deliveryStateOf,
         buildRewriteVersion,
+        sliceGraphemes: sliceGraphemesClient,
+        displaySummaryFor,
       },
       apply(ctx) {
         ctx.effect(() => {

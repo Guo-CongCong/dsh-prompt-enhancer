@@ -204,6 +204,18 @@ const SUGGESTIONS: Record<TaskScene, SuggestionPair> = {
       { slot: 'channel', label: 'Channel', hint: 'who to contact', template: '[TODO: channel, e.g. support chat / phone]' },
     ],
   },
+  spreadsheet: {
+    zh: [
+      { slot: 'columns', label: '列名与顺序', hint: '保留哪些列', template: '【待补充：列名与列顺序】' },
+      { slot: 'derived', label: '派生口径', hint: '哪些列需要计算', template: '【待补充：派生列及计算口径（未定则标待定）】' },
+      { slot: 'delivery', label: '交付格式', hint: '表格还是 CSV', template: '【待补充：交付格式（Markdown 表格 / CSV）】' },
+    ],
+    en: [
+      { slot: 'columns', label: 'Columns', hint: 'which columns to keep', template: '[TODO: columns and order]' },
+      { slot: 'derived', label: 'Derived columns', hint: 'what is calculated', template: '[TODO: derived columns and formulas (mark pending if undefined)]' },
+      { slot: 'delivery', label: 'Format', hint: 'table or CSV', template: '[TODO: delivery format (Markdown table / CSV)]' },
+    ],
+  },
   generic: {
     zh: [
       { slot: 'stack', label: '技术栈', hint: '用什么实现', template: '【待补充：技术栈】' },

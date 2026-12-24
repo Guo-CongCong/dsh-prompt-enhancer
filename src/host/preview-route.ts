@@ -22,13 +22,14 @@
  */
 import { diffLines, foldDiff } from '../core/diff.js';
 import { buildFingerprint } from '../core/build-info.js';
-import { selectTier, type ClassifyResult } from '../core/classify.js';
+import { selectTier, type ClassifyResult, type TaskDecision } from '../core/classify.js';
 import { buildConstraintPack } from '../core/constraints.js';
 import { createEnhancerEngine } from '../core/engine.js';
 import { planConstraintNoticeDetailed } from '../core/notice.js';
 import { preprocess } from '../core/preprocess.js';
+import { checkDeliveryConstraints } from '../core/guard.js';
 import { runPipeline } from '../core/pipeline.js';
-import { buildCompressMessages, buildRewriteMessages, dedupeDeliveryFormLines, detectScene, localRewrite, measureSpecLength, missingSectionTitleAnchors, parseCharCap, restoreWholeWordTitles, sectionTitleAnchors, trimSpecToCap, type RewriteOutcome, type TaskScene } from '../core/rewrite.js';
+import { buildCompressMessages, buildRewriteMessages, dedupeDeliveryFormLines, localRewrite, measureSpecLength, missingSectionTitleAnchors, parseCharCap, restoreWholeWordTitles, sectionTitleAnchors, trimSpecToCap, type RewriteOutcome, type TaskScene } from '../core/rewrite.js';
 import { schemaForScene } from '../core/spec-schema.js';
 import { specHeadingTitles } from '../core/outline.js';
 import { hardenExpandOutput } from './expand-hardening.js';
@@ -51,7 +52,7 @@ import {
   type FailurePrimary,
   type FailureReport,
 } from '../core/failure-text.js';
-import { normalizeRewriteQuestions } from '../core/questions.js';
+import { normalizeRewriteQuestions, primaryQuestions } from '../core/questions.js';
 import {
   HEALTH_FILE,
   healthKey,
@@ -1447,7 +1448,9 @@ interface PreparedRewrite {
   constraintText: string;
   requestedTier: Tier;
   classification: ClassifyResult;
-  scene: string;
+  scene: TaskScene;
+  /** B03：从准备到通道兜底、收尾问题归一化共用的单一任务决定 */
+  decision: TaskDecision;
   messages: { system: string; user: string };
   model: string | undefined;
 }
@@ -1478,8 +1481,9 @@ function prepareRewrite(body: PreviewBody, config: ResolvedConfig): PreparedRewr
     // 显式改写自己就是“深度”入口，不再受 inject 的 systemPrompt 依赖限制
     deepAvailable: true,
   });
-  const scene = detectScene(sourceText, classification.intent);
-  const messages = buildRewriteMessages(text, classification.language, stage, sourceText, constraintText, scene);
+  const decision = classification.decision;
+  const scene = decision.scene;
+  const messages = buildRewriteMessages(text, classification.language, stage, sourceText, constraintText, scene, decision);
   // cloud.model 的默认值是占位符 'default'，不能当真实模型名发给接口
   const raw = config.values.cloudModel || '';
   const preferred = config.values.cloudRewriteModel || '';
@@ -1493,6 +1497,7 @@ function prepareRewrite(body: PreviewBody, config: ResolvedConfig): PreparedRewr
     requestedTier,
     classification,
     scene,
+    decision,
     messages,
     model,
   };
@@ -2075,7 +2080,7 @@ async function runRewriteChannels(args: {
   // 4) 兜底：本地场景模板，保证用户点了就有东西
   // 客户端已经断开时不能再走兜底：否则取消会变成一次模板生成并落盘。
   if (isClientCancelled(signal)) throw new CancelledError();
-  const local = localRewrite(sourceText, classification.intent, language);
+  const local = localRewrite(sourceText, classification.intent, language, prepared.decision);
   const localText =
     stage === 'refine' && constraintText.trim().length > 0
       ? constraintText.trim()
@@ -2669,10 +2674,23 @@ function finalizeRewrite(args: {
           prepared.constraintText,
           scene,
           classification.language,
+          { decision: prepared.decision },
         )
       : null;
   const finalText = hardened?.text ?? finalOutcome.text;
-  const questionBundle = normalizeRewriteQuestions(finalText, scene);
+  // B10：最终交付出口统一逐项比对约束；裁剪/流合并/回退/编辑后都在这里重算
+  const deliveryCheck =
+    hardened?.deliveryCheck ??
+    checkDeliveryConstraints({
+      sourceText: prepared.sourceText,
+      finalText,
+      decision: prepared.decision,
+    });
+  const questionBundle = normalizeRewriteQuestions(finalText, scene, {
+    decision: prepared.decision,
+  });
+  // B08：先问真正改变结论的项，默认最多 2 条；其余作为默认假设保留
+  const shownQuestions = primaryQuestions(questionBundle.questions, 2);
   // 显式扩写不再按“短输入”降档：用户已经点了详细，轻改会让两段式失去意义。
   // provider=local-template 仍由 provider 字段单独说明，不伪装成模型输出。
   const explicitDetail = stage === 'expand' || stage === 'refine';
@@ -2731,7 +2749,7 @@ function finalizeRewrite(args: {
       durationMs,
       text: finalText,
       intent: classification.intent,
-      questions: questionBundle.questions,
+      questions: shownQuestions,
       assumptions: questionBundle.assumptions,
       fallbackHint: failure && typeof failure.hint === 'string' && failure.hint.trim().length > 0 ? failure.hint : null,
       ...(poolAttempts && poolAttempts.length > 0 ? { poolAttempts } : {}),
@@ -2782,9 +2800,13 @@ function finalizeRewrite(args: {
     ...(poolAttempts && poolAttempts.length > 0 ? { poolAttempts } : {}),
     retries,
     retryCodes,
-    ...questionBundle,
+    questions: shownQuestions,
+    assumptions: questionBundle.assumptions,
     intent: classification.intent,
     scene,
+    deliveryCheck,
+    blocked: deliveryCheck.blocked,
+    manualReview: deliveryCheck.manualReview,
     tierMeta: {
       requested: requestedTier,
       applied: appliedTier,
@@ -2835,7 +2857,8 @@ function withUnderMinRetryConstraint(prepared: PreparedRewrite, minChars: number
       'expand',
       prepared.sourceText,
       constraintText,
-      prepared.scene as TaskScene,
+      prepared.scene,
+      prepared.decision,
     ),
   };
 }
@@ -2881,6 +2904,7 @@ async function executeRewrite(args: {
       prepared.constraintText,
       prepared.scene,
       prepared.classification.language,
+      { decision: prepared.decision },
     );
     if (first.underMin && !run.visibleStarted) {
       let retryRun: Awaited<ReturnType<typeof runRewriteChannels>> | undefined;
@@ -2906,6 +2930,7 @@ async function executeRewrite(args: {
           prepared.constraintText,
           prepared.scene,
           prepared.classification.language,
+          { decision: prepared.decision },
         );
         finalOutcome = secondOutcome;
         failure = retryRun?.failure;

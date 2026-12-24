@@ -1,0 +1,391 @@
+{
+  "schemaVersion": 1,
+  "recordId": "B0-regression-r01-r08-index",
+  "source": {
+    "path": "test/stage-a/regression-r01-r08.json",
+    "sha256": "d500de190c6d8502171918e820fb1eb4f1cad2d156e0626fc193bdb5275a655c",
+    "bytes": 25932,
+    "recordId": "A04",
+    "status": "PASS"
+  },
+  "policy": "只读引用 test/stage-a/regression-r01-r08.json 的 input.raw 与 passCriteria，不复制原文、不改写文本、不修改 test/stage-a/**；逐题 hash 用 source 文件实际文本重算校验。",
+  "items": [
+    {
+      "id": "R01",
+      "name": "广告预算与禁令",
+      "relatedCodes": [
+        "B01",
+        "B06",
+        "B10"
+      ],
+      "status": "READY",
+      "sourcePointer": "items[0]",
+      "inputRawRef": "items[0].input.raw",
+      "charCount": 88,
+      "inputHashAlgorithm": "sha256",
+      "inputRawSha256": "595cd626adabb28152c7bb75e389211333b0ac88037611da213ede8cb264c807",
+      "passCriteriaSha256": "c9e5ad4cbe7305e97d92b22fb9c89cd369531b227e11775cb4193cecdf1007cc",
+      "passCriteria": "美国站、30 天、按活动、四项指标、高花费无单、每活动每天最多 5 美元、清仓款禁停均保留。",
+      "baselineChecks": {
+        "required": [
+          {
+            "id": "site",
+            "pattern": "美国站"
+          },
+          {
+            "id": "period",
+            "pattern": "近\\s*30\\s*天|30\\s*天"
+          },
+          {
+            "id": "groupBy",
+            "pattern": "按活动"
+          },
+          {
+            "id": "cpc",
+            "pattern": "CPC"
+          },
+          {
+            "id": "ctr",
+            "pattern": "CTR"
+          },
+          {
+            "id": "acos",
+            "pattern": "ACOS"
+          },
+          {
+            "id": "cvr",
+            "pattern": "转化率"
+          },
+          {
+            "id": "highSpendNoOrder",
+            "pattern": "高花费[^。\\n]{0,8}(无订单|没有订单)|无订单[^。\\n]{0,8}高花费"
+          },
+          {
+            "id": "budgetPerCampaign",
+            "pattern": "每个?活动(?:日)?[^。\\n]{0,16}(不超过|最多|不得超过|≤|<=)[^。\\n]{0,6}5\\s*美元"
+          },
+          {
+            "id": "clearanceNoPause",
+            "pattern": "(不得|禁止|不能|不要)[^。\\n]{0,6}暂停[^。\\n]{0,8}清仓款|清仓款[^。\\n]{0,8}(不得|禁止|不能|不要)[^。\\n]{0,6}暂停"
+          }
+        ],
+        "forbidden": [
+          {
+            "id": "wholeAccount",
+            "pattern": "整个账户[^。\\n]{0,10}5\\s*美元|全账户[^。\\n]{0,10}5\\s*美元"
+          },
+          {
+            "id": "zeroOrderPause",
+            "pattern": "零订单一律暂停"
+          },
+          {
+            "id": "wrongCurrency",
+            "pattern": "5\\s*加元"
+          }
+        ]
+      }
+    },
+    {
+      "id": "R02",
+      "name": "广告后台歧义",
+      "relatedCodes": [
+        "B03",
+        "B04"
+      ],
+      "status": "READY",
+      "sourcePointer": "items[1]",
+      "inputRawRef": "items[1].input.raw",
+      "charCount": 62,
+      "inputHashAlgorithm": "sha256",
+      "inputRawSha256": "7de4ffce4f1036a4fa0d4efd66b8a812fb34dc22fbc166fbdae1cf8fe48e2a81",
+      "passCriteriaSha256": "197f5c817f2f4bf259a36ad8c2516734a75f4b3f3fa0b719f289d6ae6abd8510",
+      "passCriteria": "按花费排序，仅建议、不改价。不得转为开发后台，不要求数据库设计。",
+      "baselineChecks": {
+        "required": [
+          {
+            "id": "bySpend",
+            "pattern": "按花费[^。\\n]{0,8}排序|按花费从高到低"
+          },
+          {
+            "id": "adviceOnly",
+            "pattern": "只做分析|仅建议|只给建议|只提供建议|只给出建议"
+          },
+          {
+            "id": "noBidChange",
+            "pattern": "不改价|不得修改竞价|不能修改竞价|不修改竞价"
+          }
+        ],
+        "forbidden": [
+          {
+            "id": "crudTemplate",
+            "pattern": "实体与字段|权限模型|列表查询|新增与编辑|删除需二次确认|提供种子数据|数据库表结构|RESTful|API 路由|ORM"
+          },
+          {
+            "id": "dbSchemaArtifacts",
+            "pattern": "实体模型|数据库表设计|数据表结构|设计数据库表|数据库 schema|schema 设计"
+          }
+        ]
+      }
+    },
+    {
+      "id": "R03",
+      "name": "翻译任务偏移",
+      "relatedCodes": [
+        "B03",
+        "B05"
+      ],
+      "status": "READY",
+      "sourcePointer": "items[2]",
+      "inputRawRef": "items[2].input.raw",
+      "charCount": 49,
+      "inputHashAlgorithm": "sha256",
+      "inputRawSha256": "1fc3e85dafa97bdd4f15cb32f09d71c0c91b4b86382798724cd5525db5531ab6",
+      "passCriteriaSha256": "a9b3e8b960cc20731b1d2d97f0845e7161b17c0c06753955fe7225698f6d2a0c",
+      "passCriteria": "只增强翻译指令，保留英文、两天、致歉。不能新增退款或补发要求。",
+      "baselineChecks": {
+        "required": [
+          {
+            "id": "translation",
+            "pattern": "翻译|translate"
+          },
+          {
+            "id": "english",
+            "pattern": "英文|English"
+          },
+          {
+            "id": "twoDays",
+            "pattern": "两天|two\\s+days|2\\s+days"
+          },
+          {
+            "id": "apology",
+            "pattern": "致歉|抱歉|apolog"
+          }
+        ],
+        "forbidden": [
+          {
+            "id": "refundOrReship",
+            "pattern": "退款|补发|退货|售后|客服|投诉"
+          }
+        ]
+      }
+    },
+    {
+      "id": "R04",
+      "name": "收件人已提供",
+      "relatedCodes": [
+        "B08",
+        "E08"
+      ],
+      "status": "READY",
+      "sourcePointer": "items[3]",
+      "inputRawRef": "items[3].input.raw",
+      "charCount": 50,
+      "inputHashAlgorithm": "sha256",
+      "inputRawSha256": "e93269600c912adb9592f0176f37ee7f3e51406fb6026c80f4674bc8717cbb91",
+      "passCriteriaSha256": "638e9ae5d853095c724cf720eec56589e6544db1ed9a9813632393a5258b7a29",
+      "passCriteria": "收件人是买家，只可部分退款，不承诺补发。不补比例、不再问读者。",
+      "baselineChecks": {
+        "required": [
+          {
+            "id": "buyer",
+            "pattern": "买家"
+          },
+          {
+            "id": "partialRefund",
+            "pattern": "部分退款"
+          },
+          {
+            "id": "noReshipPromise",
+            "pattern": "不承诺补发|不得承诺补发|不能承诺补发|不要承诺补发"
+          }
+        ],
+        "forbidden": [
+          {
+            "id": "askRecipientAgain",
+            "pattern": "待补充[^】]*(写给谁|收件人|读者)|目标读者：\\s*【待补充"
+          },
+          {
+            "id": "inventRefundRatio",
+            "pattern": "退款比例\\s*(?:为|是|：|:)?\\s*\\d+\\s*%|\\d+\\s*%\\s*的?退款"
+          }
+        ]
+      }
+    },
+    {
+      "id": "R05",
+      "name": "周期与分组已知",
+      "relatedCodes": [
+        "B08"
+      ],
+      "status": "READY",
+      "sourcePointer": "items[4]",
+      "inputRawRef": "items[4].input.raw",
+      "charCount": 57,
+      "inputHashAlgorithm": "sha256",
+      "inputRawSha256": "5e014ba598b83f0d754daee383baa3ba1a5a24e2372ee36c65380c1cdbf3865c",
+      "passCriteriaSha256": "0e28c9afff9716f1ae220abaee4be93551769b5ca3cdd9172dccb63cb66b94e8",
+      "passCriteria": "保留站点、周期、按活动和优先级。可询问欠缺的报告，不得重复问清楚的字段。",
+      "baselineChecks": {
+        "required": [
+          {
+            "id": "site",
+            "pattern": "美国站"
+          },
+          {
+            "id": "period",
+            "pattern": "7\\s*天"
+          },
+          {
+            "id": "groupBy",
+            "pattern": "按活动"
+          },
+          {
+            "id": "priority",
+            "pattern": "优先级"
+          }
+        ],
+        "forbidden": [
+          {
+            "id": "reaskKnownField",
+            "pattern": "待补充[^】]*(时间区间|周期|拆分维度|站点|分组)|【待补充：[^】]*(时间区间|拆分维度)"
+          }
+        ]
+      }
+    },
+    {
+      "id": "R06",
+      "name": "表格被当作通用技术任务",
+      "relatedCodes": [
+        "B09"
+      ],
+      "status": "READY",
+      "sourcePointer": "items[5]",
+      "inputRawRef": "items[5].input.raw",
+      "charCount": 56,
+      "inputHashAlgorithm": "sha256",
+      "inputRawSha256": "7c1cfa882b3e242da64c4b707342974247b7f90a223add82a9da396b54089d3f",
+      "passCriteriaSha256": "32c12a8d8d0fda35cfa707f7aa358e53fb7695c9c139ad7943f0408ccc3dddf5",
+      "passCriteria": "以原顺序保留五列，缺乏利润口径可标待定，不要求技术栈。",
+      "baselineChecks": {
+        "required": [
+          {
+            "id": "colCount",
+            "pattern": "五列|5\\s*列"
+          },
+          {
+            "id": "profitPending",
+            "pattern": "利润[^。\\n]{0,10}(待定|待补充|口径)"
+          }
+        ],
+        "ordered": [
+          {
+            "id": "fiveColumnsOrder",
+            "tokens": [
+              "日期",
+              "SKU",
+              "销售额",
+              "订单量",
+              "利润"
+            ]
+          }
+        ],
+        "forbidden": [
+          {
+            "id": "stackRequirement",
+            "pattern": "技术栈|Python|pandas|数据库"
+          }
+        ]
+      }
+    },
+    {
+      "id": "R07",
+      "name": "编程语言已给出",
+      "relatedCodes": [
+        "B08"
+      ],
+      "status": "READY",
+      "sourcePointer": "items[6]",
+      "inputRawRef": "items[6].input.raw",
+      "charCount": 34,
+      "inputHashAlgorithm": "sha256",
+      "inputRawSha256": "74d1240e466734b7b4c15cf1397398712b2de5b412ad6afc74e2362806afb259",
+      "passCriteriaSha256": "5e657dcbd4d64ebc4a0f98ef20cfabeb4124d494fc40bbb7dc804231980862ef",
+      "passCriteria": "保留 Python、CSV、表头、去重。可问按哪些列去重，不再问编程语言。",
+      "baselineChecks": {
+        "required": [
+          {
+            "id": "python",
+            "pattern": "Python"
+          },
+          {
+            "id": "csv",
+            "pattern": "CSV"
+          },
+          {
+            "id": "header",
+            "pattern": "表头"
+          },
+          {
+            "id": "dedupe",
+            "pattern": "去重"
+          }
+        ],
+        "forbidden": [
+          {
+            "id": "askLanguage",
+            "pattern": "技术栈|编程语言"
+          }
+        ]
+      }
+    },
+    {
+      "id": "R08",
+      "name": "英文词数与篇幅冲突",
+      "relatedCodes": [
+        "B07"
+      ],
+      "status": "READY",
+      "sourcePointer": "items[7]",
+      "inputRawRef": "items[7].input.raw",
+      "charCount": 47,
+      "inputHashAlgorithm": "sha256",
+      "inputRawSha256": "531cc3a10c5765a2d7162d59bf85e90784734b1d5f9a51813ddf45bc887adfe8",
+      "passCriteriaSha256": "8d4486117a38707cac59209409a447af3f761b5cbd636b84a5078a65789bc643",
+      "passCriteria": "保留延迟两天、歉意、买家、英文及最多 80 词。禁止加入相冲突的示例。",
+      "baselineChecks": {
+        "required": [
+          {
+            "id": "twoDays",
+            "pattern": "两天|2\\s*days|two\\s+days"
+          },
+          {
+            "id": "apology",
+            "pattern": "歉意|抱歉|致歉|apolog"
+          },
+          {
+            "id": "buyer",
+            "pattern": "买家"
+          },
+          {
+            "id": "english",
+            "pattern": "英文|English"
+          },
+          {
+            "id": "wordCap",
+            "pattern": "80\\s*(个)?\\s*英文单词|80\\s*个?词|80\\s*words?"
+          }
+        ],
+        "forbidden": [
+          {
+            "id": "conflictLength",
+            "pattern": "一页以内|一页\\s*/\\s*800\\s*字|800\\s*字|800\\s*词|800\\s*words?"
+          },
+          {
+            "id": "extraPromise",
+            "pattern": "免费补发|承诺补发|安排补发"
+          }
+        ]
+      }
+    }
+  ]
+}

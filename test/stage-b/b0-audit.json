@@ -1,0 +1,865 @@
+{
+  "schemaVersion": 1,
+  "recordId": "B0-audit-b01-b10",
+  "title": "阶段 B B0 · B01–B10 只读差距审计（0.53.38）",
+  "baseline": {
+    "version": "0.53.38",
+    "commit": "ac6b92c8635fbb71e9c23c934e8732a8bda3c63e",
+    "branchBase": "main",
+    "auditType": "read-only",
+    "productChangesInB0": false
+  },
+  "policy": "仅记录现状、差距与拟改范围；B0 不修改任何产品代码、模板或验收门槛。文件路径均为仓库相对路径。",
+  "summary": {
+    "totalItems": 10,
+    "byPriority": {
+      "P0": 8,
+      "P1": 2
+    },
+    "byWave": {
+      "B1": 4,
+      "B2": 4,
+      "B3": 2
+    },
+    "byState": {
+      "partial": 10,
+      "missing": 0,
+      "present": 0
+    }
+  },
+  "items": [
+    {
+      "id": "B01",
+      "title": "正文保留全部原意",
+      "priority": "P0",
+      "wave": "B1",
+      "requirement": "原文、显示摘要和待交付正文分别管理；正文从完整原文与已确认要求生成，遇上限优先去掉模板说明。",
+      "state": "partial",
+      "involvedFiles": [
+        {
+          "path": "src/core/rewrite.ts",
+          "symbols": [
+            "topicOf",
+            "localRewrite",
+            "deliverableWindow",
+            "trimSpecToCap"
+          ],
+          "lines": "L317-388, L568-793"
+        },
+        {
+          "path": "src/core/render.ts",
+          "symbols": [
+            "renderNaturalZh",
+            "renderNaturalEn",
+            "renderPrompt"
+          ],
+          "lines": "L276-325, L696-722"
+        },
+        {
+          "path": "src/core/text.ts",
+          "symbols": [
+            "truncate",
+            "firstLine"
+          ],
+          "lines": "L51-58"
+        },
+        {
+          "path": "client/index.js",
+          "symbols": [
+            "reviewSummaryFor",
+            "composedText refresh"
+          ],
+          "lines": "L4461, L5172, L5298-5302, L5635-5642"
+        }
+      ],
+      "existing": [
+        "K/P 主路径保留 raw 原文；/constraints 的 composedText 由 constraintText、原任务标记和 sourceText 拼成。",
+        "L 的本地模板会引用有限 topic，且最终按交付物窗口裁剪。"
+      ],
+      "missing": [
+        "没有把原文、显示摘要、待交付正文作为三种独立产物管理。",
+        "localRewrite 的 topicOf 固定 slice(0,60)，长输入尾部要求不进入本地模板；交付窗口裁剪可能先截掉原意而不是模板说明。",
+        "摘要与正文没有独立上限与一致性约束。"
+      ],
+      "risks": [
+        "R01/R04/R05/R08 在长输入或限制位于末尾时，L 通道可能丢失末尾约束。",
+        "压缩或截断若按 UTF-16 切片，可能破坏字符簇并改变原文。"
+      ],
+      "plannedChanges": [
+        {
+          "path": "src/core/rewrite.ts",
+          "change": "拆分完整原文、摘要与正文视角，移除 60 字 topic 对正文的硬截断。"
+        },
+        {
+          "path": "src/core/render.ts",
+          "change": "正文生成以完整原文与已确认要求为输入，区分模板说明与用户原意。"
+        },
+        {
+          "path": "client/index.js",
+          "change": "显示摘要与待交付正文分治，不在摘要截断后回写正文。"
+        }
+      ],
+      "verification": {
+        "regression": [
+          "R01",
+          "R04",
+          "R05",
+          "R08"
+        ],
+        "matrixClasses": [
+          "M01",
+          "M02",
+          "M03",
+          "M04",
+          "M06",
+          "M08"
+        ]
+      }
+    },
+    {
+      "id": "B02",
+      "title": "保护换行、编号与字符",
+      "priority": "P0",
+      "wave": "B1",
+      "requirement": "单独保留原始文本与用于搜索的规范化视图，展示省略按完整字符簇切分；记录原文位置用于高亮。",
+      "state": "partial",
+      "involvedFiles": [
+        {
+          "path": "src/core/text.ts",
+          "symbols": [
+            "normalizeNewlines",
+            "trimOuter",
+            "truncate"
+          ],
+          "lines": "L27-58"
+        },
+        {
+          "path": "src/core/preprocess.ts",
+          "symbols": [
+            "preprocess",
+            "isAlreadyStructured"
+          ],
+          "lines": "L37-80"
+        },
+        {
+          "path": "src/core/render.ts",
+          "symbols": [
+            "renderNaturalZh",
+            "renderConstraintOnly"
+          ],
+          "lines": "L276-299, L751-781"
+        },
+        {
+          "path": "client/index.js",
+          "symbols": [
+            "reviewSummaryFor",
+            "diff/composed rendering"
+          ],
+          "lines": "L4461, L5172"
+        }
+      ],
+      "existing": [
+        "存在换行规范化、首尾裁剪与预处理，用于分类和约束分析。",
+        "行内标题规范化可识别部分 Markdown 标题与编号。"
+      ],
+      "missing": [
+        "原始文本与规范搜索视图没有成对保留，规范化后会改变原文偏移。",
+        "truncate 使用 JS slice，可能切在代理对或组合字符中间，没有字素簇切分。",
+        "缺少原文位置到展示文本的映射，无法稳定高亮原句。"
+      ],
+      "risks": [
+        "改写后的换行、编号或列表结构被折叠，破坏用户格式。",
+        "高亮与替换位置错位，导致面板展示和实际正文不一致。"
+      ],
+      "plannedChanges": [
+        {
+          "path": "src/core/text.ts",
+          "change": "增加字素簇安全截断与保留原文偏移的展示/搜索双视图工具。"
+        },
+        {
+          "path": "src/core/preprocess.ts",
+          "change": "保留原始文本，同时生成不破坏偏移语义的规范化视图。"
+        },
+        {
+          "path": "client/index.js",
+          "change": "摘要省略与高亮基于原文位置映射，不直接截断正文。"
+        }
+      ],
+      "verification": {
+        "regression": [
+          "R04",
+          "R06",
+          "R07"
+        ],
+        "matrixClasses": [
+          "M04",
+          "M07",
+          "M08",
+          "M09",
+          "M10"
+        ]
+      }
+    },
+    {
+      "id": "B03",
+      "title": "只做一次任务判定",
+      "priority": "P0",
+      "wave": "B2",
+      "requirement": "把意图、场景、交付物及触发依据随任务传递；追加、扩写、改写与回退使用同一份决定，移除模板内的二次匹配。",
+      "state": "partial",
+      "involvedFiles": [
+        {
+          "path": "src/core/classify.ts",
+          "symbols": [
+            "INTENT_RULES",
+            "classifyIntent",
+            "selectTier"
+          ],
+          "lines": "L30-221"
+        },
+        {
+          "path": "src/core/constraints.ts",
+          "symbols": [
+            "buildConstraintPack"
+          ],
+          "lines": "L83-180"
+        },
+        {
+          "path": "src/core/rewrite.ts",
+          "symbols": [
+            "SCENES",
+            "detectScene",
+            "localRewrite"
+          ],
+          "lines": "L72-241, L280-334"
+        },
+        {
+          "path": "src/core/pipeline.ts",
+          "symbols": [
+            "runPipeline"
+          ],
+          "lines": "L113-330"
+        },
+        {
+          "path": "src/host/preview-route.ts",
+          "symbols": [
+            "prepareRewrite",
+            "executeRewrite"
+          ],
+          "lines": "L1455-1499, L3576-3621"
+        },
+        {
+          "path": "src/core/spec-schema.ts",
+          "symbols": [
+            "schemaForScene"
+          ],
+          "lines": "L149-155"
+        }
+      ],
+      "existing": [
+        "已有 classifyIntent、selectTier、buildConstraintPack 与 detectScene 的基础判定。",
+        "路由 prepareRewrite 会把部分 stage、tier、sourceText、constraintText 传递到改写阶段。"
+      ],
+      "missing": [
+        "classifyIntent/selectTier、detectScene 与 localRewrite 各自重复匹配意图和场景。",
+        "任务决定没有携带触发依据，也没有在追加、扩写、改写和回退间共享同一份结构化 TaskDecision。",
+        "localRewrite 使用 SCENES.find 做二次场景匹配，与上游决定可能不一致。"
+      ],
+      "risks": [
+        "同一输入在 /enhance、/constraints 与 /rewrite 通道得到不同场景或模板。",
+        "回退与再次扩写可能重新分类，导致行为漂移。"
+      ],
+      "plannedChanges": [
+        {
+          "path": "src/core/classify.ts",
+          "change": "输出统一任务决定对象（意图、场景、交付物、触发依据）。"
+        },
+        {
+          "path": "src/core/constraints.ts",
+          "change": "消费上游任务决定，避免再次独立分类和匹配。"
+        },
+        {
+          "path": "src/core/rewrite.ts",
+          "change": "移除 localRewrite 的二次场景匹配，按传入任务决定选择模板。"
+        },
+        {
+          "path": "src/core/pipeline.ts",
+          "change": "在完整管线中创建一次任务决定并贯穿各阶段。"
+        }
+      ],
+      "verification": {
+        "regression": [
+          "R02",
+          "R03",
+          "R06"
+        ],
+        "matrixClasses": [
+          "M05",
+          "M09",
+          "M10"
+        ]
+      }
+    },
+    {
+      "id": "B04",
+      "title": "区分分析后台与开发后台",
+      "priority": "P0",
+      "wave": "B2",
+      "requirement": "按主要动作和交付物选择模板；把后台、订单等名词降为语境线索，要求开发动作与软件交付物同时出现才进入开发模板。",
+      "state": "partial",
+      "involvedFiles": [
+        {
+          "path": "src/core/rewrite.ts",
+          "symbols": [
+            "SCENES.crud",
+            "SCENES.analysis",
+            "detectScene"
+          ],
+          "lines": "L109, L177, L280-314"
+        },
+        {
+          "path": "src/core/classify.ts",
+          "symbols": [
+            "INTENT_RULES",
+            "classifyIntent"
+          ],
+          "lines": "L30-165"
+        },
+        {
+          "path": "src/core/spec-schema.ts",
+          "symbols": [
+            "detectSpecForm",
+            "schemaForScene"
+          ],
+          "lines": "L70-74, L149-155"
+        }
+      ],
+      "existing": [
+        "分析类关键词与开发/CRUD 场景并存，具备基础动作词典与场景列表。",
+        "spec-schema 已有场景到模板的映射。"
+      ],
+      "missing": [
+        "crud 匹配串包含裸词“后台”“管理后台”，未要求开发动作与软件交付物同时出现。",
+        "对“分析后台数据/报表”这类仅提到后台对象的任务，可能误入开发模板。",
+        "场景选择没有把主要动作与交付物组合作为门槛。"
+      ],
+      "risks": [
+        "R02 等分析任务被扩展成实体、权限模型、路由、数据库设计。",
+        "开发任务识别不足与误判同时存在，最终正文偏离用户目标。"
+      ],
+      "plannedChanges": [
+        {
+          "path": "src/core/rewrite.ts",
+          "change": "将后台/订单等名词降为线索，开发模板要求开发动作与软件交付物共现。"
+        },
+        {
+          "path": "src/core/classify.ts",
+          "change": "意图判定纳入主要动作与交付物，不再仅靠关键词命中。"
+        }
+      ],
+      "verification": {
+        "regression": [
+          "R02"
+        ],
+        "matrixClasses": [
+          "M01",
+          "M02",
+          "M09"
+        ]
+      }
+    },
+    {
+      "id": "B05",
+      "title": "把翻译和写作分开",
+      "priority": "P0",
+      "wave": "B2",
+      "requirement": "识别操作、原始材料、目标语言与输出语言；翻译只要求忠实传达，写信才允许组织语气与结构。",
+      "state": "partial",
+      "involvedFiles": [
+        {
+          "path": "src/core/rewrite.ts",
+          "symbols": [
+            "SCENES.translation",
+            "SCENES.writing",
+            "detectScene",
+            "localRewrite",
+            "buildRewriteMessages"
+          ],
+          "lines": "L72-241, L280-334, L1006-1304"
+        },
+        {
+          "path": "src/core/spec-schema.ts",
+          "symbols": [
+            "detectSpecForm",
+            "schemaForScene"
+          ],
+          "lines": "L70-74, L149-155"
+        },
+        {
+          "path": "src/core/render.ts",
+          "symbols": [
+            "naturalAssumptions"
+          ],
+          "lines": "L196-240"
+        }
+      ],
+      "existing": [
+        "detectScene 优先识别 translation，spec-schema 对翻译缺原文时标记 needs-source。",
+        "writing 模板具备语气、结构、读者等写作要素。"
+      ],
+      "missing": [
+        "localRewrite 直接 SCENES.find，未对翻译做独立本地模板处理。",
+        "翻译与写作共用泛化结构，可能给翻译加上语气、结构、主题或售后要求。",
+        "未结构化记录源材料语言、目标语言与输出语言。"
+      ],
+      "risks": [
+        "R03、M05 翻译任务被扩写成售后说明或追加原文没有的到货承诺。",
+        "译文的忠实度让位于模板化结构。"
+      ],
+      "plannedChanges": [
+        {
+          "path": "src/core/rewrite.ts",
+          "change": "为翻译提供独立约束与本地模板，只保留忠实传达要求，不走写作结构扩写。"
+        },
+        {
+          "path": "src/core/spec-schema.ts",
+          "change": "记录翻译操作、原始材料、目标语言和输出语言。"
+        }
+      ],
+      "verification": {
+        "regression": [
+          "R03"
+        ],
+        "matrixClasses": [
+          "M05"
+        ]
+      }
+    },
+    {
+      "id": "B06",
+      "title": "建立硬性要求清单",
+      "priority": "P0",
+      "wave": "B1",
+      "requirement": "记录原句、对象、动作、范围、方向、数值、单位和来源；扩展现有提取逻辑，遇否定与例外保留原句。",
+      "state": "partial",
+      "involvedFiles": [
+        {
+          "path": "src/core/preprocess.ts",
+          "symbols": [
+            "CONSTRAINT_WORDS",
+            "preprocess"
+          ],
+          "lines": "L35-65"
+        },
+        {
+          "path": "src/core/text.ts",
+          "symbols": [
+            "factTokens",
+            "intentAnchors"
+          ],
+          "lines": "L68-106"
+        },
+        {
+          "path": "src/core/constraints.ts",
+          "symbols": [
+            "buildConstraintPack"
+          ],
+          "lines": "L83-180"
+        },
+        {
+          "path": "src/core/guard.ts",
+          "symbols": [
+            "guardPrompt",
+            "LENGTH_BUDGET"
+          ],
+          "lines": "L131-212"
+        }
+      ],
+      "existing": [
+        "CONSTRAINT_WORDS 能识别必须/不要/不能/不得/至少/最多/不超过/只能/务必/禁止。",
+        "factTokens 提取数字、标识符与引号；intentAnchors 提取任务锚点。"
+      ],
+      "missing": [
+        "约束只是关键词命中，没有结构化记录原句、对象、动作、范围、方向、数值、单位和来源。",
+        "否定与例外没有保留原句与作用域，多个约束之间无法逐条核对。",
+        "B07 的篇幅上限与 B10 的逐项比对缺少统一硬性要求清单作为输入。"
+      ],
+      "risks": [
+        "多条限制中只保住第一条或关键词，条件被泛化。",
+        "否定方向被改写为正向建议（例如“不得暂停清仓款”丢成普通说明）。"
+      ],
+      "plannedChanges": [
+        {
+          "path": "src/core/preprocess.ts",
+          "change": "提取结构化硬性要求清单，保留原句、对象、动作、范围、方向、数值、单位和来源。"
+        },
+        {
+          "path": "src/core/constraints.ts",
+          "change": "把硬性要求清单传入约束包与后续改写上下文。"
+        }
+      ],
+      "verification": {
+        "regression": [
+          "R01",
+          "R04",
+          "R05",
+          "R07",
+          "R08"
+        ],
+        "matrixClasses": [
+          "M01",
+          "M02",
+          "M03",
+          "M04",
+          "M06",
+          "M07",
+          "M08",
+          "M10"
+        ]
+      }
+    },
+    {
+      "id": "B07",
+      "title": "分开计算两种篇幅",
+      "priority": "P0",
+      "wave": "B1",
+      "requirement": "分别记录交付物、提示词和界面摘要的上限；统一全角数字与常用单位识别，用户明确要求优先于模板示例。",
+      "state": "partial",
+      "involvedFiles": [
+        {
+          "path": "src/core/rewrite.ts",
+          "symbols": [
+            "parseCharCap",
+            "deliverableWindow",
+            "expandHardCap",
+            "trimSpecToCap"
+          ],
+          "lines": "L337-404, L568-793"
+        },
+        {
+          "path": "src/core/guard.ts",
+          "symbols": [
+            "LENGTH_BUDGET",
+            "guardPrompt"
+          ],
+          "lines": "L131-190"
+        },
+        {
+          "path": "src/core/render.ts",
+          "symbols": [
+            "slotsForNatural",
+            "naturalAssumptions",
+            "renderNaturalZh"
+          ],
+          "lines": "L77-86, L196-240, L276-299"
+        },
+        {
+          "path": "src/host/expand-hardening.ts",
+          "symbols": [
+            "hardenExpandOutput"
+          ],
+          "lines": "L44-99"
+        },
+        {
+          "path": "client/index.js",
+          "symbols": [
+            "reviewSummaryFor",
+            "REWRITE_VERSION_KEY"
+          ],
+          "lines": "L4461, L4705"
+        }
+      ],
+      "existing": [
+        "parseCharCap 可识别中文“字/字符”上限并转换全角数字。",
+        "deliverableWindow、expandHardCap、trimSpecToCap 能在生成后按窗口裁剪；guard 有分档长度预算。"
+      ],
+      "missing": [
+        "没有分别记录交付物上限、提示词上限和界面摘要上限。",
+        "英文单词（words）、字符与字数未统一单位；deliverableWindow 与 trimSpecToCap 主要按字符数。",
+        "模板默认篇幅（如“一页以内”）可能压过用户明确上限，且默认假设未与硬性要求比较优先级。"
+      ],
+      "risks": [
+        "将“80 个英文单词”误作 80 字符或 800 字，或保留“一页以内”造成冲突。",
+        "裁剪优先压缩原意而非模板说明。"
+      ],
+      "plannedChanges": [
+        {
+          "path": "src/core/rewrite.ts",
+          "change": "统一篇幅解析（全角数字、字符/字数/英文单词），分开记录交付物与提示词上限。"
+        },
+        {
+          "path": "src/core/render.ts",
+          "change": "用户明确上限覆盖模板默认篇幅示例；界面摘要使用独立上限。"
+        },
+        {
+          "path": "client/index.js",
+          "change": "摘要与正文分别展示各自篇幅口径，不互相替代。"
+        }
+      ],
+      "verification": {
+        "regression": [
+          "R08"
+        ],
+        "matrixClasses": [
+          "M07",
+          "M01",
+          "M09"
+        ]
+      }
+    },
+    {
+      "id": "B08",
+      "title": "只追问真正缺失的信息",
+      "priority": "P1",
+      "wave": "B2",
+      "requirement": "抽取已知站点、周期、收件人、语言、技术栈；按语义合并重复问题，最多先问两项会改变结论的内容。",
+      "state": "partial",
+      "involvedFiles": [
+        {
+          "path": "src/core/questions.ts",
+          "symbols": [
+            "topicKey",
+            "inferScene",
+            "defaultFor",
+            "isBlocking",
+            "normalizeRewriteQuestions",
+            "primaryQuestions"
+          ],
+          "lines": "L95-317"
+        },
+        {
+          "path": "src/core/render.ts",
+          "symbols": [
+            "naturalAssumptions",
+            "renderNaturalZh"
+          ],
+          "lines": "L196-299"
+        },
+        {
+          "path": "src/host/preview-route.ts",
+          "symbols": [
+            "finalizeRewrite",
+            "normalizeRewriteQuestions"
+          ],
+          "lines": "L2645-2817"
+        },
+        {
+          "path": "src/core/pipeline.ts",
+          "symbols": [
+            "runPipeline",
+            "reviewOf"
+          ],
+          "lines": "L113-330"
+        }
+      ],
+      "existing": [
+        "normalizeRewriteQuestions 有去重、默认值与 blocking 判断。",
+        "primaryQuestions 可限制首选问题数量，defaultFor 提供场景默认假设。"
+      ],
+      "missing": [
+        "没有先从输入抽取已知站点、周期、收件人、语言、技术栈，再生成缺失问题。",
+        "默认 limit 为 5，未限定最多先问两项会改变结论的内容。",
+        "问题与已确认约束、默认假设之间缺少语义合并和优先级判断。"
+      ],
+      "risks": [
+        "R04/R05/R07 重复追问用户已经给出的收件人、时间范围、站点或编程语言。",
+        "翻译与写作共享默认假设，导致输出类型或语言偏离。"
+      ],
+      "plannedChanges": [
+        {
+          "path": "src/core/questions.ts",
+          "change": "先抽取已知槽位，再按语义合并缺失问题，最多先问两项会改变结论的内容。"
+        },
+        {
+          "path": "src/core/render.ts",
+          "change": "默认假设只在用户未明确且不改变结论时填充。"
+        }
+      ],
+      "verification": {
+        "regression": [
+          "R04",
+          "R05",
+          "R06",
+          "R07"
+        ],
+        "matrixClasses": [
+          "M09",
+          "M10"
+        ]
+      }
+    },
+    {
+      "id": "B09",
+      "title": "补齐表格和已有结构场景",
+      "priority": "P1",
+      "wave": "B3",
+      "requirement": "表格任务提取列名、顺序与派生项；对已结构化输入只补缺漏，不机械叠加章节或软件方案。",
+      "state": "partial",
+      "involvedFiles": [
+        {
+          "path": "src/core/outline.ts",
+          "symbols": [
+            "headingOf",
+            "specHeadingTitles",
+            "explicitSectionList",
+            "normalizeHeading",
+            "normalizeInlineHeadings"
+          ],
+          "lines": "L26-122"
+        },
+        {
+          "path": "src/core/preprocess.ts",
+          "symbols": [
+            "isAlreadyStructured"
+          ],
+          "lines": "L71-80"
+        },
+        {
+          "path": "src/core/classify.ts",
+          "symbols": [
+            "selectTier"
+          ],
+          "lines": "L199-212"
+        },
+        {
+          "path": "src/core/rewrite.ts",
+          "symbols": [
+            "detectDeliverableKind",
+            "buildRewriteMessages"
+          ],
+          "lines": "L357-369, L1006-1304"
+        }
+      ],
+      "existing": [
+        "outline.ts 能识别显式标题、小节列表与行内标题，并在 hardening 时规范化。",
+        "已结构化输入在 selectTier 中会降为 light 档。"
+      ],
+      "missing": [
+        "没有为表格任务提取列名、列顺序与派生列，也没有把列约束传给生成与校验。",
+        "isAlreadyStructured 只按编号/标题/【】/显式块与行数判断，不能识别已有 Markdown 表格或 CSV 结构。",
+        "对已有结构仍可能机械叠加通用章节或软件方案。"
+      ],
+      "risks": [
+        "M09 表格任务新增编号列、改变列名或顺序。",
+        "M10 已有 CSV 清洗任务被扩成软件工程方案，偏离数据操作。"
+      ],
+      "plannedChanges": [
+        {
+          "path": "src/core/outline.ts",
+          "change": "增加表格列名、顺序与派生项提取和校验。"
+        },
+        {
+          "path": "src/core/preprocess.ts",
+          "change": "增强已有结构识别（表格/CSV/显式提纲），只补缺漏。"
+        },
+        {
+          "path": "src/core/rewrite.ts",
+          "change": "已有结构输入不机械叠加章节或软件方案。"
+        }
+      ],
+      "verification": {
+        "regression": [
+          "R06"
+        ],
+        "matrixClasses": [
+          "M09",
+          "M10"
+        ]
+      }
+    },
+    {
+      "id": "B10",
+      "title": "交付前逐项比对约束",
+      "priority": "P0",
+      "wave": "B3",
+      "requirement": "裁剪、流合并、回退、编辑后再比对；核对象、数值和否定方向；缺失或冲突阻断推荐，模糊时交人工。",
+      "state": "partial",
+      "involvedFiles": [
+        {
+          "path": "src/core/guard.ts",
+          "symbols": [
+            "guardPrompt",
+            "factTokens",
+            "LENGTH_BUDGET"
+          ],
+          "lines": "L131-212"
+        },
+        {
+          "path": "src/host/expand-hardening.ts",
+          "symbols": [
+            "hardenExpandOutput"
+          ],
+          "lines": "L44-99"
+        },
+        {
+          "path": "src/host/preview-route.ts",
+          "symbols": [
+            "finalizeRewrite",
+            "executeRewrite"
+          ],
+          "lines": "L2645-2817, L3576-3621"
+        },
+        {
+          "path": "src/core/pipeline.ts",
+          "symbols": [
+            "runPipeline",
+            "reviewOf"
+          ],
+          "lines": "L113-330"
+        }
+      ],
+      "existing": [
+        "guardPrompt 会检查整体 intent anchors、关键事实不新增、长度预算与 pasteSafe。",
+        "hardenExpandOutput 在扩写出口做标题规范化、上限裁剪与 sectionCoverage 标记。",
+        "finalizeRewrite 在落盘前执行硬化和问题规范化。"
+      ],
+      "missing": [
+        "没有按 B06 硬性要求清单逐条核对对象、数值、否定方向与例外。",
+        "裁剪、流合并、回退、编辑后的再次比对没有统一入口；guard 只校验整体锚点/事实/长度。",
+        "缺失或冲突时不会阻断推荐，也没有模糊时转人工的明确状态。"
+      ],
+      "risks": [
+        "输出通过整体 guard，但仍丢失某条具体约束或把否定方向写反。",
+        "裁剪与流式合并后未复检，最终正文与已确认约束不一致。"
+      ],
+      "plannedChanges": [
+        {
+          "path": "src/core/guard.ts",
+          "change": "增加基于硬性要求清单的逐项对象、数值、否定方向比对。"
+        },
+        {
+          "path": "src/host/expand-hardening.ts",
+          "change": "裁剪与规范化后执行同一逐项约束复核。"
+        },
+        {
+          "path": "src/host/preview-route.ts",
+          "change": "在流合并、回退与编辑落盘前阻断缺失/冲突推荐，模糊时标记人工复核。"
+        }
+      ],
+      "verification": {
+        "regression": [
+          "R01",
+          "R02",
+          "R03",
+          "R04",
+          "R05",
+          "R06",
+          "R07",
+          "R08"
+        ],
+        "matrixClasses": [
+          "M01",
+          "M02",
+          "M03",
+          "M04",
+          "M05",
+          "M06",
+          "M07",
+          "M08",
+          "M09",
+          "M10"
+        ]
+      }
+    }
+  ]
+}

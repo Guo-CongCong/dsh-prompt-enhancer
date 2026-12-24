@@ -7,7 +7,9 @@ import type {
   RenderStyle,
   Tier,
 } from '../types.js';
-import { firstLine, truncate } from './text.js';
+import { firstLine, truncate, truncateGrapheme } from './text.js';
+import { extractRequirementContext, parseLengthLimits, type HardRequirement, type LengthLimits } from './preprocess.js';
+import { decideTask, type TaskDecision } from './classify.js';
 
 export interface RenderInput {
   rawText: string;
@@ -17,6 +19,8 @@ export interface RenderInput {
   longMode: boolean;
   structured: boolean;
   style: RenderStyle;
+  /** B03：单一任务决定；存在时角色、规则、假设与篇幅都复用它 */
+  task?: TaskDecision;
   context?: ContextDigest;
   /** 上下文标签是否已获用户确认；未确认时一律不写入 */
   contextApproved: boolean;
@@ -28,6 +32,49 @@ export interface RenderOutput {
   placeholders: Placeholder[];
   /** 模板骨架（把原文替换为空串后的同构文本），守卫用它区分“模板自带”与“凭空新增” */
   skeleton: string;
+  /** B01 三态：完整原文（逐字保留，不用于摘要裁剪） */
+  originalText?: string;
+  /** B01 三态：界面显示摘要（按字素簇安全截断，不参与正文生成） */
+  displaySummary?: string;
+  /** B01 三态：待交付正文（由完整原文与已确认要求生成，可能含模板说明） */
+  deliverableText?: string;
+  /** B06：结构化硬性要求 */
+  requirements?: HardRequirement[];
+  /** B07：交付物/提示词/界面摘要三种上限 */
+  lengthLimits?: LengthLimits;
+  /** B03：本次渲染实际使用的任务决定 */
+  decision?: TaskDecision;
+}
+
+function taskOf(input: RenderInput): TaskDecision {
+  if (!input.task) {
+    input.task = decideTask(input.rawText, { intent: input.intent, language: input.language });
+  }
+  return input.task;
+}
+
+function intentOf(input: RenderInput): IntentKind {
+  return taskOf(input).intent;
+}
+
+function knownOf(input: RenderInput) {
+  return taskOf(input).known;
+}
+
+export interface ThreeStateView {
+  originalText: string;
+  displaySummary: string;
+  deliverableText: string;
+}
+
+export function buildThreeStateView(rawText: string, renderedText: string, summaryMax = 60): ThreeStateView {
+  const originalText = String(rawText ?? '');
+  const summarySource = originalText.replace(/\s+/g, ' ').trim();
+  return {
+    originalText,
+    displaySummary: truncateGrapheme(summarySource, summaryMax),
+    deliverableText: String(renderedText ?? ''),
+  };
 }
 
 interface Slot {
@@ -39,6 +86,10 @@ interface Slot {
 const HAS_AUDIENCE = /读者|受众|给谁|面向|老板|领导|客户|团队|同事|用户|投资人/;
 const HAS_FORMAT = /格式|表格|列表|字数|字左右|大纲|markdown|json|分点|分段|段落|ppt|邮件/;
 const HAS_LENGTH = /字左右|字以内|不超过\s*\d+\s*字|简短|详细|长一点|篇幅|一页|两页/;
+
+function hasExplicitLength(text: string): boolean {
+  return HAS_LENGTH.test(text) || parseLengthLimits(text).hasUserLength;
+}
 const HAS_MATERIAL = /```|报错|日志|堆栈|数据|指标|代码|截图|如下|下面|excerpt/i;
 const HAS_ENV = /版本|环境|系统|windows|macos|linux|node|python|浏览器|docker|k8s/i;
 const HAS_TARGET_LANG = /英文|英语|中文|日文|日语|韩文|法语|德语|translate to|into english|into chinese/i;
@@ -54,7 +105,7 @@ function slot(key: string, label: string, filled: boolean): Slot {
 function slotsForSections(intent: IntentKind, text: string): Slot[] {
   switch (intent) {
     case 'writing':
-      return [slot('audience', '目标读者', HAS_AUDIENCE.test(text)), slot('length', '篇幅要求', HAS_LENGTH.test(text))];
+      return [slot('audience', '目标读者', HAS_AUDIENCE.test(text)), slot('length', '篇幅要求', hasExplicitLength(text))];
     case 'analysis':
       return [slot('material', '数据或材料', HAS_MATERIAL.test(text)), slot('purpose', '这份分析的用途', HAS_AUDIENCE.test(text))];
     case 'research':
@@ -120,9 +171,10 @@ const SECTIONS_STRUCTURE_ZH: Record<IntentKind, string> = {
 
 /** 开发者角色：按任务类型给最接近的工程身份，不编造公司或职级 */
 function naturalRole(input: RenderInput): string {
+  if (taskOf(input).scene === 'spreadsheet') return '表格整理专员';
   const stack = input.contextApproved ? input.context?.stackTags?.[0] : undefined;
   const engineer = stack ? `资深 ${stack} 工程师` : '资深软件工程师';
-  switch (input.intent) {
+  switch (intentOf(input)) {
     case 'code_debug':
     case 'code_change':
     case 'general_qa':
@@ -134,7 +186,7 @@ function naturalRole(input: RenderInput): string {
     case 'research':
       return '负责技术选型的资深工程师';
     case 'translation':
-      return '技术文档译者';
+      return '专业译者';
     default:
       return '资深工程师';
   }
@@ -161,10 +213,52 @@ const NATURAL_RULES_ZH: Record<IntentKind, string[]> = {
     '不要用假设的数字代替缺失的数据。',
   ],
   research: ['请标注来源与时间，把共识、争议与未知分开；最后给出可执行的选型建议。'],
-  translation: ['请保持术语一致，不增删原文信息，保留代码、标记与格式。'],
+  translation: [
+    '请保持术语一致，忠实翻译原文，只传达原文已有的事实与含义，不增删信息，不改变原有的否定、限定或承诺。',
+    '不要添加原文没有的内容、承诺或额外段落；保留原有标记与格式。',
+  ],
   general_qa: ['请先给一句话结论，再展开依据；不确定的地方明确说明。'],
   chat: [],
 };
+
+function spreadsheetRules(input: RenderInput): { zh: string[]; en: string[] } {
+  const sp = taskOf(input).spreadsheet;
+  if (!sp) return { zh: [], en: [] };
+  const columns = sp.columns.length > 0 ? sp.columns : sp.structureColumns;
+  const cn = ['零', '一', '二', '三', '四', '五', '六', '七', '八', '九', '十'];
+  const countLabel = cn[columns.length] ?? String(columns.length);
+  const pending = new Set(sp.pendingColumns.map((item) => item.column));
+  const zh: string[] = [];
+  const en: string[] = [];
+  if (columns.length > 0) {
+    zh.push(`请按原顺序保留${countLabel}列：${columns.join('、')}；列数、列名与顺序均按给定，不额外增列。`);
+    en.push(`Keep these ${columns.length} columns in the given order: ${columns.join(', ')}; do not add or reorder columns.`);
+  } else {
+    zh.push('沿用输入已有表头与列顺序，不额外增列或改列名。');
+    en.push('Keep the input header and column order; do not add or rename columns.');
+  }
+  for (const item of sp.pendingColumns) {
+    zh.push(`${item.column}：计算口径未明确，先标“待定”，不得自行补口径或删列。`);
+    en.push(`${item.column}: formula is pending; mark it "pending" (待定), do not guess or drop the column.`);
+  }
+  for (const column of sp.derivedColumns.filter((name) => !pending.has(name))) {
+    zh.push(`${column}：按给定口径计算并保留该列。`);
+    en.push(`${column}: compute and keep this column.`);
+  }
+  const ids = new Set(sp.constraints.map((item) => item.id));
+  if (ids.has('keep-header')) { zh.push('必须保留表头。'); en.push('Keep the header row.'); }
+  if (ids.has('protect-original')) { zh.push('禁止覆盖原文件，也不得改写原文件。'); en.push('Never overwrite the original file; write the result to a new file.'); }
+  if (ids.has('leading-zero')) { zh.push('保留前导零。'); en.push('Preserve leading zeros.'); }
+  if (ids.has('new-file')) { zh.push('生成新文件保存处理结果。'); en.push('Write the result to a new file.'); }
+  if (sp.stack) { zh.push(`使用 ${sp.stack} 处理该 CSV 文件。`); en.push(`Use ${sp.stack} for the CSV processing.`); }
+  if (sp.existingStructure !== 'none') {
+    zh.push('保留已有表头、列顺序与已有内容，只补缺漏，不叠加通用章节。');
+    en.push('Keep the existing header, column order and rows; only fill gaps, do not stack generic sections.');
+  }
+  zh.push('交付前逐项核对列名、列数、列顺序与上述约束；只输出表格结果与必要说明，不追加额外章节或软件工程方案。');
+  en.push('Check columns, count, order and all constraints before delivery; output only the table/CSV result and a brief note when requested.');
+  return { zh, en };
+}
 
 const NATURAL_RULES_EN: Record<IntentKind, string[]> = {
   code_debug: [
@@ -181,7 +275,10 @@ const NATURAL_RULES_EN: Record<IntentKind, string[]> = {
   ],
   analysis: ['Separate facts, inferences and recommendations; give a verifiable next step.'],
   research: ['Cite sources and dates; separate consensus, disagreement and unknowns, then give an actionable recommendation.'],
-  translation: ['Keep terminology consistent; add or remove nothing; preserve code, markup and formatting.'],
+  translation: [
+    'Translate faithfully and convey only the facts and meaning in the source; add or remove nothing and keep every negation, limitation, and promise unchanged.',
+    'Do not add content, promises, or extra paragraphs that are not in the source; preserve existing markup and formatting.',
+  ],
   general_qa: ['Answer in one sentence first, then explain; mark anything uncertain.'],
   chat: [],
 };
@@ -196,13 +293,14 @@ const NATURAL_RULES_EN: Record<IntentKind, string[]> = {
 function naturalAssumptions(input: RenderInput): string {  const text = input.rawText;
   const zh: string[] = [];
   const en: string[] = [];
-  switch (input.intent) {
+  const known = knownOf(input);
+  switch (intentOf(input)) {
     case 'writing':
-      if (!HAS_AUDIENCE.test(text)) {
+      if (!HAS_AUDIENCE.test(text) && !known?.recipient) {
         zh.push('目标读者按“直属上级与技术团队”处理');
         en.push('the audience is the direct manager and the engineering team');
       }
-      if (!HAS_LENGTH.test(text)) {
+      if (!hasExplicitLength(text)) {
         zh.push('篇幅按“一页以内”处理');
         en.push('the length is one page');
       }
@@ -224,7 +322,7 @@ function naturalAssumptions(input: RenderInput): string {  const text = input.ra
       }
       break;
     case 'translation':
-      if (!HAS_TARGET_LANG.test(text)) {
+      if (!HAS_TARGET_LANG.test(text) && !known?.language && !taskOf(input).translation?.targetLabel) {
         zh.push('目标语言按中英互译处理');
         en.push('the target language is the other one of Chinese and English');
       }
@@ -240,9 +338,10 @@ function naturalAssumptions(input: RenderInput): string {  const text = input.ra
 }
 
 function naturalRoleEn(input: RenderInput): string {
+  if (taskOf(input).scene === 'spreadsheet') return 'spreadsheet specialist';
   const stack = input.contextApproved ? input.context?.stackTags?.[0] : undefined;
   const engineer = stack ? `senior ${stack} engineer` : 'senior software engineer';
-  switch (input.intent) {
+  switch (intentOf(input)) {
     case 'writing':
       return 'engineering lead';
     case 'analysis':
@@ -250,7 +349,7 @@ function naturalRoleEn(input: RenderInput): string {
     case 'research':
       return 'senior engineer focused on technology selection';
     case 'translation':
-      return 'technical documentation translator';
+      return 'professional translator';
     default:
       return engineer;
   }
@@ -282,9 +381,12 @@ function renderNaturalZh(input: RenderInput, raw: string, placeholders: Placehol
     ].join('\n\n');
   }
   const role = naturalRole(input);
+  const intent = intentOf(input);
+  const isSheet = taskOf(input).scene === 'spreadsheet';
   const blocks = [`你是一名${role}。请完成下面这项任务：`, raw];
-  const rules = [...NATURAL_RULES_ZH[input.intent]];
-  if (input.tier === 'deep') {
+  const sheetRules = isSheet ? spreadsheetRules(input).zh : [];
+  const rules = sheetRules.length > 0 ? [...sheetRules] : [...NATURAL_RULES_ZH[intent]];
+  if (input.tier === 'deep' && intent !== 'translation' && !isSheet) {
     rules.unshift('请先用一句话复述你的理解，如有歧义先提出一个澄清问题；分步给出方案，标注每步的输入、产出与风险，最后给出自检清单。');
   }
   if (rules.length > 0) blocks.push(input.language === 'en' ? rules.join(' ') : rules.join('\n'));
@@ -307,10 +409,13 @@ function renderNaturalEn(input: RenderInput, raw: string, placeholders: Placehol
     ].join('\n\n');
   }
   const role = naturalRoleEn(input);
+  const intent = intentOf(input);
+  const isSheet = taskOf(input).scene === 'spreadsheet';
   const article = /^[aeiou]/i.test(role) ? 'an' : 'a';
   const blocks = [`You are ${article} ${role}. Complete the task below:`, raw];
-  const rules = [...NATURAL_RULES_EN[input.intent]];
-  if (input.tier === 'deep') {
+  const sheetRules = isSheet ? spreadsheetRules(input).en : [];
+  const rules = sheetRules.length > 0 ? [...sheetRules] : [...NATURAL_RULES_EN[intent]];
+  if (input.tier === 'deep' && intent !== 'translation' && !isSheet) {
     rules.unshift('Restate your understanding in one sentence, ask one clarifying question if ambiguous, then give the plan step by step with inputs, outputs and risks, and finish with a self-check.');
   }
   if (rules.length > 0) blocks.push(input.language === 'en' ? rules.join(' ') : rules.join('\n'));
@@ -378,10 +483,11 @@ function renderSectionsZh(input: RenderInput, raw: string, slots: Slot[], placeh
   }
 
   if (input.tier === 'light') {
+    const intent = intentOf(input);
     const light =
-      input.intent === 'translation'
-        ? '要求：保持术语一致，不增删原文信息，保留原有格式。'
-        : input.intent === 'code_debug' || input.intent === 'code_change'
+      intent === 'translation'
+        ? '要求：保持术语一致，忠实翻译原文，不增删信息，不改变原有否定与限定，保留原有格式。'
+        : intent === 'code_debug' || intent === 'code_change'
           ? '要求：先给结论；涉及改动时说明影响范围与验证方式。'
           : '要求：先给结论；不确定的内容直接标注，不要补造事实。';
     return [raw, light].join('\n\n');
@@ -400,13 +506,14 @@ function renderSectionsZh(input: RenderInput, raw: string, slots: Slot[], placeh
   }
 
   const format = HAS_FORMAT.test(input.rawText) ? '沿用我指定的格式' : '结构化分段，必要时用列表';
-  const length = HAS_LENGTH.test(input.rawText) ? '沿用我指定的篇幅' : '以说清为准，不铺陈';
+  const length = hasExplicitLength(input.rawText) ? '沿用我指定的篇幅' : '以说清为准，不铺陈';
+  const intent = intentOf(input);
   blocks.push(
     [
       '【交付要求】',
       `- 输出形式：${format}`,
       `- 篇幅：${length}`,
-      `- 结构：${SECTIONS_STRUCTURE_ZH[input.intent]}`,
+      `- 结构：${SECTIONS_STRUCTURE_ZH[intent]}`,
     ].join('\n'),
   );
   blocks.push(
@@ -414,7 +521,7 @@ function renderSectionsZh(input: RenderInput, raw: string, slots: Slot[], placeh
       '【约束】',
       '- 只使用我提供的信息；缺失部分标注「待补充」，不要自行假设具体数字、版本或事实。',
       '- 先给结论，再给依据；不确定的地方明确说明不确定。',
-      `- ${SECTIONS_CONSTRAINT_ZH[input.intent]}`,
+      `- ${SECTIONS_CONSTRAINT_ZH[intent]}`,
     ].join('\n'),
   );
   return blocks.join('\n\n');
@@ -429,7 +536,12 @@ function renderSectionsEn(input: RenderInput, raw: string, slots: Slot[], placeh
     ].join('\n\n');
   }
   if (input.tier === 'light') {
-    return [raw, 'Requirement: lead with the conclusion; mark anything uncertain instead of inventing it.'].join('\n\n');
+    return [
+      raw,
+      intentOf(input) === 'translation'
+        ? 'Requirement: translate faithfully; add or remove nothing; keep every negation and limitation; preserve the original formatting.'
+        : 'Requirement: lead with the conclusion; mark anything uncertain instead of inventing it.',
+    ].join('\n\n');
   }
   const blocks = [`[Task]\n${raw}`];
   if (input.tier === 'deep') {
@@ -444,7 +556,7 @@ function renderSectionsEn(input: RenderInput, raw: string, slots: Slot[], placeh
       `- Format: ${HAS_FORMAT.test(input.rawText) ? 'as I specified' : 'structured sections, lists where useful'}`,
       `- Audience: ${slotValue(slots, 'audience', 'a general professional reader')}`,
       '- Length: as short as clarity allows',
-      `- Structure: ${input.intent === 'analysis' ? 'conclusion / evidence / next step' : 'conclusion first, then detail'}`,
+      `- Structure: ${intentOf(input) === 'analysis' ? 'conclusion / evidence / next step' : intentOf(input) === 'translation' ? 'the translated text only' : 'conclusion first, then detail'}`,
     ].join('\n'),
   );
   blocks.push(
@@ -452,18 +564,28 @@ function renderSectionsEn(input: RenderInput, raw: string, slots: Slot[], placeh
       '[Constraints]',
       '- Use only the information I provided; mark gaps as [TBD], never invent numbers, versions or facts.',
       '- Conclusion first, then evidence; separate facts from inferences.',
-      `- ${SECTIONS_CONSTRAINT_EN[input.intent]}`,
+      `- ${SECTIONS_CONSTRAINT_EN[intentOf(input)]}`,
     ].join('\n'),
   );
   return blocks.join('\n\n');
 }
 
 function lightLine(input: RenderInput): string {
-  if (input.language === 'en') {
-    return 'Requirement: lead with the conclusion; mark anything uncertain instead of inventing it.';
+  if (taskOf(input).scene === 'spreadsheet') {
+    const sheet = spreadsheetRules(input);
+    const lines = input.language === 'en' ? sheet.en : sheet.zh;
+    return input.language === 'en'
+      ? `Requirements: ${lines.join(' ')}`
+      : `要求：${lines.join('')}`;
   }
-  if (input.intent === 'translation') return '要求：保持术语一致，不增删原文信息，保留原有格式。';
-  if (input.intent === 'code_debug' || input.intent === 'code_change') {
+  if (input.language === 'en') {
+    return intentOf(input) === 'translation'
+      ? 'Requirement: translate faithfully; add or remove nothing; keep every negation and limitation; preserve the original formatting.'
+      : 'Requirement: lead with the conclusion; mark anything uncertain instead of inventing it.';
+  }
+  const intent = intentOf(input);
+  if (intent === 'translation') return '要求：保持术语一致，忠实翻译原文，不增删信息，不改变原有否定与限定，保留原有格式。';
+  if (intent === 'code_debug' || intent === 'code_change') {
     return '要求：先给结论；涉及改动时说明影响范围与验证方式。';
   }
   return '要求：先给结论；不确定的内容直接标注，不要补造事实。';
@@ -569,7 +691,7 @@ function buildNaturalChanges(input: RenderInput, placeholders: Placeholder[]): C
       kind: 'constraint',
       hint: '补开发交付约束',
       before: '（原文未声明）',
-      after: truncate(NATURAL_RULES_ZH[input.intent].join(' '), 140),
+      after: truncate(NATURAL_RULES_ZH[intentOf(input)].join(' '), 140),
     });
   }
   const assumptions = naturalAssumptions(input);
@@ -625,7 +747,7 @@ function sanitizeRole(raw: string | undefined, input: RenderInput): string {
   if (/\d/.test(role)) return fallback;
   if (!/(工程师|架构师|技术负责人|研发负责人|译者|分析师)$/.test(role)) return fallback;
   // 翻译请求给一个后端工程师角色，会把“翻译”变成“解释”，必须按意图约束
-  if (input.intent === 'translation' && !/(译者|翻译)$/.test(role)) return fallback;
+  if (intentOf(input) === 'translation' && !/(译者|翻译)$/.test(role)) return fallback;
   return role;
 }
 
@@ -634,10 +756,17 @@ function sanitizeRole(raw: string | undefined, input: RenderInput): string {
  * 这样既有模型的语言能力，又能保持格式与回退路径的确定性。
  */
 export function renderFromSlots(input: RenderInput, slots: CloudSlots): RenderOutput {
+  const intent = intentOf(input);
   const role = sanitizeRole(slots.role, input);
-  const requirements = cleanList(slots.requirements, 5);
-  const assumptions = cleanList(slots.assumptions, 3);
-  const missing = cleanList(slots.missing, 3);
+  const requirements = intent === 'translation'
+    ? (input.language === 'en'
+      ? ['Translate faithfully and convey only the facts and meaning in the source; add or remove nothing and keep every negation and limitation unchanged.']
+      : ['忠实翻译原文，只传达原文已有的事实与含义，不增删信息，不改变原有的否定、限定或承诺。'])
+    : cleanList(slots.requirements, 5);
+  const assumptions = intent === 'translation' ? [] : cleanList(slots.assumptions, 3);
+  const missing = intent === 'translation' && (knownOf(input)?.language || taskOf(input).translation?.targetLabel)
+    ? []
+    : cleanList(slots.missing, 3);
   const placeholders: Placeholder[] = missing.map((item, index) => ({
     slot: `cloud_${index}`,
     prompt: item,
@@ -695,8 +824,14 @@ export function renderFromSlots(input: RenderInput, slots: CloudSlots): RenderOu
 
 export function renderPrompt(input: RenderInput): RenderOutput {
   const natural = input.style === 'natural';
-  const slots = natural ? slotsForNatural(input.intent, input.rawText) : slotsForSections(input.intent, input.rawText);
-  const cap = natural ? (input.tier === 'light' ? 0 : 3) : input.tier === 'light' ? 0 : input.tier === 'deep' ? 3 : 2;
+  const intent = intentOf(input);
+  const isSheet = taskOf(input).scene === 'spreadsheet';
+  const slots = isSheet
+    ? []
+    : natural
+      ? slotsForNatural(intent, input.rawText)
+      : slotsForSections(intent, input.rawText);
+  const cap = isSheet ? 0 : natural ? (input.tier === 'light' ? 0 : 3) : input.tier === 'light' ? 0 : input.tier === 'deep' ? 3 : 2;
   const placeholders = placeholdersFrom(slots, cap, input.language);
 
   const build = (raw: string): string => {
@@ -713,11 +848,19 @@ export function renderPrompt(input: RenderInput): RenderOutput {
 
   const text = build(input.rawText);
   const skeleton = build('');
+  const { requirements, lengthLimits } = extractRequirementContext(input.rawText);
+  const views = buildThreeStateView(input.rawText, text, lengthLimits.summary.value);
   return {
     text,
     skeleton,
     placeholders,
     changes: natural ? buildNaturalChanges(input, placeholders) : buildSectionsChanges(input, text, placeholders),
+    originalText: views.originalText,
+    displaySummary: views.displaySummary,
+    deliverableText: views.deliverableText,
+    requirements,
+    lengthLimits,
+    decision: taskOf(input),
   };
 }
 
@@ -752,11 +895,12 @@ export function renderConstraintOnly(
   input: RenderInput,
   options: ConstraintRenderOptions = {},
 ): { text: string; placeholders: Placeholder[] } {
-  if (input.tier === 'light' || input.intent === 'chat') return { text: '', placeholders: [] };
-  const slots = slotsForNatural(input.intent, input.rawText);
+  if (input.tier === 'light' || intentOf(input) === 'chat') return { text: '', placeholders: [] };
+  const intent = intentOf(input);
+  const slots = slotsForNatural(intent, input.rawText);
   const placeholders = placeholdersFrom(slots, 3, input.language);
   const role = input.language === 'en' ? naturalRoleEn(input) : naturalRole(input);
-  const rules = (input.language === 'en' ? NATURAL_RULES_EN : NATURAL_RULES_ZH)[input.intent] ?? [];
+  const rules = (input.language === 'en' ? NATURAL_RULES_EN : NATURAL_RULES_ZH)[intent] ?? [];
   const assumptions = naturalAssumptions(input);
 
   const lines: string[] = [];
