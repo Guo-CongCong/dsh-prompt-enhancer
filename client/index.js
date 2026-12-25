@@ -5065,11 +5065,11 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
       }
     }
 
-    /** C08：删除所有项目命名空间版本并写入 clearedAt，使清理前的旧版本一律拒读 */
+    /** C08/C4-fix-1：用户确认清理后一律删除全部项目命名空间版本；仅全部键删除成功后才写入 clearedAt 使旧版本拒读（trace/persistenceAllowed 保留为兼容占位，不改写运行时策略） */
     function clearClientRewriteVersions(trace, persistenceAllowed) {
-      if (trace === true || persistenceAllowed === false) {
-        return { status: 'skipped', removed: 0, reason: 'trace_or_persistence_disabled', retryable: false };
-      }
+      // trace / persistenceAllowed 仅为兼容既有函数签名；清理是显式确认动作，不受 trace 或持久化开关限制。
+      void trace;
+      void persistenceAllowed;
       let removed = 0;
       try {
         const keys = [];
@@ -5087,12 +5087,13 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
             failedKeys += 1;
           }
         }
+        if (failedKeys > 0) {
+          // A-70：存在未删成功的键时不推进 clearedAt，便于失败诊断与重试删除剩余键
+          return { status: 'failed', removed, errorCode: 'CLIENT_STORAGE_FAILED', retryable: true };
+        }
         const previous = readRewriteVersionsClearedAt() || 0;
         const clearedAt = Math.max(Date.now(), previous + 1);
         window.localStorage.setItem(REWRITE_VERSIONS_CLEARED_KEY, String(clearedAt));
-        if (failedKeys > 0) {
-          return { status: 'failed', removed, errorCode: 'CLIENT_STORAGE_FAILED', retryable: true };
-        }
         return { status: 'cleared', removed, retryable: false };
       } catch {
         return { status: 'failed', removed, errorCode: 'CLIENT_STORAGE_FAILED', retryable: true };
@@ -7459,6 +7460,12 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
             );
             const merged = mergeClientCleanupReceipt(payload, clientOutcome);
             setCleanupReceipt(merged);
+            // C4-fix-1：客户端版本层已清空时，即使服务端其他层部分失败，也立即同步清空本窗口内存版本与 undo；
+            // 其余历史/结果/详情/关闭确认框/全清提示仍严格走 merged.ok===true && merged.partial!==true。
+            if (clientOutcome.status === 'cleared') {
+              setVersions([]);
+              clearVersionUndo();
+            }
             if (merged.ok === true && merged.partial !== true) {
               setVersions([]);
               setHistory([]);

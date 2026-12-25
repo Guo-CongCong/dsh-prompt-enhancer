@@ -941,10 +941,18 @@ function loadClientVm(localStorage: Record<string, any>) {
 function fakeLocalStorage(initial: Record<string, string> = {}) {
   const store = new Map(Object.entries(initial));
   const failRemove = new Set<string>();
+  let failLength = false;
   return {
     store,
     failRemove,
+    get failLength() {
+      return failLength;
+    },
+    set failLength(value: boolean) {
+      failLength = value === true;
+    },
     get length() {
+      if (failLength) throw new Error('EACCES');
       return store.size;
     },
     key(index: number) {
@@ -1022,18 +1030,104 @@ test('C08 ⑤ 客户端版本回退防复活（A-69）：无 clearedAt 兼容旧
   assert.ok(saved.savedAt > clearedAt, `savedAt=${saved.savedAt} > clearedAt=${clearedAt}`);
   assert.deepEqual(texts('projNew'), ['新版本B']);
 
-  // 5) trace/关闭持久化时清理返回 skipped；逐键删除失败返回 failed 且可重试
-  assert.equal(helpers.clearClientRewriteVersions(true, true).status, 'skipped');
-  assert.equal(helpers.clearClientRewriteVersions(false, false).status, 'skipped');
-  ls.failRemove.add('pe.rewriteVersions.projNew');
+  // 5) C4-fix-1 / A-70：trace 开启与 persistenceAllowed=false 下用户确认清理仍删净版本并写 clearedAt；
+  //    失败（removeItem 或枚举异常）不得提前推进 clearedAt，移除故障重试后删净并写入。
+  ls.store.set('pe.rewriteVersions.projTrace', JSON.stringify(oldItem));
+  const beforeTraceClear = Number(ls.store.get('pe.rewriteVersionsClearedAt'));
+  const traceCleared = helpers.clearClientRewriteVersions(true, true);
+  assert.equal(traceCleared.status, 'cleared');
+  assert.equal(traceCleared.retryable, false);
+  assert.ok(traceCleared.removed >= 3, 'trace 开启时实际删除所有已存在版本键');
+  assert.equal([...ls.store.keys()].some((key) => key.startsWith('pe.rewriteVersions.')), false);
+  const afterTraceClearedAt = Number(ls.store.get('pe.rewriteVersionsClearedAt'));
+  assert.ok(afterTraceClearedAt > beforeTraceClear, 'trace 清理后 clearedAt 推进');
+  assert.equal(texts('projTrace', true, true).length, 0);
+  assert.equal(texts('projTrace', false, true).length, 0, '关闭 trace 后旧裸数组不复活');
+
+  ls.store.set('pe.rewriteVersions.projPersist', JSON.stringify([{ text: '关闭持久化旧版本' }]));
+  const beforePersistClear = Number(ls.store.get('pe.rewriteVersionsClearedAt'));
+  const persistCleared = helpers.clearClientRewriteVersions(false, false);
+  assert.equal(persistCleared.status, 'cleared');
+  assert.equal(persistCleared.retryable, false);
+  assert.ok(persistCleared.removed >= 1);
+  assert.equal([...ls.store.keys()].some((key) => key.startsWith('pe.rewriteVersions.')), false);
+  const afterPersistClearedAt = Number(ls.store.get('pe.rewriteVersionsClearedAt'));
+  assert.ok(afterPersistClearedAt > beforePersistClear);
+  assert.equal(texts('projPersist', false, true).length, 0, '恢复持久化后旧版本不复活');
+
+  // A-70：已有 clearedAt 时逐键失败不推进旧值，移除故障重试清掉剩余键并推进 clearedAt
+  const previousClearedAtRaw = ls.store.get('pe.rewriteVersionsClearedAt')!;
+  ls.store.set('pe.rewriteVersions.projFailA', JSON.stringify([{ text: '失败保留A' }]));
+  ls.store.set('pe.rewriteVersions.projFailB', JSON.stringify([{ text: '失败保留B' }]));
+  ls.failRemove.add('pe.rewriteVersions.projFailA');
   const failedClear = helpers.clearClientRewriteVersions(false, true);
   assert.equal(failedClear.status, 'failed');
+  assert.equal(failedClear.errorCode, 'CLIENT_STORAGE_FAILED');
   assert.equal(failedClear.retryable, true);
+  assert.equal(failedClear.removed, 1, '其余键继续删除并计数');
+  assert.equal(ls.store.get('pe.rewriteVersionsClearedAt'), previousClearedAtRaw, '失败不推进 clearedAt');
+  assert.equal(ls.store.has('pe.rewriteVersions.projFailA'), true);
+  assert.equal(ls.store.has('pe.rewriteVersions.projFailB'), false);
   ls.failRemove.clear();
+  const retryClear = helpers.clearClientRewriteVersions(false, true);
+  assert.equal(retryClear.status, 'cleared');
+  assert.equal(retryClear.retryable, false);
+  assert.equal(retryClear.removed, 1);
+  assert.equal([...ls.store.keys()].some((key) => key.startsWith('pe.rewriteVersions.')), false);
+  const afterRetryClearedAt = Number(ls.store.get('pe.rewriteVersionsClearedAt'));
+  assert.ok(afterRetryClearedAt > Number(previousClearedAtRaw));
+
+  // A-70：原本无 clearedAt 时失败不写入，重试成功后再写入
+  ls.store.delete('pe.rewriteVersionsClearedAt');
+  ls.store.set('pe.rewriteVersions.projNoAtA', JSON.stringify(oldItem));
+  ls.store.set('pe.rewriteVersions.projNoAtB', JSON.stringify(oldItem));
+  ls.failRemove.add('pe.rewriteVersions.projNoAtA');
+  const failedNoAt = helpers.clearClientRewriteVersions(true, true);
+  assert.equal(failedNoAt.status, 'failed');
+  assert.equal(failedNoAt.errorCode, 'CLIENT_STORAGE_FAILED');
+  assert.equal(failedNoAt.retryable, true);
+  assert.equal(failedNoAt.removed, 1);
+  assert.equal(ls.store.has('pe.rewriteVersionsClearedAt'), false, '原本无 clearedAt 失败时仍不写');
+  assert.equal(ls.store.has('pe.rewriteVersions.projNoAtA'), true);
+  ls.failRemove.clear();
+  const retryNoAt = helpers.clearClientRewriteVersions(true, true);
+  assert.equal(retryNoAt.status, 'cleared');
+  assert.equal(retryNoAt.removed, 1);
+  assert.equal([...ls.store.keys()].some((key) => key.startsWith('pe.rewriteVersions.')), false);
+  const noAtClearedAt = Number(ls.store.get('pe.rewriteVersionsClearedAt'));
+  assert.ok(Number.isFinite(noAtClearedAt) && noAtClearedAt > 0);
+
+  // localStorage 枚举/访问异常同样 failed/retryable:true 且不推进 clearedAt
+  const enumBeforeClearedAtRaw = ls.store.get('pe.rewriteVersionsClearedAt')!;
+  ls.store.set('pe.rewriteVersions.projEnum', JSON.stringify(oldItem));
+  ls.failLength = true;
+  const enumFailed = helpers.clearClientRewriteVersions(false, true);
+  assert.equal(enumFailed.status, 'failed');
+  assert.equal(enumFailed.errorCode, 'CLIENT_STORAGE_FAILED');
+  assert.equal(enumFailed.retryable, true);
+  assert.equal(enumFailed.removed, 0);
+  assert.equal(ls.store.get('pe.rewriteVersionsClearedAt'), enumBeforeClearedAtRaw, '枚举异常不推进 clearedAt');
+  assert.equal(ls.store.has('pe.rewriteVersions.projEnum'), true);
+  ls.failLength = false;
+  const enumRetry = helpers.clearClientRewriteVersions(false, true);
+  assert.equal(enumRetry.status, 'cleared');
+  assert.equal(enumRetry.removed, 1);
+  assert.equal([...ls.store.keys()].some((key) => key.startsWith('pe.rewriteVersions.')), false);
+  assert.ok(Number(ls.store.get('pe.rewriteVersionsClearedAt')) > Number(enumBeforeClearedAtRaw));
+
+  // 清理后新写入仍按 A-69 {v:2,savedAt>clearedAt,items} 且最多 5 条可读
+  const postClearClearedAt = Number(ls.store.get('pe.rewriteVersionsClearedAt'));
+  helpers.writeRewriteVersions('projAfterAll', sixItems, false, true);
+  const postSaved = JSON.parse(ls.store.get('pe.rewriteVersions.projAfterAll')!);
+  assert.equal(postSaved.v, 2);
+  assert.ok(postSaved.savedAt > postClearClearedAt, `savedAt=${postSaved.savedAt} > clearedAt=${postClearClearedAt}`);
+  assert.equal(postSaved.items.length, 5, '保持 list.slice(0,5)');
+  assert.equal(texts('projAfterAll').length, 5);
 });
 
 test('C08 ⑥ 界面/文案契约：清空记录保留、清除全部确认列范围与保留项、逐层回执、失败重试、部分失败不宣称全清、合并客户端层', () => {
-  const { source, client, languages } = loadClientVm(fakeLocalStorage());
+  const ls = fakeLocalStorage();
+  const { source, client, languages } = loadClientVm(ls);
   const zh = languages.get('zh')!;
   const en = languages.get('en')!;
   assert.equal(zh.clearResults, '清空记录');
@@ -1055,6 +1149,43 @@ test('C08 ⑥ 界面/文案契约：清空记录保留、清除全部确认列�
   assert.match(source, /'data-pe-cleanup-status': layer\.status/);
   assert.match(source, /'data-pe-action': 'cleanup-retry'/);
   assert.match(source, /if \(merged\.ok === true && merged\.partial !== true\) \{/);
+  // C4-fix-1 / A-70 静态契约：clear 不再按 trace/persistence 早退，且仅全部键删除成功后才写 clearedAt
+  assert.match(source, /function clearClientRewriteVersions\(trace, persistenceAllowed\) \{/);
+  const clearStart = source.indexOf('function clearClientRewriteVersions(trace, persistenceAllowed) {');
+  const clearEnd = source.indexOf('function cleanupLayerLabel', clearStart);
+  assert.ok(clearStart > 0 && clearEnd > clearStart);
+  const clearBlock = source.slice(clearStart, clearEnd);
+  assert.equal(clearBlock.includes('trace === true || persistenceAllowed === false'), false, 'clear 不再早退');
+  assert.equal(clearBlock.includes("status: 'skipped'"), false, 'clear 不再产生 skipped');
+  assert.equal(clearBlock.includes('trace_or_persistence_disabled'), false, 'clear 不再产生 trace/persistence skipped reason');
+  assert.match(clearBlock, /window\.localStorage\.removeItem\(key\)/);
+  const failedKeysCheckIndex = clearBlock.indexOf('if (failedKeys > 0)');
+  const clearedAtWriteIndex = clearBlock.indexOf('window.localStorage.setItem(REWRITE_VERSIONS_CLEARED_KEY');
+  assert.ok(
+    failedKeysCheckIndex > 0 && clearedAtWriteIndex > failedKeysCheckIndex,
+    'A-70：仅全部键删除成功（failedKeys===0）后才写 clearedAt',
+  );
+  // runCleanupNow：客户端层 cleared 后立即清内存版本/undo；仅全成功分支关闭确认框并提示全清
+  const runStart = source.indexOf('async function runCleanupNow() {');
+  const runEnd = source.indexOf('function confirmRemove(', runStart);
+  assert.ok(runStart > 0 && runEnd > runStart);
+  const runBlock = source.slice(runStart, runEnd);
+  const clientSyncIndex = runBlock.indexOf("if (clientOutcome.status === 'cleared') {");
+  const fullBranchIndex = runBlock.indexOf('if (merged.ok === true && merged.partial !== true) {');
+  assert.ok(clientSyncIndex > 0 && fullBranchIndex > clientSyncIndex, '客户端 cleared 同步清理先于全成功分支判断');
+  const clientSyncBlock = runBlock.slice(clientSyncIndex, fullBranchIndex);
+  assert.match(clientSyncBlock, /setVersions\(\[\]\);/);
+  assert.match(clientSyncBlock, /clearVersionUndo\(\);/);
+  const fullBranchEnd = runBlock.indexOf('} else {', fullBranchIndex);
+  assert.ok(fullBranchEnd > fullBranchIndex);
+  const fullBranch = runBlock.slice(fullBranchIndex, fullBranchEnd);
+  const partialBranch = runBlock.slice(fullBranchEnd);
+  assert.match(fullBranch, /setHistory\(\[\]\);/);
+  assert.match(fullBranch, /setCleanupArmed\(false\);/);
+  assert.match(fullBranch, /flash\(t\('cleanupDone'\)\);/);
+  assert.equal(partialBranch.includes('setCleanupArmed(false)'), false, '部分失败不关闭确认框');
+  assert.equal(partialBranch.includes("flash(t('cleanupDone'))"), false, '部分失败不提示全部清空');
+  assert.match(partialBranch, /setCleanupError\(t\('cleanupPartialFailed'\)\);/);
   assert.match(source, /setHistory\(\[\]\);[\s\S]{0,300}setResults\(\[\]\);[\s\S]{0,400}clearVersionUndo\(\);/);
   assert.equal(zh.cleanupPreserved_serviceConfig.length > 0, true);
   assert.equal(en.cleanupPreserved_host.length > 0, true);
@@ -1100,6 +1231,49 @@ test('C08 ⑥ 界面/文案契约：清空记录保留、清除全部确认列�
   assert.equal(mergedFailed.partial, true);
   assert.equal(mergedFailed.retryable, true);
   assert.deepEqual({ ...mergedFailed.summary }, { cleared: 8, failed: 1, skipped: 2, kept: 2 });
+
+  // C4-fix-1：trace 开启/persistenceAllowed=false 下清理后合并回执 client.versions 为 cleared，不再 skipped
+  ls.store.set('pe.rewriteVersions.projTraceUi', JSON.stringify([{ text: '无痕旧版本' }]));
+  const traceOutcome = helpers.clearClientRewriteVersions(true, true);
+  assert.equal(traceOutcome.status, 'cleared');
+  assert.equal([...ls.store.keys()].some((key) => key.startsWith('pe.rewriteVersions.')), false);
+  assert.ok(Number(ls.store.get('pe.rewriteVersionsClearedAt')) > 0);
+  const mergedTrace = helpers.mergeClientCleanupReceipt(serverReceipt, traceOutcome);
+  assert.equal(layerById(mergedTrace, 'client.versions').status, 'cleared');
+  assert.equal(mergedTrace.ok, true);
+  assert.equal(mergedTrace.partial, false);
+  assert.equal(mergedTrace.layers.some((layer: any) => layer.status === 'skipped' && layer.id === 'client.versions'), false);
+  assert.deepEqual({ ...mergedTrace.summary }, { cleared: 9, failed: 0, skipped: 2, kept: 2 });
+
+  ls.store.set('pe.rewriteVersions.projPersistUi', JSON.stringify([{ text: '关闭持久化旧版本' }]));
+  const persistOutcome = helpers.clearClientRewriteVersions(false, false);
+  assert.equal(persistOutcome.status, 'cleared');
+  assert.equal([...ls.store.keys()].some((key) => key.startsWith('pe.rewriteVersions.')), false);
+  const mergedPersistOff = helpers.mergeClientCleanupReceipt(serverReceipt, persistOutcome);
+  assert.equal(layerById(mergedPersistOff, 'client.versions').status, 'cleared');
+  assert.equal(mergedPersistOff.ok, true);
+  assert.equal(mergedPersistOff.partial, false);
+  assert.deepEqual({ ...mergedPersistOff.summary }, { cleared: 9, failed: 0, skipped: 2, kept: 2 });
+
+  // 服务端部分失败 + 客户端 cleared：仍保持 partial/ok=false，不虚报全部清空
+  const partialServerReceipt = {
+    ...serverReceipt,
+    ok: false,
+    partial: true,
+    retryable: true,
+    layers: serverReceipt.layers.map((layer) =>
+      layer.id === 'results'
+        ? { ...layer, status: 'failed', errorCode: 'EACCES', retryable: true }
+        : layer,
+    ),
+    summary: { cleared: 7, failed: 1, skipped: 3, kept: 2 },
+  };
+  const mergedPartial = helpers.mergeClientCleanupReceipt(partialServerReceipt, persistOutcome);
+  assert.equal(layerById(mergedPartial, 'client.versions').status, 'cleared');
+  assert.equal(mergedPartial.ok, false);
+  assert.equal(mergedPartial.partial, true);
+  assert.equal(mergedPartial.retryable, true);
+  assert.deepEqual({ ...mergedPartial.summary }, { cleared: 8, failed: 1, skipped: 2, kept: 2 });
 });
 
 test('C08 ⑦ 清理期间/无痕/拒绝态边界：不调用模型、不外连、不撤销 trace/不改策略，层 id 与 C07 /retention 对齐', async () => {
