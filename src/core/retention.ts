@@ -159,6 +159,32 @@ export const RETENTION_LAYERS: readonly RetentionLayer[] = Object.freeze([
   },
 ]);
 
+/**
+ * C08：可清理层的元数据单一真源（id 与 RETENTION_LAYERS 对齐，另含 host 宿主层）。
+ * 仅描述清理范围与归属，不改变 C07 的留存语义。
+ */
+export interface CleanupLayerMeta {
+  id: string;
+  label: string;
+  owner: 'server' | 'client' | 'service' | 'host';
+  preserved: boolean;
+  reason?: string;
+}
+
+export const CLEANUP_LAYERS: readonly CleanupLayerMeta[] = Object.freeze([
+  { id: 'results', label: '改写结果', owner: 'server', preserved: false },
+  { id: 'history', label: '预览历史', owner: 'server', preserved: false },
+  { id: 'session', label: '会话与预览缓存', owner: 'server', preserved: false },
+  { id: 'cloudCache', label: '云端草稿缓存', owner: 'server', preserved: false },
+  { id: 'idempotency', label: '幂等去重表', owner: 'server', preserved: false },
+  { id: 'feedback', label: '反馈统计', owner: 'server', preserved: false },
+  { id: 'audit', label: '访问审计', owner: 'server', preserved: false },
+  { id: 'diagnostics', label: '诊断与探针', owner: 'server', preserved: false },
+  { id: 'client.versions', label: '客户端改写版本', owner: 'client', preserved: false, reason: 'client_side_clear_required' },
+  { id: 'serviceConfig', label: '服务配置', owner: 'service', preserved: true, reason: 'service_config_kept' },
+  { id: 'host', label: '宿主数据', owner: 'host', preserved: true, reason: 'host_owned' },
+]);
+
 export const RETENTION_NOTICE =
   '本插件会在本机保存有限的改写版本、结果、历史、会话缓存、幂等键、反馈统计、审计与诊断信息；' +
   '可在面板打开「无痕」立即清空当前窗口的改写版本并停止新增正文留存，' +

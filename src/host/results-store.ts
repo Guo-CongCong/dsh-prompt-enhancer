@@ -164,6 +164,9 @@ export interface StoreWriteResult {
 export interface StoreClearResult {
   ok: boolean;
   error?: string;
+  /** C08：清理回执所需的删除数与可重试错误码（不含路径/正文） */
+  removed?: number;
+  errorCode?: string;
 }
 
 function resultsPath(dir: string): string {
@@ -565,9 +568,14 @@ export function markResultApplied(dir: string, id: string, applied = true): Stor
 export function clearResults(dir: string): StoreClearResult {
   try {
     unlinkSync(resultsPath(dir));
-    return { ok: true };
+    return { ok: true, removed: 1 };
   } catch (error) {
-    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return { ok: true };
-    return { ok: false, error: (error as Error)?.message ?? 'results_clear_failed' };
+    const code = (error as NodeJS.ErrnoException)?.code;
+    if (code === 'ENOENT') return { ok: true, removed: 0 };
+    return {
+      ok: false,
+      error: (error as Error)?.message ?? 'results_clear_failed',
+      errorCode: typeof code === 'string' && code.length > 0 ? code : 'EIO',
+    };
   }
 }

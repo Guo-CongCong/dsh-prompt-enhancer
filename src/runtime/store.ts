@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type { SessionSnapshot } from '../types.js';
 import { sha256 } from '../core/text.js';
@@ -178,10 +178,24 @@ export class IdempotencyStore {
     return this.entries.size;
   }
 
-  clear(): void {
+  /**
+ * C08：清空全部内存条目并删除 idempotency.json（不是回写空文件），loaded=true 防止旧文件重载。
+ * ENOENT 视为成功 removed:0；失败的删除错误通过 errorCode 返回，不抛异常。
+ */
+  clear(): { removed: number; errorCode?: string } {
     this.entries.clear();
     this.sessionIndex.clear();
-    this.persist();
+    this.loaded = true;
+    const path = this.options.path;
+    if (!path) return { removed: 0 };
+    try {
+      unlinkSync(path);
+      return { removed: 1 };
+    } catch (error) {
+      const code = error && typeof error === 'object' && 'code' in error ? String((error as { code?: unknown }).code ?? '') : '';
+      if (code === 'ENOENT') return { removed: 0 };
+      return { removed: 0, errorCode: code || 'cleanup_failed' };
+    }
   }
 
   private now(): number {

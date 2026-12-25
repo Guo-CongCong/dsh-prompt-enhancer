@@ -44,6 +44,21 @@ window.__ModuleLoader__.load({
     const WINDOW_TRACE = { enabled: false };
     const RETENTION_NOTICE_KEY = 'pe.retentionNoticeSeen';
     const REWRITE_VERSION_PREFIX = 'pe.rewriteVersions.';
+    // C08：清理版本时写入的清除时间戳（非正文），存在时旧 savedAt 的版本一律拒读
+    const REWRITE_VERSIONS_CLEARED_KEY = 'pe.rewriteVersionsClearedAt';
+    // C08：清除全部插件文本的默认范围与保留项（预览接口不可用时仍能在确认框列出）
+    const CLEANUP_SCOPE_IDS = [
+      'results',
+      'history',
+      'session',
+      'cloudCache',
+      'idempotency',
+      'feedback',
+      'audit',
+      'diagnostics',
+      'client.versions',
+    ];
+    const CLEANUP_PRESERVED_IDS = ['serviceConfig', 'host'];
 
     /** C3-fix-1 D1：判断 /state 是否要求按当前宿主观测值重绑 trace（仅内存判断）。 */
     function traceRebindPlan(value) {
@@ -672,6 +687,38 @@ window.__ModuleLoader__.load({
       clearResultsConfirm: '确认清空',
       clearResultsDone: '记录已清空',
       clearResultsFailed: '清空失败，请稍后重试',
+      cleanupTitle: '清除全部插件文本',
+      cleanupHint: '清除本插件保存的文本与派生记录；服务配置（providers.json/密钥）与宿主数据保留不动。',
+      cleanupAllText: '清除全部插件文本',
+      cleanupConfirmTitle: '确认清除全部插件文本？',
+      cleanupConfirmBody: '将清除以下范围：',
+      cleanupPreservedLabel: '保留不动：',
+      cleanupPreserved_serviceConfig: '服务配置（providers.json、密钥等）',
+      cleanupPreserved_host: '宿主数据',
+      cleanupConfirm: '确认清除',
+      cleanupReceiptTitle: '逐层清理回执',
+      cleanupStatus_cleared: '已清除',
+      cleanupStatus_failed: '失败',
+      cleanupStatus_skipped: '跳过',
+      cleanupRetry: '重试失败层',
+      cleanupDone: '全部插件文本已清除',
+      cleanupPartialFailed: '部分层清理失败，未全部清空，请查看回执后重试',
+      cleanupFailed: '清除失败，请稍后重试',
+      cleanupEpochFailed: '清理代际标记写入失败，未清除任何层',
+      cleanupPreviewFailed: '范围预览加载失败，仍将按默认范围清理',
+      cleanupRemoved: '删除 {n} 项',
+      cleanupErrorCode: '错误码：{code}',
+      cleanupLayer_results: '改写结果（results.jsonl）',
+      cleanupLayer_history: '预览历史',
+      cleanupLayer_session: '会话内存（改写/幂等/详情）',
+      cleanupLayer_cloudCache: '云端草稿缓存',
+      cleanupLayer_idempotency: '幂等表（idempotency.json）',
+      cleanupLayer_feedback: '反馈记录（feedback.jsonl）',
+      cleanupLayer_audit: '审计日志（audit.jsonl）',
+      cleanupLayer_diagnostics: '诊断文件',
+      cleanupLayer_clientVersions: '本窗口版本（localStorage）',
+      cleanupLayer_serviceConfig: '服务配置（保留）',
+      cleanupLayer_host: '宿主数据（保留）',
       policyBannerAllowed: '生效通道：{channels}',
       policyBannerDenied: '当前不可生成：{reason} · 生效通道：仅本地模板（已停用）',
       policyReason_disposed: '插件已释放（disposed）',
@@ -1128,6 +1175,38 @@ window.__ModuleLoader__.load({
       clearResultsConfirm: 'Clear',
       clearResultsDone: 'Results cleared',
       clearResultsFailed: 'Could not clear results. Try again.',
+      cleanupTitle: 'Clear all plugin text',
+      cleanupHint: 'Clears text and derived records saved by this plugin; service config (providers.json/keys) and host data are preserved.',
+      cleanupAllText: 'Clear all plugin text',
+      cleanupConfirmTitle: 'Clear all plugin text?',
+      cleanupConfirmBody: 'The following will be cleared:',
+      cleanupPreservedLabel: 'Preserved:',
+      cleanupPreserved_serviceConfig: 'Service config (providers.json, keys)',
+      cleanupPreserved_host: 'Host data',
+      cleanupConfirm: 'Clear',
+      cleanupReceiptTitle: 'Per-layer cleanup receipt',
+      cleanupStatus_cleared: 'Cleared',
+      cleanupStatus_failed: 'Failed',
+      cleanupStatus_skipped: 'Skipped',
+      cleanupRetry: 'Retry failed layers',
+      cleanupDone: 'All plugin text cleared',
+      cleanupPartialFailed: 'Some layers failed; not everything was cleared. Review the receipt and retry.',
+      cleanupFailed: 'Cleanup failed. Try again.',
+      cleanupEpochFailed: 'Could not write cleanup epoch marker; nothing was cleared.',
+      cleanupPreviewFailed: 'Could not load scope preview; the default scope will be cleared.',
+      cleanupRemoved: '{n} removed',
+      cleanupErrorCode: 'Error code: {code}',
+      cleanupLayer_results: 'Rewrite results (results.jsonl)',
+      cleanupLayer_history: 'Preview history',
+      cleanupLayer_session: 'Session memory (rewrite/idempotency/details)',
+      cleanupLayer_cloudCache: 'Cloud draft cache',
+      cleanupLayer_idempotency: 'Idempotency table (idempotency.json)',
+      cleanupLayer_feedback: 'Feedback log (feedback.jsonl)',
+      cleanupLayer_audit: 'Audit log (audit.jsonl)',
+      cleanupLayer_diagnostics: 'Diagnostics files',
+      cleanupLayer_clientVersions: 'Window versions (localStorage)',
+      cleanupLayer_serviceConfig: 'Service config (preserved)',
+      cleanupLayer_host: 'Host data (preserved)',
       policyBannerAllowed: 'Active channels: {channels}',
       policyBannerDenied: 'Generation unavailable: {reason} · Active channels: local template only (disabled)',
       policyReason_disposed: 'Plugin disposed (disposed)',
@@ -4931,16 +5010,43 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
       return id.length > 0 ? `${REWRITE_VERSION_PREFIX}${id}` : '';
     }
 
+    function readRewriteVersionsClearedAt() {
+      try {
+        const raw = window.localStorage.getItem(REWRITE_VERSIONS_CLEARED_KEY);
+        if (raw === null || raw === '') return null;
+        const value = Number(raw);
+        return Number.isFinite(value) && value > 0 ? value : null;
+      } catch {
+        return null;
+      }
+    }
+
+    function normalizeRewriteVersionItems(items) {
+      if (!Array.isArray(items)) return [];
+      return items
+        .filter((item) => item && typeof item.text === 'string' && item.text.length > 0)
+        .slice(0, 5);
+    }
+
+    /** C08 A-69：无 clearedAt 时兼容旧裸数组与 v2；有 clearedAt 时仅接受 savedAt 更新的 {v:2,items} */
     function readRewriteVersions(projectId, trace, persistenceAllowed) {
       if (trace === true || persistenceAllowed === false) return [];
       const key = rewriteVersionKey(projectId);
       if (key.length === 0) return [];
       try {
+        const clearedAt = readRewriteVersionsClearedAt();
         const parsed = JSON.parse(window.localStorage.getItem(key) || '[]');
-        if (!Array.isArray(parsed)) return [];
-        return parsed
-          .filter((item) => item && typeof item.text === 'string' && item.text.length > 0)
-          .slice(0, 5);
+        if (clearedAt === null) {
+          if (Array.isArray(parsed)) return normalizeRewriteVersionItems(parsed);
+          if (parsed && typeof parsed === 'object' && parsed.v === 2 && Number.isFinite(parsed.savedAt)) {
+            return normalizeRewriteVersionItems(parsed.items);
+          }
+          return [];
+        }
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return [];
+        if (parsed.v !== 2 || typeof parsed.savedAt !== 'number' || !Number.isFinite(parsed.savedAt)) return [];
+        if (!(parsed.savedAt > clearedAt)) return [];
+        return normalizeRewriteVersionItems(parsed.items);
       } catch {
         return [];
       }
@@ -4951,10 +5057,91 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
       const key = rewriteVersionKey(projectId);
       if (key.length === 0) return;
       try {
-        window.localStorage.setItem(key, JSON.stringify(list.slice(0, 5)));
+        const clearedAt = readRewriteVersionsClearedAt() || 0;
+        const savedAt = Math.max(Date.now(), clearedAt + 1);
+        window.localStorage.setItem(key, JSON.stringify({ v: 2, savedAt, items: list.slice(0, 5) }));
       } catch {
         // 隐私模式 / 配额满：只在本次会话里保留
       }
+    }
+
+    /** C08：删除所有项目命名空间版本并写入 clearedAt，使清理前的旧版本一律拒读 */
+    function clearClientRewriteVersions(trace, persistenceAllowed) {
+      if (trace === true || persistenceAllowed === false) {
+        return { status: 'skipped', removed: 0, reason: 'trace_or_persistence_disabled', retryable: false };
+      }
+      let removed = 0;
+      try {
+        const keys = [];
+        for (let index = 0; index < window.localStorage.length; index += 1) {
+          const key = window.localStorage.key(index);
+          if (typeof key === 'string' && key.indexOf(REWRITE_VERSION_PREFIX) === 0) keys.push(key);
+        }
+        let failedKeys = 0;
+        for (const key of keys) {
+          try {
+            window.localStorage.removeItem(key);
+            removed += 1;
+          } catch {
+            // 单键失败继续清其余键，但整体不得伪装已清空
+            failedKeys += 1;
+          }
+        }
+        const previous = readRewriteVersionsClearedAt() || 0;
+        const clearedAt = Math.max(Date.now(), previous + 1);
+        window.localStorage.setItem(REWRITE_VERSIONS_CLEARED_KEY, String(clearedAt));
+        if (failedKeys > 0) {
+          return { status: 'failed', removed, errorCode: 'CLIENT_STORAGE_FAILED', retryable: true };
+        }
+        return { status: 'cleared', removed, retryable: false };
+      } catch {
+        return { status: 'failed', removed, errorCode: 'CLIENT_STORAGE_FAILED', retryable: true };
+      }
+    }
+
+    /** C08：按层 id 取中英文案，未知层退回服务端标签。 */
+    function cleanupLayerLabel(t, id, fallback) {
+      const camel = String(id || '').replace(/\.([a-zA-Z0-9])/g, (_match, ch) => String(ch).toUpperCase());
+      const key = `cleanupLayer_${camel.replace(/[^a-zA-Z0-9_]/g, '_')}`;
+      const label = t(key);
+      if (label && label !== key) return label;
+      return fallback || String(id || '');
+    }
+
+    /** C08：把客户端版本层清理结果合并回服务端逐层回执，并同口径重算汇总 */
+    function mergeClientCleanupReceipt(serverReceipt, clientResult) {
+      if (!serverReceipt || !Array.isArray(serverReceipt.layers) || !clientResult) return serverReceipt;
+      const layers = serverReceipt.layers.map((layer) => {
+        if (!layer || layer.id !== 'client.versions') return layer;
+        if (clientResult.status === 'failed') {
+          return {
+            ...layer,
+            status: 'failed',
+            errorCode: clientResult.errorCode || 'cleanup_failed',
+            retryable: clientResult.retryable !== false,
+          };
+        }
+        if (clientResult.status === 'skipped') return { ...layer, status: 'skipped', retryable: false };
+        return {
+          ...layer,
+          status: 'cleared',
+          ...(typeof clientResult.removed === 'number' ? { removed: clientResult.removed } : {}),
+          retryable: false,
+        };
+      });
+      const cleared = layers.filter((layer) => layer && layer.status === 'cleared').length;
+      const failed = layers.filter((layer) => layer && layer.status === 'failed').length;
+      const skipped = layers.filter((layer) => layer && layer.status === 'skipped').length;
+      const kept = Array.isArray(serverReceipt.preserved) ? serverReceipt.preserved.length : 0;
+      const retryable = layers.some((layer) => layer && layer.status === 'failed' && layer.retryable !== false);
+      return {
+        ...serverReceipt,
+        ok: failed === 0,
+        partial: failed > 0,
+        layers,
+        summary: { cleared, failed, skipped, kept },
+        retryable,
+      };
     }
     /** 从改写结果里抽出待确认项：标签 + 模板里给出的候选值 */
     function extractTodos(text) {
@@ -5100,6 +5287,13 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         const [resultDetailView, setResultDetailView] = React.useState('sections');
         const [clearResultsArmed, setClearResultsArmed] = React.useState(false);
         const [clearingResults, setClearingResults] = React.useState(false);
+        // C08：清除全部插件文本（确认框 / 范围预览 / 逐层回执 / 失败重试）
+        const [cleanupArmed, setCleanupArmed] = React.useState(false);
+        const [cleanupBusy, setCleanupBusy] = React.useState(false);
+        const [cleanupPreview, setCleanupPreview] = React.useState(null);
+        const [cleanupPreviewError, setCleanupPreviewError] = React.useState(false);
+        const [cleanupReceipt, setCleanupReceipt] = React.useState(null);
+        const [cleanupError, setCleanupError] = React.useState('');
         // 视图状态收敛成一个 overlay，避免三个布尔互相排斥靠手写
         const [overlay, setOverlay] = React.useState(null);
         const [menuOpen, setMenuOpen] = React.useState(false);
@@ -7221,6 +7415,73 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           if (provider === 'profile') return t('models');
           if (provider === 'local-template' || provider === '') return t('rewriteLocal');
           return provider;
+        }
+
+        /** C08：打开确认框并拉取清理范围预览（只读）。 */
+        function armCleanup() {
+          setCleanupArmed(true);
+          setCleanupError('');
+          setCleanupPreview(null);
+          setCleanupPreviewError(false);
+          fetch(`${API}/cleanup`, { headers: { accept: 'application/json' } })
+            .then((response) => response.json())
+            .then((value) => {
+              if (value && value.ok === true && Array.isArray(value.layers)) setCleanupPreview(value);
+              else setCleanupPreviewError(true);
+            })
+            .catch(() => setCleanupPreviewError(true));
+        }
+
+        /** C08：POST /cleanup 逐层回执；客户端版本层由本窗口清理后合并；部分失败不宣称全部清空。 */
+        async function runCleanupNow() {
+          if (cleanupBusy) return;
+          setCleanupBusy(true);
+          setCleanupError('');
+          try {
+            const response = await fetch(`${API}/cleanup`, {
+              method: 'POST',
+              headers: { 'content-type': 'application/json', accept: 'application/json' },
+              body: JSON.stringify({ scope: 'all_text', confirm: true }),
+            });
+            const payload = await response.json().catch(() => null);
+            if (!response.ok || !payload || !Array.isArray(payload.layers)) {
+              setCleanupError(t('cleanupFailed'));
+              return;
+            }
+            if (payload.error === 'cleanup_epoch_failed') {
+              setCleanupReceipt(payload);
+              setCleanupError(t('cleanupEpochFailed'));
+              return;
+            }
+            const clientOutcome = clearClientRewriteVersions(
+              windowTraceRef.current,
+              persistenceAllowedRef.current,
+            );
+            const merged = mergeClientCleanupReceipt(payload, clientOutcome);
+            setCleanupReceipt(merged);
+            if (merged.ok === true && merged.partial !== true) {
+              setVersions([]);
+              setHistory([]);
+              setResults([]);
+              setResultCounts({ matched: 0, total: 0 });
+              setResultDetail(null);
+              setResultDetailView('sections');
+              setFull(null);
+              setRewrite(null);
+              setNotice(null);
+              clearVersionUndo();
+              setUndo(null);
+              setCleanupArmed(false);
+              flash(t('cleanupDone'));
+              void loadState();
+            } else {
+              setCleanupError(t('cleanupPartialFailed'));
+            }
+          } catch {
+            setCleanupError(t('cleanupFailed'));
+          } finally {
+            setCleanupBusy(false);
+          }
         }
 
         function confirmRemove(id) {
@@ -9590,6 +9851,145 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                   ),
             ),
           );
+          // C08：清除全部插件文本（与“清空记录”分离：逐层回执、保留服务配置与宿主数据）
+          const cleanupChildren = [
+            h('div', { className: 'pe-card-head', key: 'cleanup-head' }, h('span', { className: 'pe-tag' }, t('cleanupTitle'))),
+            h('div', { className: 'pe-hint', key: 'cleanup-hint' }, t('cleanupHint')),
+          ];
+          if (cleanupArmed) {
+            const previewLayers =
+              cleanupPreview && Array.isArray(cleanupPreview.layers) && cleanupPreview.layers.length > 0
+                ? cleanupPreview.layers.map((layer) => ({
+                    id: layer.id,
+                    label: cleanupLayerLabel(t, layer.id, layer.label),
+                    willClear: layer.willClear !== false,
+                  }))
+                : CLEANUP_SCOPE_IDS.map((id) => ({ id, label: cleanupLayerLabel(t, id, id), willClear: true }));
+            const clearRows = previewLayers.filter((layer) => CLEANUP_PRESERVED_IDS.indexOf(layer.id) < 0 && layer.willClear !== false);
+            cleanupChildren.push(
+              h(
+                'div',
+                { className: 'pe-clear-confirm', key: 'cleanup-confirm', 'data-pe-cleanup-confirm': 'true' },
+                h('div', { className: 'pe-empty-title' }, t('cleanupConfirmTitle')),
+                h('div', { className: 'pe-empty-sub' }, t('cleanupConfirmBody')),
+                h(
+                  'div',
+                  { className: 'pe-hint', 'data-pe-cleanup-scope': 'true' },
+                  clearRows.map((layer) => layer.label).join('、'),
+                ),
+                h(
+                  'div',
+                  { className: 'pe-hint', 'data-pe-cleanup-preserved': 'true' },
+                  `${t('cleanupPreservedLabel')}${CLEANUP_PRESERVED_IDS.map((id) => cleanupLayerLabel(t, id, id)).join('、')}`,
+                ),
+                cleanupPreviewError
+                  ? h('div', { className: 'pe-hint', key: 'cleanup-preview-error', 'data-pe-cleanup-preview-error': 'true' }, t('cleanupPreviewFailed'))
+                  : null,
+                h(
+                  'div',
+                  { className: 'pe-empty-actions' },
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'pe-btn pe-btn-ghost pe-btn-sm',
+                      'data-pe-action': 'cleanup-cancel',
+                      disabled: cleanupBusy,
+                      onClick: () => setCleanupArmed(false),
+                    },
+                    t('cancel'),
+                  ),
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'pe-btn pe-btn-secondary pe-btn-sm',
+                      'data-pe-action': 'cleanup-confirm',
+                      disabled: cleanupBusy,
+                      onClick: runCleanupNow,
+                    },
+                    t('cleanupConfirm'),
+                  ),
+                ),
+              ),
+            );
+          } else {
+            cleanupChildren.push(
+              h(
+                'div',
+                { className: 'pe-clear-row', key: 'cleanup-row' },
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'pe-btn pe-btn-ghost pe-btn-sm',
+                    'data-pe-action': 'cleanup-all',
+                    disabled: cleanupBusy,
+                    onClick: armCleanup,
+                  },
+                  t('cleanupAllText'),
+                ),
+              ),
+            );
+          }
+          if (cleanupError) {
+            cleanupChildren.push(
+              h('div', { className: 'pe-hint', key: 'cleanup-error', 'data-pe-cleanup-error': 'true', role: 'alert' }, cleanupError),
+            );
+          }
+          if (cleanupReceipt) {
+            const receiptRows = Array.isArray(cleanupReceipt.layers) ? cleanupReceipt.layers : [];
+            const receiptSummary = cleanupReceipt.summary || {};
+            cleanupChildren.push(
+              h(
+                'div',
+                { className: 'pe-card', key: 'cleanup-receipt', 'data-pe-cleanup-receipt': 'true' },
+                h('div', { className: 'pe-card-head' }, h('span', { className: 'pe-tag' }, t('cleanupReceiptTitle'))),
+                h(
+                  'div',
+                  { className: 'pe-hint', 'data-pe-cleanup-summary': 'true' },
+                  `✓ ${receiptSummary.cleared ?? 0} · ✗ ${receiptSummary.failed ?? 0} · – ${receiptSummary.skipped ?? 0} · ${t('cleanupPreservedLabel')}${receiptSummary.kept ?? 0}`,
+                ),
+                h(
+                  'div',
+                  { className: 'pe-kv' },
+                  ...receiptRows.flatMap((layer) => [
+                    h('span', { className: 'pe-kv-key', key: `${layer.id}-label` }, cleanupLayerLabel(t, layer.id, layer.label)),
+                    h(
+                      'span',
+                      {
+                        className: 'pe-kv-val',
+                        key: `${layer.id}-status`,
+                        'data-pe-cleanup-layer': layer.id,
+                        'data-pe-cleanup-status': layer.status,
+                      },
+                      `${t(`cleanupStatus_${layer.status}`)}${
+                        typeof layer.removed === 'number' ? ` · ${t('cleanupRemoved').replace('{n}', String(layer.removed))}` : ''
+                      }${layer.errorCode ? ` · ${t('cleanupErrorCode').replace('{code}', layer.errorCode)}` : ''}`,
+                    ),
+                  ]),
+                ),
+                cleanupReceipt.ok !== true || cleanupReceipt.partial === true
+                  ? h(
+                      'div',
+                      { className: 'pe-clear-row', key: 'cleanup-retry-row' },
+                      h(
+                        'button',
+                        {
+                          type: 'button',
+                          className: 'pe-btn pe-btn-secondary pe-btn-sm',
+                          'data-pe-action': 'cleanup-retry',
+                          disabled: cleanupBusy,
+                          onClick: runCleanupNow,
+                        },
+                        t('cleanupRetry'),
+                      ),
+                    )
+                  : null,
+              ),
+            );
+          }
+          body.push(h('div', { className: 'pe-card', key: 'cleanup-panel', 'data-pe-cleanup': 'true' }, ...cleanupChildren));
           body.push(h('div', { className: 'pe-hint', key: 'hint' }, t('diagHint')));
         } else {
           const sourceFolded = hasStageResult && !sourceFoldOpen && sourceAutoFoldRef.current;
@@ -11215,6 +11615,11 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         traceRebindPlan,
         traceRebindOutcome,
         traceToggleOutcome,
+        readRewriteVersions,
+        writeRewriteVersions,
+        clearClientRewriteVersions,
+        mergeClientCleanupReceipt,
+        cleanupLayerLabel,
       },
       apply(ctx) {
         ctx.effect(() => {

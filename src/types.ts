@@ -169,6 +169,8 @@ export interface EnhanceRequest {
   trace?: boolean;
   /** C07：persistence.enabled；false 时不读写 CloudCache 与幂等表 */
   persistenceAllowed?: boolean;
+  /** C08：请求开始时捕获的 cleanupEpoch；写入前失配则跳过 */
+  cleanupEpoch?: number;
 }
 
 /** 增强结果对象 */
@@ -199,6 +201,8 @@ export interface EnhanceResult {
   /** C07：结果落盘状态与失败类别（不截断、不伪装成功） */
   persisted?: boolean;
   persistError?: string;
+  /** C08：清理代际变化导致本次写入被跳过 */
+  persistSkipped?: string;
 }
 
 /** 混合策略的运行指标，面板可读、审计不落 */
@@ -228,8 +232,33 @@ export interface AuditRecord {
 /** inject 模式的覆盖口径 */
 export type InjectCoverage = 'standard' | 'all';
 
+/** C10：配置 schema 版本；缺省/0/1 视为旧版并在内存规范化迁移 */
+export const CONFIG_SCHEMA_VERSION = 2;
+
+/** C10：配置诊断引用（仅键名与层名，不含值/路径/正文） */
+export interface ConfigDiagnosticRef {
+  layer: ConfigLayerName;
+  key: string;
+}
+
+export interface ConfigDiagnostics {
+  schemaVersion: number;
+  observedVersions: Partial<Record<ConfigLayerName, number | null>>;
+  migratedLayers: ConfigLayerName[];
+  lockedByPolicy: string[];
+  /** managed 覆盖了低层不同值时记录被覆盖的低层与键；同值不记 */
+  conflicts: ConfigDiagnosticRef[];
+  ignoredLegacyKeys: ConfigDiagnosticRef[];
+  unknownKeys: ConfigDiagnosticRef[];
+  unsupportedLayers: ConfigLayerName[];
+  unsupportedPolicy: boolean;
+  parseErrors: Array<{ layer: ConfigLayerName; code: 'parse_error' }>;
+}
+
 /** 配置文件形状（任意层） */
 export interface RawConfig {
+  /** C10：各层根版本；不进入 EffectiveConfig */
+  configVersion?: number;
   enabled?: boolean;
   defaultTier?: Tier;
   style?: RenderStyle;
@@ -316,6 +345,8 @@ export interface ResolvedConfig {
   sources: Record<string, ConfigLayerName>;
   /** 被管理员策略锁定的键，面板需显示“由管理员策略关闭” */
   lockedByPolicy: string[];
+  /** C10：只读脱敏配置诊断；不进入 EffectiveConfig */
+  diagnostics: ConfigDiagnostics;
 }
 
 export interface EffectiveConfig {
@@ -447,6 +478,8 @@ export interface PanelState {
   /** 当前生效值来自哪一层，用户自查用（§5.3） */
   configSources: Record<string, ConfigLayerName>;
   lockedByPolicy: string[];
+  /** C10：配置迁移/版本/冲突/解析诊断的只读脱敏副本 */
+  configDiagnostics: ConfigDiagnostics;
   capabilities: {
     agentLoop: boolean;
     sessions: boolean;

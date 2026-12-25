@@ -25,6 +25,18 @@ export function buildPanelState(input: PanelInput): PanelState {
     tier: input.tier,
     configSources: { ...config.sources },
     lockedByPolicy: [...config.lockedByPolicy],
+    configDiagnostics: {
+      schemaVersion: config.diagnostics.schemaVersion,
+      observedVersions: { ...config.diagnostics.observedVersions },
+      migratedLayers: [...config.diagnostics.migratedLayers],
+      lockedByPolicy: [...config.diagnostics.lockedByPolicy],
+      conflicts: config.diagnostics.conflicts.map((item) => ({ ...item })),
+      ignoredLegacyKeys: config.diagnostics.ignoredLegacyKeys.map((item) => ({ ...item })),
+      unknownKeys: config.diagnostics.unknownKeys.map((item) => ({ ...item })),
+      unsupportedLayers: [...config.diagnostics.unsupportedLayers],
+      unsupportedPolicy: config.diagnostics.unsupportedPolicy,
+      parseErrors: config.diagnostics.parseErrors.map((item) => ({ ...item })),
+    },
     capabilities: { ...input.capabilities, commands: input.capabilities.commands ?? false },
     health: {
       degraded: input.health.degraded,

@@ -725,7 +725,12 @@ test('C09 history/state 按 sessionId/projectId 过滤、无 query 兼容旧全�
     assert.match(source, /function readRewriteVersions\(projectId, trace, persistenceAllowed\) \{[\s\S]{0,180}trace === true \|\| persistenceAllowed === false\) return \[\]/);
     assert.match(source, /function writeRewriteVersions\(projectId, list, trace, persistenceAllowed\) \{[\s\S]{0,220}trace === true \|\| persistenceAllowed === false\) return;[\s\S]{0,500}list\.slice\(0, 5\)/);
     assert.match(source, /window\.localStorage\.getItem\(key\)/);
-    assert.match(source, /window\.localStorage\.setItem\(key, JSON\.stringify\(list\.slice\(0, 5\)\)\)/);
+    // C08 A-69：新写入为 {v:2,savedAt,items}（仍保留 list.slice(0,5) 上限），并带 clearedAt 标记键
+    assert.match(
+      source,
+      /window\.localStorage\.setItem\(key, JSON\.stringify\(\{ v: 2, savedAt, items: list\.slice\(0, 5\) \}\)\)/,
+    );
+    assert.match(source, /const REWRITE_VERSIONS_CLEARED_KEY = 'pe\.rewriteVersionsClearedAt';/);
     assert.equal(source.includes("localStorage.getItem('pe.rewriteVersions')"), false, '不读旧全局版本键');
     assert.match(source, /\/history\?sessionId=/);
     const loadResultsBlock = source.slice(

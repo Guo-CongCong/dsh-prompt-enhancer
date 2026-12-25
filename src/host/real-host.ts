@@ -147,6 +147,31 @@ function flushStatsOnUnmount(): void {
   writeStatsNow();
 }
 
+/**
+ * C08：清除全部插件文本时重置诊断计数并取消排队写盘，
+ * 避免清理完成后被旧计时器把 stats.json 重新写回。
+ */
+function resetStatsForCleanup(): void {
+  statsFlushPending = false;
+  if (statsFlushTimer) {
+    clearImmediate(statsFlushTimer);
+    statsFlushTimer = null;
+  }
+  Object.assign(stats, {
+    steps: 0,
+    rewritten: 0,
+    skipped: 0,
+    injected: 0,
+    injectedStep: null,
+    admittedKinds: [],
+    injectSkips: {},
+    intentDistribution: {},
+    repeats: 0,
+    lastReason: '',
+    updatedAt: '',
+  });
+}
+
 /** 只记 intent/tier/route 枚举，不记录用户原文；每次真实提交记一次。 */
 function recordIntentDistribution(result: EnhanceResult): void {
   const next = bumpIntentDistribution(
@@ -382,6 +407,8 @@ export function mountRealHost(options: RealHostOptions): RealHostReport {
       : null;
   const stateDir = options.stateDir ?? options.probeDir ?? envStateDir ?? null;
   statsDirOverride = stateDir;
+  // C08：清理诊断层时取消排队写盘并重置计数，避免旧内容回写 stats.json
+  disposers.push(runtime.registerDiagnosticsCleanup(() => resetStatsForCleanup()));
   const probeDir = options.probeDir ?? options.stateDir ?? envStateDir ?? join(homedir(), '.dsh', 'prompt-enhancer');
   // C07：当前观测到的宿主 sessionId；供 /state 与 /session/trace 绑定，不落盘
   let currentHostSessionId: string | undefined;
@@ -925,6 +952,16 @@ export function mountRealHost(options: RealHostOptions): RealHostReport {
       }),
       // 宿主模型服务：拿不到就降级为场景模板，不影响其余端点
       llm: llmService,
+      // C08：清理桥（仅接线，不改变预览路由/C07 语义）
+      cleanupBridge: {
+        getEpoch: () => runtime.cleanupEpoch,
+        setEpoch: (epoch: number) => runtime.setCleanupEpoch(epoch),
+        cleanupSession: () => runtime.clearTextSessionForCleanup(),
+        cleanupCloudCache: () => runtime.clearCloudCacheForCleanup(),
+        cleanupIdempotency: () => runtime.clearIdempotencyForCleanup(),
+        cleanupAudit: () => runtime.clearAuditForCleanup(),
+        cleanupDiagnostics: () => runtime.cleanupDiagnosticsForCleanup(),
+      },
     });
     if (previewRoute.mounted) {
       if (previewRoute.dispose) disposers.push(previewRoute.dispose);

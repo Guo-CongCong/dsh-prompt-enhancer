@@ -89,3 +89,56 @@ export class CloudCache implements DraftCache {
     this.epoch += 1;
   }
 }
+
+/**
+ * C08/A-69：cleanupEpoch 感知的 DraftCache 包装。
+ * 请求开始捕获 epoch；清理 bump 代际后，在途请求的 get/set 直接跳过，避免清后回填。
+ */
+export class CleanupEpochDraftCache implements DraftCache {
+  public skippedGets = 0;
+  public skippedSets = 0;
+
+  constructor(
+    private readonly inner: DraftCache,
+    private readonly getCurrentEpoch: () => number,
+    private readonly capturedEpoch: number,
+  ) {}
+
+  private stale(): boolean {
+    return this.getCurrentEpoch() !== this.capturedEpoch;
+  }
+
+  get(key: string): LocalDraft | undefined {
+    if (this.stale()) {
+      this.skippedGets += 1;
+      return undefined;
+    }
+    return this.inner.get(key);
+  }
+
+  set(key: string, draft: LocalDraft, meta?: { projectId?: string; sessionId?: string }): void {
+    if (this.stale()) {
+      this.skippedSets += 1;
+      return;
+    }
+    this.inner.set(key, draft, meta);
+  }
+
+  stats(): { skippedGets: number; skippedSets: number } {
+    return { skippedGets: this.skippedGets, skippedSets: this.skippedSets };
+  }
+}
+
+/** 仅当捕获代际仍为当前代际时调用 inner.set（供测试与清理路径复用）。 */
+export function setIfEpochCurrent(
+  cache: DraftCache,
+  key: string,
+  draft: LocalDraft,
+  meta: { projectId?: string; sessionId?: string } | undefined,
+  getCurrentEpoch: () => number,
+  capturedEpoch: number,
+): boolean {
+  if (getCurrentEpoch() !== capturedEpoch) return false;
+  cache.set(key, draft, meta);
+  return true;
+}

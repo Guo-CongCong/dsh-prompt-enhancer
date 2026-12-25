@@ -81,6 +81,15 @@ import {
   projectIdForCwd,
   sanitizeDiagnosticText,
 } from '../core/retention.js';
+import {
+  buildCleanupPreview,
+  CLEANUP_SCOPE,
+  deleteFileLayer,
+  readCleanupEpoch,
+  runCleanup,
+  type CleanupFault,
+  type CleanupReceipt,
+} from '../core/cleanup.js';
 import { baselineFor, baselineMatch, exactBaselineFor, latencyStats, latencyTargetP50 } from '../core/model-baseline.js';
 import {
   appendResult,
@@ -2795,6 +2804,9 @@ function finalizeRewrite(args: {
   projectId?: string;
   traced?: boolean;
   persistenceEnabled?: boolean;
+  /** C08：请求开始时捕获的清理代际；落盘/写内存前失配则跳过 */
+  cleanupEpoch?: number;
+  cleanupEpochCurrent?: (epoch: number | undefined) => boolean;
 }): Record<string, unknown> {
   const { prepared, finalOutcome, failure, poolAttempts, retryEvents, compression, underMinFailure, version, started, signal } = args;
   const retries = retryEvents?.length ?? 0;
@@ -2842,7 +2854,8 @@ function finalizeRewrite(args: {
   const finishedAt = new Date().toISOString();
   // 0.53.27 P0-1：响应与落盘记录都带同一份构建指纹
   const build = buildFingerprint();
-  const persistAllowed = args.persistenceEnabled !== false && args.traced !== true;
+  const cleanupStale = args.cleanupEpochCurrent ? !args.cleanupEpochCurrent(args.cleanupEpoch) : false;
+  const persistAllowed = args.persistenceEnabled !== false && args.traced !== true && !cleanupStale;
   if (persistAllowed) {
     args.setLastRewrite({
       provider: finalOutcome.provider ?? '',
@@ -2878,6 +2891,7 @@ function finalizeRewrite(args: {
   const resultId = `rw-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
   let persisted = false;
   let persistError: string | undefined;
+  let persistSkipped: string | undefined;
   let persistMax: number | undefined;
   let persistActual: number | undefined;
   if (
@@ -2888,7 +2902,10 @@ function finalizeRewrite(args: {
   ) {
     // 生成结束与落盘之间仍可能断开；落盘前再确认一次，取消的记录不进历史。
     if (isClientCancelled(signal)) throw new CancelledError();
-    if (!persistAllowed) {
+    if (cleanupStale) {
+      persistSkipped = 'cleanup_stale';
+      persistError = 'cleanup_stale';
+    } else if (!persistAllowed) {
       persistError = args.traced === true ? 'trace' : 'persistence_disabled';
     } else {
       const stored = appendResult(stateDir(), {
@@ -2935,6 +2952,7 @@ function finalizeRewrite(args: {
     ok: finalOutcome.provider !== 'none' && underMinFailure === undefined,
     id: resultId,
     persisted,
+    ...(persistSkipped ? { persistSkipped } : {}),
     ...(persistError ? { persistError } : {}),
     ...(persistError === 'result_too_large'
       ? {
@@ -3063,6 +3081,8 @@ async function executeRewrite(args: {
   projectId?: string;
   traced?: boolean;
   persistenceEnabled?: boolean;
+  cleanupEpoch?: number;
+  cleanupEpochCurrent?: (epoch: number | undefined) => boolean;
 }): Promise<Record<string, unknown>> {
   const startPolicy = args.policy();
   if (!startPolicy.allowed) throw new AccessDeniedError(startPolicy.reason);
@@ -3186,6 +3206,8 @@ async function executeRewrite(args: {
     projectId: args.projectId,
     traced: args.traced,
     persistenceEnabled: args.persistenceEnabled,
+    cleanupEpoch: args.cleanupEpoch,
+    cleanupEpochCurrent: args.cleanupEpochCurrent,
   });
 }
 
@@ -3199,6 +3221,21 @@ export interface PreviewStatsSnapshot {
   intentDistribution?: Record<string, number>;
   lastReason?: string;
   updatedAt?: string;
+}
+
+export interface CleanupRuntimeBridge {
+  getEpoch: () => number;
+  setEpoch: (epoch: number) => void;
+  /** 清 SessionStore/previews/lastResult 等会话内存层 */
+  cleanupSession: () => number;
+  /** 清 CloudCache 并 bump 代际 */
+  cleanupCloudCache: () => number;
+  /** 清幂等内存并删除 idempotency.json */
+  cleanupIdempotency: () => number;
+  /** 清审计 ring 并删除 audit.jsonl */
+  cleanupAudit: () => number;
+  /** 删除 stateDir 诊断文件并通知宿主重置内存统计 */
+  cleanupDiagnostics: () => number;
 }
 
 export interface PreviewRouteDeps {
@@ -3228,6 +3265,10 @@ export interface PreviewRouteDeps {
   projectId?: string;
   cwd?: string;
   invalidateCaches?: (reason: string, scope?: { sessionId?: string; projectId?: string }) => void;
+  /** C08：仅测试注入的逐层故障（不暴露配置/env/HTTP 开关） */
+  cleanupFaults?: CleanupFault[];
+  /** C08：清理桥（真实宿主把 runtime 的内存层清理方法接进来） */
+  cleanupBridge?: CleanupRuntimeBridge;
 }
 
 export interface PreviewRouteReport {
@@ -3341,6 +3382,27 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
   mountedStateDir =
     typeof injectedStateDir === 'string' && injectedStateDir.trim().length > 0 ? injectedStateDir.trim() : null;
   const traceRegistry = deps.trace ?? new SessionTraceRegistry();
+  // C08：清理代际由 stateDir/cleanup.json + runtime 桥共同恢复；marker 先写，逐层回执后更新。
+  let cleanupEpochValue = 0;
+  try {
+    const bridgeEpoch = Number(deps.cleanupBridge?.getEpoch?.() ?? 0) || 0;
+    const markerEpoch = mountedStateDir ? readCleanupEpoch(mountedStateDir) : 0;
+    cleanupEpochValue = Math.max(0, Math.floor(Math.max(bridgeEpoch, markerEpoch)));
+    deps.cleanupBridge?.setEpoch?.(cleanupEpochValue);
+  } catch {
+    cleanupEpochValue = 0;
+  }
+  const getCleanupEpoch = (): number => cleanupEpochValue;
+  const setCleanupEpoch = (epoch: number): void => {
+    cleanupEpochValue = Math.max(0, Math.floor(Number(epoch) || 0));
+    try {
+      deps.cleanupBridge?.setEpoch?.(cleanupEpochValue);
+    } catch {
+      // 桥接失败不影响清理回执
+    }
+  };
+  const isCleanupEpochCurrent = (captured: number | undefined): boolean =>
+    captured === undefined || captured === cleanupEpochValue;
   const resolveProjectId = (): string => {
     const explicit = typeof deps.projectId === 'string' ? deps.projectId.trim() : '';
     return explicit.length > 0 ? explicit : projectIdForCwd(deps.cwd ?? process.cwd());
@@ -3745,6 +3807,7 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
           hostSessionId: currentHost,
           persistenceEnabled,
           trace: traceInfo,
+          configDiagnostics: JSON.parse(JSON.stringify(config.diagnostics)) as ResolvedConfig['diagnostics'],
           stats: {
             steps: stats.steps ?? 0,
             injected: stats.injected ?? 0,
@@ -3858,6 +3921,7 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
           deny(res, 'preview', policy);
           return;
         }
+        const requestCleanupEpoch = getCleanupEpoch();
         try {
           const rawBody = await readJsonBody(req);
           const bodyGuard = validatePreviewBody(rawBody, config);
@@ -3876,7 +3940,8 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
           const id = `pv-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
           // C07/C09：无痕或关闭持久化时不写入进程内预览历史
           const traced = sessionId !== undefined && traceRegistry.isTraced(sessionId);
-          const persistAllowed = config.values.persistenceEnabled !== false && !traced;
+          const cleanupStale = !isCleanupEpochCurrent(requestCleanupEpoch);
+          const persistAllowed = config.values.persistenceEnabled !== false && !traced && !cleanupStale;
           if (persistAllowed) {
             remember({
               id,
@@ -3901,7 +3966,11 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
             view,
             ...payload,
             ...(traced ? { trace: true } : {}),
-            ...(persistAllowed ? {} : { persisted: false, persistError: traced ? 'trace' : 'persistence_disabled' }),
+            ...(cleanupStale
+              ? { persisted: false, persistSkipped: 'cleanup_stale' }
+              : persistAllowed
+                ? {}
+                : { persisted: false, persistError: traced ? 'trace' : 'persistence_disabled' }),
           });
         } catch (error) {
           if (error instanceof InputGuardError) {
@@ -3928,6 +3997,7 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
           return;
         }
         const started = Date.now();
+        const requestCleanupEpoch = getCleanupEpoch();
         try {
           const rawBody = await readJsonBody(req);
           const bodyGuard = validateConstraintsBody(rawBody, config);
@@ -3954,7 +4024,8 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
           const at = new Date().toISOString();
           const projectId = resolveProjectId();
           const traced = sessionId !== undefined && traceRegistry.isTraced(sessionId);
-          const persistAllowed = config.values.persistenceEnabled !== false && !traced;
+          const cleanupStale = !isCleanupEpochCurrent(requestCleanupEpoch);
+          const persistAllowed = config.values.persistenceEnabled !== false && !traced && !cleanupStale;
           if (persistAllowed) {
             remember({
               id,
@@ -3973,7 +4044,7 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
           const fingerprintVersion = buildFingerprint().version;
           let stored: { ok: boolean; error?: string; code?: string; max?: number; actual?: number } = {
             ok: false,
-            error: traced ? 'trace' : 'persistence_disabled',
+            error: cleanupStale ? 'cleanup_stale' : traced ? 'trace' : 'persistence_disabled',
           };
           if (persistAllowed) {
             stored = appendResult(stateDir(), {
@@ -4038,7 +4109,11 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
             language: pack.language,
             durationMs,
             persisted: stored.ok,
-            ...(stored.ok ? {} : { persistError: traced ? 'trace' : !persistAllowed ? 'persistence_disabled' : stored.error }),
+            ...(stored.ok
+              ? {}
+              : cleanupStale
+                ? { persisted: false, persistSkipped: 'cleanup_stale', persistError: 'cleanup_stale' }
+                : { persistError: traced ? 'trace' : !persistAllowed ? 'persistence_disabled' : stored.error }),
             ...(traced ? { trace: true } : {}),
           });
         } catch (error) {
@@ -4186,6 +4261,7 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
           return;
         }
         if (parts.length === 2 && parts[0].length > 0 && parts[1] === 'applied' && method === 'POST') {
+          const requestCleanupEpoch = getCleanupEpoch();
           // 空 body / 非法 body 维持 0.21 之后的一键写入语义（true）；显式 false 才撤销。
           let applied = true;
           try {
@@ -4194,6 +4270,16 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
             else if (body.applied === true) applied = true;
           } catch {
             // 旧客户端可能不带 body；不能因为解析失败把“已写入”改成撤销。
+          }
+          if (!isCleanupEpochCurrent(requestCleanupEpoch)) {
+            json(res, 200, {
+              ok: false,
+              error: 'cleanup_stale',
+              code: 'cleanup_stale',
+              persisted: false,
+              persistSkipped: 'cleanup_stale',
+            });
+            return;
           }
           const marked = markResultApplied(stateDir(), parts[0], applied);
           if (!marked.ok) {
@@ -4220,6 +4306,7 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
           json(res, 405, { ok: false, error: 'method not allowed' });
           return;
         }
+        const requestCleanupEpoch = getCleanupEpoch();
         try {
           const body = await readJsonBody(req);
           const verdict = body.verdict === 'up' || body.verdict === 'down' ? body.verdict : null;
@@ -4228,8 +4315,12 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
             return;
           }
           const sessionId = typeof body.sessionId === 'string' ? body.sessionId.trim() : '';
-          // C07：无痕或关闭持久化时不追加 feedback.jsonl
-          const persisted = config.values.persistenceEnabled !== false && !(sessionId.length > 0 && traceRegistry.isTraced(sessionId));
+          const cleanupStale = !isCleanupEpochCurrent(requestCleanupEpoch);
+          // C07：无痕或关闭持久化时不追加 feedback.jsonl；C08：清理代际失配跳过
+          const persisted =
+            config.values.persistenceEnabled !== false &&
+            !cleanupStale &&
+            !(sessionId.length > 0 && traceRegistry.isTraced(sessionId));
           if (persisted) {
             appendFeedback({
               verdict,
@@ -4242,7 +4333,12 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
             if (verdict === 'up') feedbackCounts.up += 1;
             else feedbackCounts.down += 1;
           }
-          json(res, 200, { ok: true, ...(persisted ? {} : { skipped: true, persisted: false }), feedback: feedbackSnapshot() });
+          json(res, 200, {
+            ok: true,
+            ...(persisted ? {} : { skipped: true, persisted: false }),
+            ...(cleanupStale ? { persistSkipped: 'cleanup_stale' } : {}),
+            feedback: feedbackSnapshot(),
+          });
         } catch (error) {
           json(res, 200, { ok: false, error: (error as Error)?.message ?? 'feedback_failed' });
         }
@@ -4304,6 +4400,7 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
       signal: AbortSignal;
       sink: RewriteSink;
       started: number;
+      cleanupEpoch?: number;
     }): Promise<Record<string, unknown>> => {
       const body = args.body;
       const sessionId =
@@ -4314,7 +4411,8 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
       const projectId = resolveProjectId();
       const traced = sessionId.length > 0 && traceRegistry.isTraced(sessionId);
       const persistenceEnabled = config.values.persistenceEnabled !== false;
-      const persistAllowed = persistenceEnabled && !traced;
+      const cleanupStaleAtStart = !isCleanupEpochCurrent(args.cleanupEpoch);
+      const persistAllowed = persistenceEnabled && !traced && !cleanupStaleAtStart;
       let idemKey = '';
       // C07：无痕或关闭持久化时不读不写幂等表（内存+落盘），也不消费去重
       if (persistAllowed && (requestId.length > 0 || sessionId.length > 0)) {
@@ -4367,13 +4465,19 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
           projectId,
           traced,
           persistenceEnabled,
+          cleanupEpoch: args.cleanupEpoch,
+          cleanupEpochCurrent: isCleanupEpochCurrent,
         });
+      if (cleanupStaleAtStart) {
+        const stalePayload = await execute();
+        return { ...stalePayload, persisted: false, persistSkipped: 'cleanup_stale', persistError: 'cleanup_stale' };
+      }
       if (idemKey.length === 0) return execute();
 
       let entry: RewriteIdemEntry;
       const promise = execute()
         .then((payload) => {
-          if (payload && payload.stale === true) {
+          if (payload && (payload.stale === true || !isCleanupEpochCurrent(args.cleanupEpoch))) {
             removeRewriteIdem(idemKey);
             return payload;
           }
@@ -4454,6 +4558,135 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
       return summary;
     };
 
+    // ---------- C08：清除全部插件文本（范围预览 + 逐层回执） ----------
+    const cleanupDiagnosticFiles = [
+      'stats.json',
+      'client-probe.json',
+      'model-health.json',
+      'mount.json',
+      'real-host-error.json',
+      'apply-error.json',
+    ];
+    const cleanupProbeDir =
+      typeof deps.probeDir === 'string' && deps.probeDir.trim().length > 0 ? deps.probeDir.trim() : null;
+    const deleteDiagnosticsFilesIn = (dir: string): number => {
+      let removed = 0;
+      for (const file of cleanupDiagnosticFiles) removed += deleteFileLayer(join(dir, file));
+      return removed;
+    };
+    const offCleanup = webServer.register({
+      kind: 'exact',
+      path: `${PREVIEW_ROUTE_PREFIX}/cleanup`,
+      handler: async (req, res) => {
+        const method = (req.method ?? 'GET').toUpperCase();
+        if (method === 'GET') {
+          json(res, 200, buildCleanupPreview(getCleanupEpoch()));
+          return;
+        }
+        if (method !== 'POST') {
+          json(res, 405, { ok: false, error: 'method not allowed' });
+          return;
+        }
+        let body: Record<string, unknown>;
+        try {
+          const raw = await readJsonBody(req);
+          if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+            json(res, 200, { ok: false, error: 'invalid_field', code: 'invalid_field', field: 'body' });
+            return;
+          }
+          body = raw as Record<string, unknown>;
+        } catch {
+          json(res, 200, { ok: false, error: 'invalid_field', code: 'invalid_field', field: 'body' });
+          return;
+        }
+        if (body.scope !== CLEANUP_SCOPE) {
+          json(res, 200, { ok: false, error: 'invalid_field', code: 'invalid_field', field: 'scope' });
+          return;
+        }
+        if (body.confirm !== true) {
+          json(res, 200, { ok: false, error: 'invalid_field', code: 'invalid_field', field: 'confirm' });
+          return;
+        }
+        const actions = {
+          results: (): number => {
+            const cleared = clearResults(stateDir());
+            if (!cleared.ok) {
+              throw Object.assign(new Error('results_clear_failed'), {
+                code: cleared.errorCode ?? 'EACCES',
+              });
+            }
+            return cleared.removed ?? 0;
+          },
+          history: (): number => {
+            const removed = history.length;
+            history.length = 0;
+            let cleared = removed;
+            if (lastRewrite !== undefined) {
+              lastRewrite = undefined;
+              cleared += 1;
+            }
+            if (lastFailure !== undefined) {
+              lastFailure = undefined;
+              cleared += 1;
+            }
+            return cleared;
+          },
+          session: (): number => {
+            let removed = 0;
+            try {
+              removed += deps.cleanupBridge?.cleanupSession?.() ?? 0;
+            } catch {
+              // 会话内存层仍继续清本路由内的表
+            }
+            removed += rewriteIdem.size;
+            rewriteIdem.clear();
+            rewriteIdemBySession.clear();
+            // 保留 generation/sessionEpoch 计数：在途请求由 cleanup epoch 判定 stale 并跳过落盘，
+            // 避免提前返回 legacy stale 载荷而丢失 persisted/persistSkipped 回执字段。
+            return removed;
+          },
+          cloudCache: (): number => {
+            clearModelListCache();
+            return deps.cleanupBridge?.cleanupCloudCache?.() ?? 0;
+          },
+          idempotency: (): number => {
+            if (deps.cleanupBridge?.cleanupIdempotency) return deps.cleanupBridge.cleanupIdempotency();
+            return deleteFileLayer(join(stateDir(), 'idempotency.json'));
+          },
+          feedback: (): number => {
+            const removed = deleteFileLayer(join(stateDir(), 'feedback.jsonl'));
+            feedbackCounts = { up: 0, down: 0 };
+            return removed;
+          },
+          audit: (): number => {
+            if (deps.cleanupBridge?.cleanupAudit) return deps.cleanupBridge.cleanupAudit();
+            return deleteFileLayer(join(stateDir(), 'audit.jsonl'));
+          },
+          diagnostics: (): number => {
+            let removed = 0;
+            if (deps.cleanupBridge?.cleanupDiagnostics) {
+              removed += deps.cleanupBridge.cleanupDiagnostics();
+            } else {
+              removed += deleteDiagnosticsFilesIn(stateDir());
+            }
+            if (cleanupProbeDir && cleanupProbeDir !== stateDir()) {
+              removed += deleteDiagnosticsFilesIn(cleanupProbeDir);
+            }
+            return removed;
+          },
+        };
+        const receipt: CleanupReceipt = runCleanup({
+          stateDir: stateDir(),
+          currentEpoch: getCleanupEpoch(),
+          faults: deps.cleanupFaults,
+          actions,
+          applyEpoch: setCleanupEpoch,
+        });
+        json(res, 200, receipt);
+      },
+    });
+    disposers.push(offCleanup);
+
     const offSessionClose = webServer.register({
       kind: 'exact',
       path: `${PREVIEW_ROUTE_PREFIX}/session/close`,
@@ -4511,6 +4744,7 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
           return;
         }
         const started = Date.now();
+        const requestCleanupEpoch = getCleanupEpoch();
         const clientAbort = new AbortController();
         // 只认 res 的 close，且必须还没正常结束；req.close 在 body 读完就会触发，不能当取消。
         const onClose = () => {
@@ -4530,6 +4764,7 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
             signal: clientAbort.signal,
             sink: SILENT_SINK,
             started,
+            cleanupEpoch: requestCleanupEpoch,
           });
           json(res, 200, payload);
         } catch (error) {
@@ -4591,6 +4826,7 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
           return policy.allowed && policy.revision === entryRevision;
         };
         const started = Date.now();
+        const requestCleanupEpoch = getCleanupEpoch();
         const clientAbort = new AbortController();
         const onClose = () => {
           if (!res.writableEnded) clientAbort.abort(new CancelledError());
@@ -4634,6 +4870,7 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
             signal: clientAbort.signal,
             sink,
             started,
+            cleanupEpoch: requestCleanupEpoch,
           });
           // 取消：不写 done、不落盘（finalize 内部已再确认一次）
           if (isClientCancelled(clientAbort.signal)) return;

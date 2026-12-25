@@ -50,7 +50,8 @@ import {
   type SubmitBinding,
 } from './host/adapter.js';
 import { SessionStore, IdempotencyStore } from './runtime/store.js';
-import { CloudCache } from './runtime/cache.js';
+import { CleanupEpochDraftCache, CloudCache } from './runtime/cache.js';
+import { deleteFileLayer, readCleanupEpoch } from './core/cleanup.js';
 import { diffLines } from './core/diff.js';
 import { detectProjectContext } from './runtime/context.js';
 import { mountRealHost, type RealHostContextLike } from './host/real-host.js';
@@ -165,6 +166,8 @@ export class PromptEnhancerRuntime {
   private policyRevision = 0;
   private readonly policyListeners = new Set<(policy: EffectiveAccessPolicy) => void>();
   private readonly sessionCleanupListeners = new Set<(sessionId: string) => Record<string, number> | void>();
+  private readonly diagnosticsCleanupListeners = new Set<() => void>();
+  private currentCleanupEpoch: number;
 
   constructor(options: PromptEnhancerRuntimeOptions) {
     this.ctx = options.ctx;
@@ -181,6 +184,7 @@ export class PromptEnhancerRuntime {
     const stateDir = options.stateDir ?? join(homedir(), '.dsh', 'prompt-enhancer');
     this.stateDir = stateDir;
     this.projectId = projectIdForCwd(this.cwd);
+    this.currentCleanupEpoch = readCleanupEpoch(stateDir);
     this.idem = new IdempotencyStore({
       enabled: this.config.values.persistenceEnabled,
       path: this.config.values.persistencePath ?? join(stateDir, 'idempotency.json'),
@@ -332,6 +336,89 @@ export class PromptEnhancerRuntime {
     return this.cache.epoch;
   }
 
+  /** C08：当前清理代际；重启/重挂同一 stateDir 时从 cleanup.json 恢复。 */
+  get cleanupEpoch(): number {
+    return this.currentCleanupEpoch;
+  }
+
+  setCleanupEpoch(epoch: number): void {
+    this.currentCleanupEpoch = Math.max(0, Math.floor(Number(epoch) || 0));
+  }
+
+  isCleanupEpochCurrent(epoch: number | undefined): boolean {
+    return epoch === undefined || epoch === this.currentCleanupEpoch;
+  }
+
+  /** C08：清理桥—会话内存层（SessionStore/previews/lastResult）。 */
+  clearTextSessionForCleanup(): number {
+    const snapshots = this.store.sessionCount();
+    this.store.clear();
+    const previews = this.previews.size;
+    this.previews.clear();
+    const last = this.lastResultValue ? 1 : 0;
+    this.lastResultValue = undefined;
+    this.contextCache = null;
+    return snapshots + previews + last;
+  }
+
+  /** C08：清理桥—CloudCache 清空并 bump epoch。 */
+  clearCloudCacheForCleanup(): number {
+    const size = this.cache.stats().size;
+    this.cache.clear();
+    return size;
+  }
+
+  /** C08：清理桥—清空幂等内存并删除 idempotency.json；删除失败抛出带 code 的错误。 */
+  clearIdempotencyForCleanup(): number {
+    const result = this.idem.clear();
+    if (result.errorCode) {
+      throw Object.assign(new Error('idempotency_cleanup_failed'), { code: result.errorCode });
+    }
+    return result.removed;
+  }
+
+  /** C08：清理桥—清空审计 ring 并删除 audit.jsonl。 */
+  clearAuditForCleanup(): number {
+    const result = this.audit.clear();
+    if (result.errorCode) {
+      throw Object.assign(new Error('audit_cleanup_failed'), { code: result.errorCode });
+    }
+    return result.removed;
+  }
+
+  /** C08：清理桥—删除诊断文件并通知真实宿主重置内存计数。 */
+  cleanupDiagnosticsForCleanup(): number {
+    const files = [
+      'stats.json',
+      'client-probe.json',
+      'model-health.json',
+      'mount.json',
+      'real-host-error.json',
+      'apply-error.json',
+    ];
+    let removed = 0;
+    for (const file of files) removed += deleteFileLayer(join(this.stateDir, file));
+    for (const listener of [...this.diagnosticsCleanupListeners]) {
+      try {
+        listener();
+      } catch {
+        // 诊断重置失败不影响清理回执
+      }
+    }
+    return removed;
+  }
+
+  registerDiagnosticsCleanup(listener: () => void): () => void {
+    this.diagnosticsCleanupListeners.add(listener);
+    return () => {
+      this.diagnosticsCleanupListeners.delete(listener);
+    };
+  }
+
+  cloudCacheStats(): { size: number; hits: number; misses: number; epoch: number; schema: number } {
+    return this.cache.stats();
+  }
+
   /** C06：真实宿主注册按会话清理钩子（去重/recentNotices），closeSession 时统一调用。 */
   registerSessionCleanup(listener: (sessionId: string) => Record<string, number> | void): () => void {
     this.sessionCleanupListeners.add(listener);
@@ -419,6 +506,8 @@ export class PromptEnhancerRuntime {
     const tier = input.tier ?? this.activeTier;
     const sessionId = input.sessionId || 'unknown-session';
     const turnId = input.turnId || `auto-${++this.turnCounter}`;
+    const requestCleanupEpoch = this.cleanupEpoch;
+    const epochCurrent = (): boolean => this.isCleanupEpochCurrent(requestCleanupEpoch);
     // 显式配置优先；默认 preview 在宿主没有面板/命令入口时退回自动，避免提案无处确认
     const modeExplicit = this.config.sources.interactionMode !== undefined;
     const shouldApply =
@@ -452,7 +541,7 @@ export class PromptEnhancerRuntime {
         durationMs: 0,
         reasonCode: 'disabled',
       };
-      this.lastResultValue = traced ? undefined : result;
+      this.lastResultValue = traced || !epochCurrent() ? undefined : result;
       this.logAccessDenied('submit', policy);
       return { text, result, applied: false };
     };
@@ -507,8 +596,10 @@ export class PromptEnhancerRuntime {
         durationMs: 0,
         reasonCode: reason,
       };
-      this.lastResultValue = traced ? undefined : result;
-      if (persistAllowed) {
+      const staleNow = !epochCurrent();
+      this.lastResultValue = traced || staleNow ? undefined : result;
+      const skippedResult = staleNow ? { ...result, persisted: false, persistSkipped: 'cleanup_stale' } : result;
+      if (persistAllowed && !staleNow) {
         this.store.record({
           sessionId,
           turnId,
@@ -524,7 +615,7 @@ export class PromptEnhancerRuntime {
           reasonCode: reason,
         });
       }
-      return { text, result, applied: false };
+      return { text, result: skippedResult, applied: false };
     };
 
     try {
@@ -559,6 +650,7 @@ export class PromptEnhancerRuntime {
         providerFingerprint,
         trace: traced,
         persistenceAllowed: persistAllowed,
+        cleanupEpoch: requestCleanupEpoch,
         policy: {
           // C04：宿主模型推理必须显式 channel.hostModel，再叠加既有敏感/路由门控
           cloudAllowed: startPolicy.channels.hostModel,
@@ -580,7 +672,7 @@ export class PromptEnhancerRuntime {
           totalMs: Math.max(3000, this.config.values.cloudTimeoutMs + 500),
           ...this.budgets,
         },
-        cache: this.cache,
+        cache: new CleanupEpochDraftCache(this.cache, () => this.cleanupEpoch, requestCleanupEpoch),
         deepAvailable: Boolean(resolveService<SystemPromptService>(this.ctx, 'systemPrompt')),
       });
 
@@ -591,21 +683,25 @@ export class PromptEnhancerRuntime {
       }
 
       if (result.status === 'success' && result.enhancedText && result.enhancedText.trim().length > 0) {
+        const staleAfterPipeline = !epochCurrent();
         if (shouldApply) {
-          if (persistAllowed) this.previews.delete(sessionId);
-          if (!traced) this.lastResultValue = result;
+          if (persistAllowed && !staleAfterPipeline) this.previews.delete(sessionId);
+          if (!traced && !staleAfterPipeline) this.lastResultValue = result;
           else this.lastResultValue = undefined;
+          if (staleAfterPipeline) result = { ...result, persisted: false, persistSkipped: 'cleanup_stale' };
           this.afterResult(request, result);
-          if (persistAllowed && key) this.idem.add(key);
-          return { text: result.enhancedText, result, applied: true };
+          if (persistAllowed && key && !staleAfterPipeline) this.idem.add(key);
+          return { text: result.enhancedText ?? text, result, applied: true };
         }
         // 预览模式：先出提案，不改写本轮文本；确认后再由宿主提交
-        if (persistAllowed) this.storePreview(request, result);
+        if (persistAllowed && !staleAfterPipeline) this.storePreview(request, result);
         result = { ...result, status: 'preview' };
       }
 
-      if (!traced) this.lastResultValue = result;
+      const staleFinal = !epochCurrent();
+      if (!traced && !staleFinal) this.lastResultValue = result;
       else this.lastResultValue = undefined;
+      if (staleFinal) result = { ...result, persisted: false, persistSkipped: 'cleanup_stale' };
       this.afterResult(request, result);
       return { text, result, applied: false };
     } catch {
@@ -619,11 +715,12 @@ export class PromptEnhancerRuntime {
         durationMs: 0,
         reasonCode: 'internal_error',
       };
-      this.lastResultValue = traced ? undefined : result;
-      if (!traced) {
+      const staleCatch = !epochCurrent();
+      this.lastResultValue = traced || staleCatch ? undefined : result;
+      if (!traced && !staleCatch) {
         this.audit.record({ sessionId, tier, status: result.status, durationMs: 0, changeCount: 0 });
       }
-      return { text, result, applied: false };
+      return { text, result: staleCatch ? { ...result, persisted: false, persistSkipped: 'cleanup_stale' } : result, applied: false };
     }
   }
 
@@ -852,9 +949,11 @@ export class PromptEnhancerRuntime {
   private afterResult(request: EnhanceRequest, result: EnhanceResult): void {
     this.recordMetrics(result);
     const traced = request.trace === true || this.traceRegistry.isTraced(request.sessionId);
+    const cleanupStale = !this.isCleanupEpochCurrent(request.cleanupEpoch);
     // C07：persistence=false 下 audit 仍由 telemetry.enabled 控制；无痕会话一律不写 audit。
     const auditable =
       !traced &&
+      !cleanupStale &&
       (result.status === 'success' || result.status === 'preview' || result.status === 'degraded' || result.status === 'failed');
     const record = auditable
       ? this.audit.record({
@@ -866,7 +965,7 @@ export class PromptEnhancerRuntime {
         })
       : null;
 
-    const persistAllowed = this.config.values.persistenceEnabled && !traced;
+    const persistAllowed = this.config.values.persistenceEnabled && !traced && !cleanupStale;
     if (!persistAllowed) {
       if (this.profile === 'headless') {
         this.stdout(
