@@ -288,3 +288,76 @@ test('C02 上限淘汰（200 条/会话、16 条 notice、32 会话）与 closeS
     env.dispose();
   }
 });
+
+test('C02 auto 模式 inbox 静默：不写 stats.json、不记 inject 拒绝日志；切到 inject 后保持原拒绝/注入行为', async () => {
+  const env = mountInjectEnv('auto-silent');
+  const originalWrite = fs.writeFileSync;
+  const originalMkdir = fs.mkdirSync;
+  let statsWrites = 0;
+  const wrappedWrite = ((...args: Parameters<typeof fs.writeFileSync>) => {
+    if (String(args[0]).endsWith('stats.json')) statsWrites += 1;
+    return originalWrite.apply(fs, args);
+  }) as typeof fs.writeFileSync;
+  const wrappedMkdir = ((...args: Parameters<typeof fs.mkdirSync>) => originalMkdir.apply(fs, args)) as typeof fs.mkdirSync;
+  const flushImmediate = () => new Promise<void>((resolve) => setImmediate(resolve));
+  try {
+    (fs as any).writeFileSync = wrappedWrite;
+    (fs as any).mkdirSync = wrappedMkdir;
+    syncBuiltinESMExports();
+    const injected: unknown[] = [];
+    const agent = makeAgent(injected);
+    const statsPath = join(env.dir, 'stats.json');
+    const deniedLines = () => env.logs.filter((line) => line.includes('access denied entry=inject')).length;
+
+    // 1) 默认 auto + runtime 开启：push + await setImmediate 后无注入、无统计写盘
+    assert.equal(env.config.values.interactionMode, 'auto');
+    assert.equal(
+      pushInbox(env, { sessionId: 'auto-sess', agent, message: userMessage('auto-1', SAMPLE_WRITING) }),
+      undefined,
+    );
+    await flushImmediate();
+    assert.equal(injected.length, 0, 'auto 模式不得注入');
+    assert.equal(fs.existsSync(statsPath), false, 'auto 模式不得在临时 stateDir 生成 stats.json');
+    assert.equal(statsWrites, 0, 'auto 模式不得触发 stats.json 异步写盘');
+    assert.equal(deniedLines(), 0, 'auto 模式不得记录 inject 拒绝日志');
+
+    // 2) auto + runtime 关闭：仍静默，不记 access denied entry=inject，不写统计
+    env.runtime.setEnabled(false);
+    pushInbox(env, { sessionId: 'auto-sess', agent, message: userMessage('auto-2', SAMPLE_WRITING) });
+    await flushImmediate();
+    assert.equal(injected.length, 0, 'auto 关闭态不得注入');
+    assert.equal(deniedLines(), 0, 'auto 关闭态不得记录 access denied entry=inject');
+    assert.equal(statsWrites, 0, 'auto 关闭态不得触发 stats.json 写盘');
+    assert.equal(fs.existsSync(statsPath), false, 'auto 关闭态不得生成 stats.json');
+
+    // 3) 切到 inject 且关闭：按原行为拒绝、记日志、不注入
+    env.config.values.interactionMode = 'inject';
+    pushInbox(env, { sessionId: 'auto-sess', agent, message: userMessage('auto-2', SAMPLE_WRITING) });
+    assert.equal(injected.length, 0, 'inject+关闭态不得注入');
+    assert.ok(env.logs.some((line) => line.includes('access denied entry=inject reason=runtime_off')));
+    await flushImmediate();
+
+    // 4) inject 且开启：按原行为注入并异步落盘统计
+    env.runtime.setEnabled(true);
+    pushInbox(env, { sessionId: 'auto-sess', agent, message: userMessage('auto-2', SAMPLE_WRITING) });
+    assert.equal(injected.length, 1, 'inject+开启态应注入一条 notice');
+    await flushImmediate();
+    assert.ok(statsWrites >= 1, 'inject 模式统计仍应触发 stats.json 写盘');
+
+    // 5) 切回 auto：再次静默，不新增注入、拒绝日志或统计写盘
+    const writesAfterInject = statsWrites;
+    const deniedAfterInject = deniedLines();
+    env.config.values.interactionMode = 'auto';
+    pushInbox(env, { sessionId: 'auto-sess', agent, message: userMessage('auto-3', SAMPLE_WRITING) });
+    await flushImmediate();
+    assert.equal(injected.length, 1, '切回 auto 后不得继续注入');
+    assert.equal(statsWrites, writesAfterInject, '切回 auto 后不得新增 stats.json 写盘');
+    assert.equal(deniedLines(), deniedAfterInject, '切回 auto 后不得新增 inject 拒绝日志');
+    assert.equal(fs.existsSync(statsPath), false, '临时 stateDir 始终不生成 stats.json');
+  } finally {
+    (fs as any).writeFileSync = originalWrite;
+    (fs as any).mkdirSync = originalMkdir;
+    syncBuiltinESMExports();
+    env.dispose();
+  }
+});

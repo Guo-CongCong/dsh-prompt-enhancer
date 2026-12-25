@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { Readable } from 'node:stream';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { resolveConfig } from '../src/config.js';
@@ -91,6 +91,36 @@ async function call(
     body = {};
   }
   return { status: res.out.status, raw, body, res };
+}
+
+async function callRaw(
+  server: ReturnType<typeof makeWebServer>,
+  method: string,
+  path: string,
+  rawBody: string,
+): Promise<{ status: number; raw: string; body: any; res: ReturnType<typeof makeRes> }> {
+  const url = `${PREVIEW_ROUTE_PREFIX}${path}`;
+  const handler = server.routes.get(url);
+  assert.ok(handler, `route not mounted: ${method} ${url}`);
+  const res = makeRes();
+  const req = Object.assign(Readable.from([Buffer.from(rawBody, 'utf8')]), { method, url });
+  await handler(req, res);
+  const raw = res.out.body;
+  let body: any = {};
+  try {
+    body = raw.trim().length > 0 ? JSON.parse(raw) : {};
+  } catch {
+    body = {};
+  }
+  return { status: res.out.status, raw, body, res };
+}
+
+function dirSnapshot(dir: string): string[] {
+  try {
+    return readdirSync(dir).sort();
+  } catch {
+    return [];
+  }
 }
 
 function streamEvents(raw: string): Array<Record<string, any>> {
@@ -790,6 +820,176 @@ test('C03 underMin 重试追加约束前复检：超限时不发起第二次模�
     assert.equal(res.body.underMinRetry?.attempted, true);
     assert.equal(res.body.underMinRetry?.secondHanzi, null, '未重试时 secondHanzi 为 null');
     assert.equal(res.body.persisted, false, 'underMin 失败不落库');
+  } finally {
+    globalThis.fetch = originalFetch;
+    env.cleanup();
+  }
+});
+
+test('C03 D1 语法非法/截断 JSON 请求体四入口统一 invalid_field/body，不回显哨兵或原始片段，0 模型/0 外连/0 记录', async () => {
+  const originalFetch = globalThis.fetch;
+  let fetchCalls = 0;
+  let hostCalls = 0;
+  globalThis.fetch = (async () => {
+    fetchCalls += 1;
+    throw new Error('不应发起外连');
+  }) as unknown as typeof fetch;
+  const env = mountRoute({
+    llm: {
+      listProviders: () => ['host-provider'],
+      complete: async () => {
+        hostCalls += 1;
+        return { text: '不该调用' };
+      },
+      stream: async function* () {
+        hostCalls += 1;
+        yield { type: 'text-delta', text: '不该调用' };
+      },
+    },
+  });
+  try {
+    const resultsBefore = (await call(env.server, 'GET', '/results')).body.total;
+    const historyBefore = (await call(env.server, 'GET', '/history')).body.items.length;
+    const filesBefore = dirSnapshot(env.dir);
+    const sentinel = 'ORDINARY_SENTINEL_BODY_9f3';
+    const malformedBodies = [
+      // 完全非 JSON：Node SyntaxError.message 原本会把开头片段回显进响应
+      `${sentinel} ${SECRET} 这不是 JSON`,
+      // 截断 JSON：包含普通标记与 sk- 形态敏感串，未闭合
+      `{"text":"${sentinel}-trunc ${SECRET}"`,
+    ];
+    const entries = ['preview', 'constraints', 'rewrite', 'rewrite/stream'] as const;
+    for (const rawBody of malformedBodies) {
+      for (const entry of entries) {
+        const res = await callRaw(env.server, 'POST', `/${entry}`, rawBody);
+        if (entry === 'rewrite/stream') {
+          const events = streamEvents(res.raw);
+          const errors = events.filter((event) => event.type === 'error');
+          assert.equal(errors.length, 1, `${entry} 应有且仅有一个 error 事件`);
+          const errorEvent = errors[0]!;
+          assert.equal(errorEvent.code, 'invalid_field');
+          assert.equal(errorEvent.field, 'body');
+          assert.equal(errorEvent.reason, 'invalid_field');
+          assert.equal(errorEvent.message, 'invalid_field');
+          assert.equal(errorEvent.failure ?? null, null);
+          assert.equal(events.some((event) => event.type === 'done'), false);
+          assert.equal(res.res.writableEnded, true, `${entry} 必须 end`);
+          assert.ok(res.res.out.ops.lastIndexOf('write') < res.res.out.ops.lastIndexOf('end'), `${entry} 先 error 再 end`);
+        } else {
+          assert.equal(res.body.ok, false, `${entry} ok`);
+          assert.equal(res.body.code, 'invalid_field', `${entry} code`);
+          assert.equal(res.body.error, 'invalid_field', `${entry} error`);
+          assert.equal(res.body.reason, 'invalid_field', `${entry} reason`);
+          assert.equal(res.body.field, 'body', `${entry} field`);
+        }
+        for (const forbidden of [sentinel, SECRET, 'Unexpected', 'is not valid JSON', 'not valid JSON']) {
+          assert.equal(res.raw.includes(forbidden), false, `${entry} 响应不得回显 ${forbidden}`);
+        }
+      }
+    }
+    assert.equal(hostCalls, 0, 'malformed 请求 0 宿主模型调用');
+    assert.equal(fetchCalls, 0, 'malformed 请求 0 外连');
+    assert.equal((await call(env.server, 'GET', '/results')).body.total, resultsBefore, 'malformed 不写 results');
+    assert.equal((await call(env.server, 'GET', '/history')).body.items.length, historyBefore, 'malformed 不写 history');
+    assert.deepEqual(dirSnapshot(env.dir), filesBefore, 'malformed 不落盘');
+    const state = await call(env.server, 'GET', '/state');
+    assert.equal(state.body.lastRewrite ?? null, null, 'malformed 不更新 lastRewrite');
+    assert.equal(state.body.lastFailure ?? null, null, 'malformed 不更新 lastFailure');
+    for (const entry of entries) {
+      const blocked = env.blocked.filter((item) => item.entry === entry);
+      assert.ok(blocked.length >= 1, `onInputBlocked 应记录 ${entry}`);
+      assert.equal(blocked[0]!.issue.code, 'invalid_field');
+      assert.equal(blocked[0]!.issue.field, 'body');
+      const serialized = JSON.stringify(blocked);
+      assert.equal(serialized.includes(sentinel), false, 'blocked 日志不含哨兵原文');
+      assert.equal(serialized.includes(SECRET), false, 'blocked 日志不含敏感原文');
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+    env.cleanup();
+  }
+});
+
+test('C03 D1 超过 64KiB 请求体四入口统一 field_too_long/body（max/actual 正确，不泄露内容），0 模型/0 外连/0 记录', async () => {
+  const originalFetch = globalThis.fetch;
+  let fetchCalls = 0;
+  let hostCalls = 0;
+  globalThis.fetch = (async () => {
+    fetchCalls += 1;
+    throw new Error('不应发起外连');
+  }) as unknown as typeof fetch;
+  const env = mountRoute({
+    llm: {
+      listProviders: () => ['host-provider'],
+      complete: async () => {
+        hostCalls += 1;
+        return { text: '不该调用' };
+      },
+      stream: async function* () {
+        hostCalls += 1;
+        yield { type: 'text-delta', text: '不该调用' };
+      },
+    },
+  });
+  try {
+    const resultsBefore = (await call(env.server, 'GET', '/results')).body.total;
+    const historyBefore = (await call(env.server, 'GET', '/history')).body.items.length;
+    const filesBefore = dirSnapshot(env.dir);
+    const BODY_LIMIT = 64 * 1024;
+    const marker = 'ORDINARY_OVERSIZE_SENTINEL_7c1';
+    const rawBody = `{"text":"${'a'.repeat(BODY_LIMIT)}${marker} ${SECRET}"}`;
+    const byteLength = Buffer.byteLength(rawBody, 'utf8');
+    assert.ok(byteLength > BODY_LIMIT, `请求体应超过 64KiB（实际 ${byteLength}）`);
+    const entries = ['preview', 'constraints', 'rewrite', 'rewrite/stream'] as const;
+    for (const entry of entries) {
+      const res = await callRaw(env.server, 'POST', `/${entry}`, rawBody);
+      if (entry === 'rewrite/stream') {
+        const events = streamEvents(res.raw);
+        const errors = events.filter((event) => event.type === 'error');
+        assert.equal(errors.length, 1, `${entry} 应有且仅有一个 error 事件`);
+        const errorEvent = errors[0]!;
+        assert.equal(errorEvent.code, 'field_too_long');
+        assert.equal(errorEvent.field, 'body');
+        assert.equal(errorEvent.reason, 'field_too_long');
+        assert.equal(errorEvent.message, 'too_long');
+        assert.equal(errorEvent.max, BODY_LIMIT);
+        assert.equal(errorEvent.actual, byteLength);
+        assert.equal(errorEvent.failure ?? null, null);
+        assert.equal(events.some((event) => event.type === 'done'), false);
+        assert.equal(res.res.writableEnded, true, `${entry} 必须 end`);
+        assert.ok(res.res.out.ops.lastIndexOf('write') < res.res.out.ops.lastIndexOf('end'), `${entry} 先 error 再 end`);
+      } else {
+        assert.equal(res.body.ok, false, `${entry} ok`);
+        assert.equal(res.body.code, 'field_too_long', `${entry} code`);
+        assert.equal(res.body.error, 'too_long', `${entry} error`);
+        assert.equal(res.body.reason, 'field_too_long', `${entry} reason`);
+        assert.equal(res.body.field, 'body', `${entry} field`);
+        assert.equal(res.body.max, BODY_LIMIT, `${entry} max`);
+        assert.equal(res.body.actual, byteLength, `${entry} actual`);
+      }
+      for (const forbidden of [marker, SECRET, 'aaaa', '请求体过大', 'Unexpected']) {
+        assert.equal(res.raw.includes(forbidden), false, `${entry} 响应不得回显 ${forbidden}`);
+      }
+    }
+    assert.equal(hostCalls, 0, 'oversize 请求 0 宿主模型调用');
+    assert.equal(fetchCalls, 0, 'oversize 请求 0 外连');
+    assert.equal((await call(env.server, 'GET', '/results')).body.total, resultsBefore, 'oversize 不写 results');
+    assert.equal((await call(env.server, 'GET', '/history')).body.items.length, historyBefore, 'oversize 不写 history');
+    assert.deepEqual(dirSnapshot(env.dir), filesBefore, 'oversize 不落盘');
+    const state = await call(env.server, 'GET', '/state');
+    assert.equal(state.body.lastRewrite ?? null, null, 'oversize 不更新 lastRewrite');
+    assert.equal(state.body.lastFailure ?? null, null, 'oversize 不更新 lastFailure');
+    for (const entry of entries) {
+      const blocked = env.blocked.filter((item) => item.entry === entry);
+      assert.ok(blocked.length >= 1, `onInputBlocked 应记录 ${entry}`);
+      assert.equal(blocked[0]!.issue.code, 'field_too_long');
+      assert.equal(blocked[0]!.issue.field, 'body');
+      assert.equal(blocked[0]!.issue.max, BODY_LIMIT);
+      assert.equal(blocked[0]!.issue.actual, byteLength);
+      const serialized = JSON.stringify(blocked);
+      assert.equal(serialized.includes(marker), false, 'blocked 日志不含原请求内容');
+      assert.equal(serialized.includes(SECRET), false, 'blocked 日志不含敏感原文');
+    }
   } finally {
     globalThis.fetch = originalFetch;
     env.cleanup();

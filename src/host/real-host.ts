@@ -626,18 +626,16 @@ export function mountRealHost(options: RealHostOptions): RealHostReport {
         'agent/inbox/inserted',
         (payload: { agent?: { inject?: (message: unknown) => void }; message?: MessageLike; sessionId?: unknown }) => {
           try {
+            // D2：非 inject 模式静默返回：不读/不记策略拒绝、不计数、不写统计、不抽取、不消费去重
+            if (config.values.interactionMode !== 'inject') return;
             const agent = payload?.agent;
             const message = payload?.message;
             if (!agent || typeof agent.inject !== 'function') return;
-            // 1) 实时策略与模式：拒绝先于抽取/notice/去重/计数消费，只记原因类别
+            // 1) inject 模式下实时策略：拒绝先于抽取/notice/去重/计数消费，只记原因类别
             const policy = runtime.effectivePolicy();
             if (!policy.allowed) {
               runtime.logAccessDenied('inject', policy);
               bumpInjectSkip(`policy_${policy.reason}`);
-              return;
-            }
-            if (config.values.interactionMode !== 'inject') {
-              bumpInjectSkip(`mode_${config.values.interactionMode}`);
               return;
             }
             // 2) 抽取并校验文本：非用户事件直接忽略，不消费任何去重状态

@@ -387,12 +387,34 @@ async function readJsonBody(req: RouteRequestLike): Promise<PreviewBody> {
   let size = 0;
   for await (const chunk of req as AsyncIterable<Uint8Array>) {
     size += chunk.length;
-    if (size > BODY_LIMIT) throw new Error('请求体过大');
+    if (size > BODY_LIMIT) {
+      // D1：超限只返回字段/上限/实际长度，不携带任何请求内容
+      throw new InputGuardError({
+        ok: false,
+        code: 'field_too_long',
+        error: 'too_long',
+        reason: 'field_too_long',
+        field: 'body',
+        max: BODY_LIMIT,
+        actual: size,
+      });
+    }
     chunks.push(chunk);
   }
   const raw = Buffer.concat(chunks).toString('utf8');
   if (raw.trim().length === 0) return {};
-  return JSON.parse(raw) as PreviewBody;
+  try {
+    return JSON.parse(raw) as PreviewBody;
+  } catch {
+    // D1：不把 SyntaxError.message（可能带输入开头片段）或原始请求体带出去
+    throw new InputGuardError({
+      ok: false,
+      code: 'invalid_field',
+      error: 'invalid_field',
+      reason: 'invalid_field',
+      field: 'body',
+    });
+  }
 }
 
 /**
@@ -3589,6 +3611,10 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
             ...payload,
           });
         } catch (error) {
+          if (error instanceof InputGuardError) {
+            denyInput(res, 'preview', error.issue);
+            return;
+          }
           json(res, 200, { ok: false, error: (error as Error)?.message ?? 'preview_failed' });
         }
       },
@@ -3692,6 +3718,10 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
             persisted: stored.ok,
           });
         } catch (error) {
+          if (error instanceof InputGuardError) {
+            denyInput(res, 'constraints', error.issue);
+            return;
+          }
           json(res, 200, { ok: false, error: (error as Error)?.message ?? 'constraints_failed' });
         }
       },
