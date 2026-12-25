@@ -50,12 +50,24 @@ import {
   type SubmitBinding,
 } from './host/adapter.js';
 import { SessionStore, IdempotencyStore } from './runtime/store.js';
-import { CloudCache } from './runtime/cache.js';
+import { CleanupEpochDraftCache, CloudCache } from './runtime/cache.js';
+import { deleteFileLayer, readCleanupEpoch } from './core/cleanup.js';
 import { diffLines } from './core/diff.js';
 import { detectProjectContext } from './runtime/context.js';
 import { mountRealHost, type RealHostContextLike } from './host/real-host.js';
 import { AuditSink } from './runtime/audit.js';
 import { buildPanelState, headlessPanelLine } from './runtime/panel.js';
+import {
+  computeAccessPolicy,
+  copyAccessPolicy,
+  type EffectiveAccessPolicy,
+} from './core/access-policy.js';
+import {
+  guardContext,
+  validateSubmitInput,
+  type InputGuardIssue,
+} from './core/input-guard.js';
+import { SessionTraceRegistry, diagnosticErrorCategory, projectIdForCwd } from './core/retention.js';
 
 const SYSTEM_PROMPT_SECTION = [
   '【提示词增强器已启用】用户消息可能包含【任务】【交付要求】【约束】等结构，',
@@ -109,6 +121,10 @@ export class PromptEnhancerRuntime {
   readonly config: ResolvedConfig;
   readonly cwd: string;
   readonly profile: 'web' | 'headless';
+  /** C07/C09：状态目录、项目 ID 与共享的无痕内存登记表 */
+  readonly stateDir: string;
+  readonly projectId: string;
+  readonly traceRegistry = new SessionTraceRegistry();
 
   private readonly clock: Clock;
   private readonly budgets?: Partial<Budgets>;
@@ -147,6 +163,11 @@ export class PromptEnhancerRuntime {
   private hostReport: { command: boolean; preStep: boolean; reasons: string[] } | null = null;
   private readonly bindAbstractHost: boolean;
   private disposed = false;
+  private policyRevision = 0;
+  private readonly policyListeners = new Set<(policy: EffectiveAccessPolicy) => void>();
+  private readonly sessionCleanupListeners = new Set<(sessionId: string) => Record<string, number> | void>();
+  private readonly diagnosticsCleanupListeners = new Set<() => void>();
+  private currentCleanupEpoch: number;
 
   constructor(options: PromptEnhancerRuntimeOptions) {
     this.ctx = options.ctx;
@@ -161,6 +182,9 @@ export class PromptEnhancerRuntime {
     this.bindAbstractHost = options.bindAbstractHost ?? true;
 
     const stateDir = options.stateDir ?? join(homedir(), '.dsh', 'prompt-enhancer');
+    this.stateDir = stateDir;
+    this.projectId = projectIdForCwd(this.cwd);
+    this.currentCleanupEpoch = readCleanupEpoch(stateDir);
     this.idem = new IdempotencyStore({
       enabled: this.config.values.persistenceEnabled,
       path: this.config.values.persistencePath ?? join(stateDir, 'idempotency.json'),
@@ -227,8 +251,226 @@ export class PromptEnhancerRuntime {
     return probeCapabilities(this.ctx, this.binding);
   }
 
+  /** C09：授权/通道配置指纹（不含密钥明文），参与策略变化检测与缓存键兜底 */
+  providerFingerprint(): string {
+    return [
+      'host',
+      this.config.values.cloudModel,
+      this.config.values.cloudSlotsModel,
+      this.config.values.cloudRewriteModel,
+      this.config.values.channelHostModel ? '1' : '0',
+      this.config.values.channelOwnKey ? '1' : '0',
+      this.config.values.channelAllowedProviders.join(','),
+    ].join('|');
+  }
+
+  /** C01 统一只读入口策略：所有入口都以本快照为准，不各自读开关。 */
+  effectivePolicy(): EffectiveAccessPolicy {
+    return computeAccessPolicy({
+      disposed: this.disposed,
+      configuredEnabled: this.config.values.enabled,
+      runtimeEnabled: this.enabledOverride !== false,
+      managedLocked: this.config.lockedByPolicy.includes('enabled'),
+      pathDisabled: this.isPathDisabled(),
+      cloudEnabled: this.config.values.cloudEnabled,
+      channelHostModel: this.config.values.channelHostModel,
+      channelOwnKey: this.config.values.channelOwnKey,
+      channelAllowedProviders: this.config.values.channelAllowedProviders,
+      revision: this.policyRevision,
+      providerFingerprint: this.providerFingerprint(),
+    });
+  }
+
+  /** 已挂钩入口可订阅策略变化（setEnabled / dispose 时立即通知）；返回取消订阅函数。 */
+  onPolicyChange(listener: (policy: EffectiveAccessPolicy) => void): () => void {
+    this.policyListeners.add(listener);
+    return () => {
+      this.policyListeners.delete(listener);
+    };
+  }
+
+  /** C07：当前会话是否处于无痕状态（宿主 sessionId 或窗口 ID）。 */
+  isSessionTraced(sessionId?: string): boolean {
+    return this.traceRegistry.isTraced(sessionId);
+  }
+
+  /** C07/A-67：real-host 观测到宿主 sessionId 时更新并处理单窗口自动延伸。 */
+  observeHostSessionId(sessionId: string, fallbackSessionId?: string) {
+    return this.traceRegistry.observeHostSessionId(sessionId, fallbackSessionId);
+  }
+
+  /** C07：/session/trace 内存登记入口。 */
+  setSessionTrace(input: {
+    sessionId: string;
+    trace: boolean;
+    hostSessionId?: string;
+    currentHostSessionId?: string;
+  }) {
+    return this.traceRegistry.setTrace(input);
+  }
+
+  /** C09/A-67：缓存失效桥：清 CloudCache（全量或按 scope）并递增代际。 */
+  invalidateCaches(
+    _reason: string,
+    scope?: { sessionId?: string; projectId?: string },
+  ): { epoch: number; cleared: number } {
+    const hasScope =
+      Boolean(scope) &&
+      (scope?.sessionId !== undefined || scope?.projectId !== undefined) &&
+      (String(scope?.sessionId ?? '').trim().length > 0 || String(scope?.projectId ?? '').trim().length > 0);
+    let cleared = 0;
+    if (hasScope) {
+      cleared = this.cache.clearScope({
+        ...(scope?.sessionId !== undefined ? { sessionId: scope.sessionId } : {}),
+        ...(scope?.projectId !== undefined ? { projectId: scope.projectId } : {}),
+      });
+    } else {
+      cleared = this.cache.stats().size;
+      this.cache.clear();
+    }
+    return { epoch: this.cache.epoch, cleared };
+  }
+
+  /** CloudCache 当前失效代际（测试与诊断只读）。 */
+  get cacheEpoch(): number {
+    return this.cache.epoch;
+  }
+
+  /** C08：当前清理代际；重启/重挂同一 stateDir 时从 cleanup.json 恢复。 */
+  get cleanupEpoch(): number {
+    return this.currentCleanupEpoch;
+  }
+
+  setCleanupEpoch(epoch: number): void {
+    this.currentCleanupEpoch = Math.max(0, Math.floor(Number(epoch) || 0));
+  }
+
+  isCleanupEpochCurrent(epoch: number | undefined): boolean {
+    return epoch === undefined || epoch === this.currentCleanupEpoch;
+  }
+
+  /** C08：清理桥—会话内存层（SessionStore/previews/lastResult）。 */
+  clearTextSessionForCleanup(): number {
+    const snapshots = this.store.sessionCount();
+    this.store.clear();
+    const previews = this.previews.size;
+    this.previews.clear();
+    const last = this.lastResultValue ? 1 : 0;
+    this.lastResultValue = undefined;
+    this.contextCache = null;
+    return snapshots + previews + last;
+  }
+
+  /** C08：清理桥—CloudCache 清空并 bump epoch。 */
+  clearCloudCacheForCleanup(): number {
+    const size = this.cache.stats().size;
+    this.cache.clear();
+    return size;
+  }
+
+  /** C08：清理桥—清空幂等内存并删除 idempotency.json；删除失败抛出带 code 的错误。 */
+  clearIdempotencyForCleanup(): number {
+    const result = this.idem.clear();
+    if (result.errorCode) {
+      throw Object.assign(new Error('idempotency_cleanup_failed'), { code: result.errorCode });
+    }
+    return result.removed;
+  }
+
+  /** C08：清理桥—清空审计 ring 并删除 audit.jsonl。 */
+  clearAuditForCleanup(): number {
+    const result = this.audit.clear();
+    if (result.errorCode) {
+      throw Object.assign(new Error('audit_cleanup_failed'), { code: result.errorCode });
+    }
+    return result.removed;
+  }
+
+  /** C08：清理桥—删除诊断文件并通知真实宿主重置内存计数。 */
+  cleanupDiagnosticsForCleanup(): number {
+    const files = [
+      'stats.json',
+      'client-probe.json',
+      'model-health.json',
+      'mount.json',
+      'real-host-error.json',
+      'apply-error.json',
+    ];
+    let removed = 0;
+    for (const file of files) removed += deleteFileLayer(join(this.stateDir, file));
+    for (const listener of [...this.diagnosticsCleanupListeners]) {
+      try {
+        listener();
+      } catch {
+        // 诊断重置失败不影响清理回执
+      }
+    }
+    return removed;
+  }
+
+  registerDiagnosticsCleanup(listener: () => void): () => void {
+    this.diagnosticsCleanupListeners.add(listener);
+    return () => {
+      this.diagnosticsCleanupListeners.delete(listener);
+    };
+  }
+
+  cloudCacheStats(): { size: number; hits: number; misses: number; epoch: number; schema: number } {
+    return this.cache.stats();
+  }
+
+  /** C06：真实宿主注册按会话清理钩子（去重/recentNotices），closeSession 时统一调用。 */
+  registerSessionCleanup(listener: (sessionId: string) => Record<string, number> | void): () => void {
+    this.sessionCleanupListeners.add(listener);
+    return () => {
+      this.sessionCleanupListeners.delete(listener);
+    };
+  }
+
+  /** C06：关闭单个会话，释放快照/预览/幂等与宿主侧去重；只返回计数，不含正文。 */
+  closeSession(sessionId: string): Record<string, number> {
+    const summary: Record<string, number> = {
+      snapshots: this.store.clearSession(sessionId),
+      previews: this.previews.delete(sessionId) ? 1 : 0,
+      idempotency: this.idem.clearSession(sessionId),
+      trace: this.traceRegistry.clearSession(sessionId),
+    };
+    this.invalidateCaches('session_close', { sessionId, projectId: this.projectId });
+    for (const listener of [...this.sessionCleanupListeners]) {
+      try {
+        const result = listener(sessionId);
+        if (result && typeof result === 'object') {
+          for (const [key, value] of Object.entries(result)) {
+            if (typeof value === 'number' && Number.isFinite(value)) {
+              summary[key] = (summary[key] ?? 0) + value;
+            }
+          }
+        }
+      } catch {
+        // 清理钩子失败不影响其余资源释放
+      }
+    }
+    return summary;
+  }
+
+  private notifyPolicyChange(): void {
+    const snapshot = this.effectivePolicy();
+    for (const listener of [...this.policyListeners]) {
+      try {
+        listener(snapshot);
+      } catch {
+        // 订阅方失败不影响主流程
+      }
+    }
+  }
+
+  /** 拒绝日志只留入口与原因类别，绝不写原文。 */
+  logAccessDenied(entry: string, policy: EffectiveAccessPolicy = this.effectivePolicy()): void {
+    this.logger?.info?.(`[prompt-enhancer] access denied entry=${entry} reason=${policy.reason}`);
+  }
+
   get isEnabled(): boolean {
-    return this.enabledOverride ?? this.config.values.enabled;
+    return this.effectivePolicy().allowed;
   }
 
   get activeTier(): Tier {
@@ -236,8 +478,22 @@ export class PromptEnhancerRuntime {
   }
 
   setEnabled(enabled: boolean): void {
+    if (enabled) {
+      // 硬拒绝来源（含 disposed）不可被运行时偏好重开
+      if (this.disposed || !this.config.values.enabled || this.isPathDisabled()) {
+        const policy = this.effectivePolicy();
+        this.logAccessDenied('setEnabled', policy);
+        this.notifyPolicyChange();
+        return;
+      }
+    }
+    if (this.enabledOverride !== enabled) {
+      this.policyRevision += 1;
+      this.invalidateCaches('policy_change');
+    }
     this.enabledOverride = enabled;
     this.logger?.info?.(`[prompt-enhancer] switch -> ${enabled ? 'on' : 'off'}`);
+    this.notifyPolicyChange();
   }
 
   setTier(tier: Tier): void {
@@ -250,12 +506,83 @@ export class PromptEnhancerRuntime {
     const tier = input.tier ?? this.activeTier;
     const sessionId = input.sessionId || 'unknown-session';
     const turnId = input.turnId || `auto-${++this.turnCounter}`;
+    const requestCleanupEpoch = this.cleanupEpoch;
+    const epochCurrent = (): boolean => this.isCleanupEpochCurrent(requestCleanupEpoch);
     // 显式配置优先；默认 preview 在宿主没有面板/命令入口时退回自动，避免提案无处确认
     const modeExplicit = this.config.sources.interactionMode !== undefined;
     const shouldApply =
       input.apply ??
       (this.config.values.interactionMode === 'auto' || (!modeExplicit && !this.canPreview()));
     this.lastSessionId = sessionId;
+    const startPolicy = this.effectivePolicy();
+    // C07：无痕会话；persistence.enabled=false 同时停用 store/preview/idempotency/缓存
+    const traced = this.traceRegistry.isTraced(sessionId);
+    const persistenceEnabled = this.config.values.persistenceEnabled;
+    const persistAllowed = persistenceEnabled && !traced;
+    const providerFingerprint = [
+      'host',
+      this.config.values.cloudModel,
+      this.config.values.cloudSlotsModel,
+      this.config.values.cloudRewriteModel,
+      this.config.values.channelHostModel ? '1' : '0',
+      this.config.values.channelOwnKey ? '1' : '0',
+      this.config.values.channelAllowedProviders.join(','),
+    ].join('|');
+
+    const deniedOutcome = (policy: EffectiveAccessPolicy): SubmitOutcome => {
+      // C01：策略硬拒绝不写 store/history/idem，也不更新正文；只留结果对象供面板解释
+      const result: EnhanceResult = {
+        status: 'skipped',
+        appliedTier: tier,
+        changes: [],
+        placeholders: [],
+        guard: { ...NEUTRAL_GUARD },
+        source: 'none',
+        durationMs: 0,
+        reasonCode: 'disabled',
+      };
+      this.lastResultValue = traced || !epochCurrent() ? undefined : result;
+      this.logAccessDenied('submit', policy);
+      return { text, result, applied: false };
+    };
+
+    /** C03：输入边界/敏感拒绝在 ensureBound、幂等、pipeline 之前返回，不写任何记录。 */
+    const inputRejected = (issue: InputGuardIssue): SubmitOutcome => {
+      this.logger?.info?.(`[prompt-enhancer] input blocked entry=submit field=${issue.field} reason=${issue.code}`);
+      if (issue.code === 'sensitive_blocked') {
+        const result: EnhanceResult = {
+          status: 'skipped',
+          appliedTier: tier,
+          changes: [],
+          placeholders: [],
+          guard: { ...NEUTRAL_GUARD },
+          source: 'none',
+          durationMs: 0,
+          reasonCode: 'sensitive_blocked',
+        };
+        return { text, result, applied: false };
+      }
+      const result: EnhanceResult = {
+        status: 'skipped',
+        appliedTier: tier,
+        changes: [],
+        placeholders: [],
+        guard: { ...NEUTRAL_GUARD },
+        source: 'none',
+        durationMs: 0,
+        reasonCode:
+          issue.code === 'field_too_long' || issue.code === 'composed_too_long'
+            ? 'too_long'
+            : issue.code === 'invalid_field'
+              ? 'invalid_field'
+              : 'empty_input',
+        code: issue.code,
+        field: issue.field,
+        ...(issue.max !== undefined ? { max: issue.max } : {}),
+        ...(issue.actual !== undefined ? { actual: issue.actual } : {}),
+      };
+      return { text, result, applied: false };
+    };
 
     const skipped = (reason: ReasonCode): SubmitOutcome => {
       // 跳过也留一条快照：面板必须能回答“这一轮为什么没增强”
@@ -269,37 +596,47 @@ export class PromptEnhancerRuntime {
         durationMs: 0,
         reasonCode: reason,
       };
-      this.lastResultValue = result;
-      this.store.record({
-        sessionId,
-        turnId,
-        tier,
-        status: 'skipped',
-        originalText: text,
-        enhancedText: null,
-        changes: [],
-        placeholders: [],
-        guard: { ...NEUTRAL_GUARD },
-        createdAt: this.clock.now(),
-        reverted: false,
-        reasonCode: reason,
-      });
-      return { text, result, applied: false };
+      const staleNow = !epochCurrent();
+      this.lastResultValue = traced || staleNow ? undefined : result;
+      const skippedResult = staleNow ? { ...result, persisted: false, persistSkipped: 'cleanup_stale' } : result;
+      if (persistAllowed && !staleNow) {
+        this.store.record({
+          sessionId,
+          turnId,
+          tier,
+          status: 'skipped',
+          originalText: text,
+          enhancedText: null,
+          changes: [],
+          placeholders: [],
+          guard: { ...NEUTRAL_GUARD },
+          createdAt: this.clock.now(),
+          reverted: false,
+          reasonCode: reason,
+        });
+      }
+      return { text, result: skippedResult, applied: false };
     };
 
     try {
-      if (this.disposed) return skipped('disabled');
+      if (!startPolicy.allowed) return deniedOutcome(startPolicy);
+      const inputGuard = validateSubmitInput(input, this.config);
+      if (!inputGuard.ok) {
+        // 空文本保持原有跳过快照；结构异常/超限/敏感在入口直接阻断
+        if (inputGuard.code === 'empty_text' && inputGuard.error === 'empty_text') return skipped('empty_input');
+        return inputRejected(inputGuard);
+      }
+      const context = input.contextApproved ? this.buildContext() : undefined;
+      const contextGuard = guardContext(context);
+      if (!contextGuard.ok) return inputRejected(contextGuard);
       if (input.origin === 'subagent' && !this.config.values.subagentEnhance) {
         return skipped('subagent_passthrough');
       }
-      if (!this.isEnabled) return skipped('disabled');
-      if (this.isPathDisabled()) return skipped('disabled');
-      if (text.trim().length === 0) return skipped('empty_input');
 
       this.ensureBound();
 
-      const key = IdempotencyStore.key(sessionId, turnId, text);
-      if (this.idem.has(key)) return skipped('duplicate');
+      const key = persistAllowed ? IdempotencyStore.key(sessionId, turnId, text) : '';
+      if (persistAllowed && key && this.idem.has(key)) return skipped('duplicate');
 
       const request: EnhanceRequest = {
         requestId: `req-${shortHash(`${sessionId}:${turnId}:${this.clock.now()}`, 12)}`,
@@ -308,12 +645,20 @@ export class PromptEnhancerRuntime {
         rawText: text,
         tier,
         contextApproved: Boolean(input.contextApproved),
-        context: input.contextApproved ? this.buildContext() : undefined,
+        context,
+        projectId: this.projectId,
+        providerFingerprint,
+        trace: traced,
+        persistenceAllowed: persistAllowed,
+        cleanupEpoch: requestCleanupEpoch,
         policy: {
-          cloudAllowed: this.config.values.cloudEnabled,
+          // C04：宿主模型推理必须显式 channel.hostModel，再叠加既有敏感/路由门控
+          cloudAllowed: startPolicy.channels.hostModel,
           projectDisabled: this.isPathDisabled(),
           sensitiveHit: false,
           subagent: input.origin === 'subagent',
+          revision: startPolicy.revision,
+          providerFingerprint,
         },
       };
 
@@ -327,24 +672,36 @@ export class PromptEnhancerRuntime {
           totalMs: Math.max(3000, this.config.values.cloudTimeoutMs + 500),
           ...this.budgets,
         },
-        cache: this.cache,
+        cache: new CleanupEpochDraftCache(this.cache, () => this.cleanupEpoch, requestCleanupEpoch),
         deepAvailable: Boolean(resolveService<SystemPromptService>(this.ctx, 'systemPrompt')),
       });
 
+      // C01：已进入流水线的结果若策略关闭/版本变化，整份丢弃，不落正文/快照/idempotency
+      const afterPolicy = this.effectivePolicy();
+      if (!afterPolicy.allowed || afterPolicy.revision !== startPolicy.revision) {
+        return deniedOutcome(afterPolicy);
+      }
+
       if (result.status === 'success' && result.enhancedText && result.enhancedText.trim().length > 0) {
+        const staleAfterPipeline = !epochCurrent();
         if (shouldApply) {
-          this.previews.delete(sessionId);
-          this.lastResultValue = result;
+          if (persistAllowed && !staleAfterPipeline) this.previews.delete(sessionId);
+          if (!traced && !staleAfterPipeline) this.lastResultValue = result;
+          else this.lastResultValue = undefined;
+          if (staleAfterPipeline) result = { ...result, persisted: false, persistSkipped: 'cleanup_stale' };
           this.afterResult(request, result);
-          this.idem.add(key);
-          return { text: result.enhancedText, result, applied: true };
+          if (persistAllowed && key && !staleAfterPipeline) this.idem.add(key);
+          return { text: result.enhancedText ?? text, result, applied: true };
         }
         // 预览模式：先出提案，不改写本轮文本；确认后再由宿主提交
-        this.storePreview(request, result);
+        if (persistAllowed && !staleAfterPipeline) this.storePreview(request, result);
         result = { ...result, status: 'preview' };
       }
 
-      this.lastResultValue = result;
+      const staleFinal = !epochCurrent();
+      if (!traced && !staleFinal) this.lastResultValue = result;
+      else this.lastResultValue = undefined;
+      if (staleFinal) result = { ...result, persisted: false, persistSkipped: 'cleanup_stale' };
       this.afterResult(request, result);
       return { text, result, applied: false };
     } catch {
@@ -358,9 +715,12 @@ export class PromptEnhancerRuntime {
         durationMs: 0,
         reasonCode: 'internal_error',
       };
-      this.lastResultValue = result;
-      this.audit.record({ sessionId, tier, status: result.status, durationMs: 0, changeCount: 0 });
-      return { text, result, applied: false };
+      const staleCatch = !epochCurrent();
+      this.lastResultValue = traced || staleCatch ? undefined : result;
+      if (!traced && !staleCatch) {
+        this.audit.record({ sessionId, tier, status: result.status, durationMs: 0, changeCount: 0 });
+      }
+      return { text, result: staleCatch ? { ...result, persisted: false, persistSkipped: 'cleanup_stale' } : result, applied: false };
     }
   }
 
@@ -505,8 +865,26 @@ export class PromptEnhancerRuntime {
 
     if (!args || args === 'help') return { handled: true, output: this.slashHelp() };
     if (args === 'on' || args === 'off') {
-      this.setEnabled(args === 'on');
-      return { handled: true, output: `提示词增强已${args === 'on' ? '开启' : '关闭'}（仅当前进程）` };
+      if (args === 'on') {
+        const policy = this.effectivePolicy();
+        if (policy.reason === 'disposed') {
+          return { handled: true, output: `无法开启：插件已释放（${policy.reason}）。` };
+        }
+        if (!policy.configuredEnabled) {
+          const lock = policy.managedLocked ? '，且由管理员策略锁定' : '';
+          return {
+            handled: true,
+            output: `无法开启：主开关配置已关闭${lock}（${policy.reason}）。`,
+          };
+        }
+        if (policy.pathDisabled) {
+          return { handled: true, output: `无法开启：当前目录已被 disablePaths 禁用（${policy.reason}）。` };
+        }
+        this.setEnabled(true);
+        return { handled: true, output: '提示词增强已开启（仅当前进程）' };
+      }
+      this.setEnabled(false);
+      return { handled: true, output: '提示词增强已关闭（仅当前进程）' };
     }
     if (args === 'status') return { handled: true, output: JSON.stringify(this.panelState(), null, 2) };
     if (args === 'accept') {
@@ -562,13 +940,21 @@ export class PromptEnhancerRuntime {
         output: `已生成增强提案（${outcome.result.appliedTier} 档，${outcome.result.durationMs}ms）：\n\n${outcome.result.enhancedText}${notes}\n\n确认后用 /${this.config.values.slashCommand} accept 采用，或 /${this.config.values.slashCommand} reject 放弃。`,
       };
     }
+    if (outcome.result.reasonCode === 'disabled') {
+      return { handled: true, output: `本次未增强（disabled: ${this.effectivePolicy().reason}），请直接使用原文。` };
+    }
     return { handled: true, output: `本次未增强（${outcome.result.reasonCode ?? outcome.result.status}），请直接使用原文。` };
   }
 
   private afterResult(request: EnhanceRequest, result: EnhanceResult): void {
     this.recordMetrics(result);
+    const traced = request.trace === true || this.traceRegistry.isTraced(request.sessionId);
+    const cleanupStale = !this.isCleanupEpochCurrent(request.cleanupEpoch);
+    // C07：persistence=false 下 audit 仍由 telemetry.enabled 控制；无痕会话一律不写 audit。
     const auditable =
-      result.status === 'success' || result.status === 'preview' || result.status === 'degraded' || result.status === 'failed';
+      !traced &&
+      !cleanupStale &&
+      (result.status === 'success' || result.status === 'preview' || result.status === 'degraded' || result.status === 'failed');
     const record = auditable
       ? this.audit.record({
           sessionId: request.sessionId,
@@ -578,6 +964,24 @@ export class PromptEnhancerRuntime {
           changeCount: result.changes.length,
         })
       : null;
+
+    const persistAllowed = this.config.values.persistenceEnabled && !traced && !cleanupStale;
+    if (!persistAllowed) {
+      if (this.profile === 'headless') {
+        this.stdout(
+          JSON.stringify({
+            event: 'prompt_enhance',
+            session: record?.sessionHash ?? null,
+            tier: result.appliedTier,
+            status: result.status,
+            ms: result.durationMs,
+            changes: result.changes.length,
+            reason: result.reasonCode ?? null,
+          }),
+        );
+      }
+      return;
+    }
 
     if ((result.status === 'success' || result.status === 'preview') && result.enhancedText) {
       this.store.record({
@@ -663,6 +1067,7 @@ export class PromptEnhancerRuntime {
       preview: this.latestPreview(),
       metrics: { ...this.metrics, cacheHits: this.cache.stats().hits },
     });
+    panel.policy = copyAccessPolicy(this.effectivePolicy());
     // 真实宿主以实际注册结果为准：抽象契约探不到 dsh 的 commands / pre-step
     if (this.hostReport) {
       panel.capabilities.commands = this.hostReport.command;
@@ -736,7 +1141,9 @@ export class PromptEnhancerRuntime {
     if (!proposal || proposal.status !== 'pending') return undefined;
     proposal.status = 'accepted';
     this.metrics.previewAccepted += 1;
-    this.idem.add(IdempotencyStore.key(proposal.sessionId, proposal.turnId, proposal.originalText));
+    if (this.config.values.persistenceEnabled && !this.traceRegistry.isTraced(proposal.sessionId)) {
+      this.idem.add(IdempotencyStore.key(proposal.sessionId, proposal.turnId, proposal.originalText));
+    }
     return proposal;
   }
 
@@ -785,6 +1192,8 @@ export class PromptEnhancerRuntime {
   private disposeInternal(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.policyRevision += 1;
+    this.notifyPolicyChange();
     if (this.watchdog) {
       clearInterval(this.watchdog);
       this.watchdog = null;
@@ -795,7 +1204,8 @@ export class PromptEnhancerRuntime {
     this.extras = [];
     this.store.clear();
     this.previews.clear();
-    this.cache.clear();
+    this.traceRegistry.clearAll();
+    this.invalidateCaches('dispose');
   }
 
   private isPathDisabled(): boolean {
@@ -929,19 +1339,31 @@ export function apply(ctx: HostContext, config: PromptEnhancerConfig = {}): Prom
       logger: resolveService<Logger>(host, 'logger'),
     });
     // 真实宿主的服务（ctx.commands / ctx.on）不在抽象契约里，单独挂载
+    const mountStarted = Date.now();
     try {
       const report = mountRealHost({
         ctx: ctx as unknown as RealHostContextLike,
         runtime,
         config: runtime.resolvedConfig,
+        stateDir: runtime.stateDir,
+        probeDir: runtime.stateDir,
       });
       runtime.noteHostReport(report);
     } catch (error) {
-      // 真实宿主挂载失败不影响抽象契约路径；调试时落盘便于排查
+      // C07：真实宿主挂载失败不影响抽象契约路径；诊断只留分类与耗时，不含 message/stack/路径。
       try {
+        mkdirSync(runtime.stateDir, { recursive: true });
         writeFileSync(
-          join(homedir(), '.dsh', 'prompt-enhancer', 'real-host-error.json'),
-          JSON.stringify({ at: new Date().toISOString(), message: (error as Error)?.message, stack: (error as Error)?.stack }, null, 2),
+          join(runtime.stateDir, 'real-host-error.json'),
+          JSON.stringify(
+            {
+              at: new Date().toISOString(),
+              category: `real_host_mount_failed:${diagnosticErrorCategory(error)}`,
+              durationMs: Math.max(0, Date.now() - mountStarted),
+            },
+            null,
+            2,
+          ),
           'utf8',
         );
       } catch {
@@ -952,11 +1374,22 @@ export function apply(ctx: HostContext, config: PromptEnhancerConfig = {}): Prom
   } catch (error) {
     if (process.env.DSH_PROMPT_ENHANCER_DEBUG === '1') {
       try {
-        const dir = join(homedir(), '.dsh', 'prompt-enhancer');
+        const dir =
+          process.env.DSH_PROMPT_ENHANCER_STATE_DIR && process.env.DSH_PROMPT_ENHANCER_STATE_DIR.trim().length > 0
+            ? process.env.DSH_PROMPT_ENHANCER_STATE_DIR.trim()
+            : join(homedir(), '.dsh', 'prompt-enhancer');
         mkdirSync(dir, { recursive: true });
         writeFileSync(
           join(dir, 'apply-error.json'),
-          JSON.stringify({ at: new Date().toISOString(), message: (error as Error)?.message, stack: (error as Error)?.stack }, null, 2),
+          JSON.stringify(
+            {
+              at: new Date().toISOString(),
+              category: `apply_failed:${diagnosticErrorCategory(error)}`,
+              durationMs: 0,
+            },
+            null,
+            2,
+          ),
           'utf8',
         );
       } catch {

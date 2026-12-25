@@ -4,6 +4,8 @@ import { dirname, join, resolve } from 'node:path';
 import type {
   ChannelOrder,
   CloudMode,
+  ConfigDiagnosticRef,
+  ConfigDiagnostics,
   ConfigLayerName,
   EffectiveConfig,
   InjectCoverage,
@@ -15,8 +17,11 @@ import type {
   RouteMode,
   Tier,
 } from './types.js';
+import { CONFIG_SCHEMA_VERSION } from './types.js';
 import { matchGlob, normalizePath } from './core/text.js';
 import { DEFAULT_ROUTING, isIntentKind, isRouteMode } from './core/route.js';
+
+export { CONFIG_SCHEMA_VERSION } from './types.js';
 
 export const DEFAULTS: EffectiveConfig = {
   enabled: true,
@@ -37,6 +42,10 @@ export const DEFAULTS: EffectiveConfig = {
   channelOrder: 'own-key-first',
   // 0.53 A3：默认仍给模板；只有显式 channel.fallback=error 才在已有配置全失败时硬失败
   fallbackPolicy: 'template',
+  // C04：总联网开关之外还必须显式授予宿主模型/自配许可；旧配置缺键保持只本地
+  channelHostModel: false,
+  channelOwnKey: false,
+  channelAllowedProviders: [],
   // 0.34 运行时限流退避：撞 429 / 5xx 在同一通道内等待重试；关闭即回到 0.33 的立刻降级
   retryEnabled: true,
   cloudRetry: 1,
@@ -74,6 +83,9 @@ const KEY_MAP: Record<string, keyof EffectiveConfig> = {
   'cloud.rewriteModel': 'cloudRewriteModel',
   'channel.order': 'channelOrder',
   'channel.fallback': 'fallbackPolicy',
+  'channel.hostModel': 'channelHostModel',
+  'channel.ownKey': 'channelOwnKey',
+  'channel.allowedProviders': 'channelAllowedProviders',
   'retry.enabled': 'retryEnabled',
   'cloud.retry': 'cloudRetry',
   'cloud.cache': 'cloudCache',
@@ -100,6 +112,15 @@ export interface ConfigLayers {
   managed?: RawConfig;
   /** 项目根目录，用于 disablePaths 匹配 */
   cwd?: string;
+  /** C10：磁盘层坏 JSON 的脱敏解析诊断（仅层名与 parse_error，不含路径/原文） */
+  parseErrors?: Array<{ layer: ConfigLayerName; code: 'parse_error' }>;
+}
+
+/** 旧版平面键：任何层根出现都不生效，只记键名与层名（不含值） */
+const LEGACY_FLAT_KEYS = new Set(['mode', 'maxInputChars', 'maxOutputChars']);
+
+function safeDiagnosticKey(key: string): string {
+  return String(key).replace(/[^\x20-\x7e]/g, '?').slice(0, 80);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -187,14 +208,24 @@ export function loadConfigLayers(options: {
       return null;
     }
   });
-  const parse = (path: string | null): RawConfig | undefined => {
+  const parseErrors: Array<{ layer: ConfigLayerName; code: 'parse_error' }> = [];
+  const parse = (layer: ConfigLayerName, path: string | null): RawConfig | undefined => {
     if (!path) return undefined;
-    const content = read(path);
-    if (!content) return undefined;
+    let content: string | null;
+    try {
+      content = read(path);
+    } catch {
+      parseErrors.push({ layer, code: 'parse_error' });
+      return undefined;
+    }
+    if (content === null || content === undefined) return undefined;
     try {
       const parsed: unknown = JSON.parse(content);
-      return isRecord(parsed) ? (parsed as RawConfig) : undefined;
+      if (isRecord(parsed)) return parsed as RawConfig;
+      parseErrors.push({ layer, code: 'parse_error' });
+      return undefined;
     } catch {
+      parseErrors.push({ layer, code: 'parse_error' });
       return undefined;
     }
   };
@@ -205,10 +236,11 @@ export function loadConfigLayers(options: {
 
   return {
     profile: options.profile,
-    user: parse(userPath),
-    project: parse(projectPath),
-    managed: parse(managedPath),
+    user: parse('user', userPath),
+    project: parse('project', projectPath),
+    managed: parse('managed', managedPath),
     cwd: options.cwd,
+    ...(parseErrors.length > 0 ? { parseErrors } : {}),
   };
 }
 
@@ -231,67 +263,73 @@ function setValue(
   key: keyof EffectiveConfig,
   value: unknown,
   layer: ConfigLayerName,
-): void {
-  if (value === undefined) return;
+): boolean {
+  if (value === undefined) return false;
   switch (key) {
     case 'defaultTier': {
       const tier = asTier(value);
-      if (!tier) return;
+      if (!tier) return false;
       values.defaultTier = tier;
       break;
     }
     case 'disablePaths': {
       const list = asStringArray(value);
-      if (!list) return;
+      if (!list) return false;
       values.disablePaths = list.map(normalizePath);
+      break;
+    }
+    case 'channelAllowedProviders': {
+      const list = asStringArray(value);
+      if (!list) return false;
+      values.channelAllowedProviders = [...new Set(list.map((item) => item.trim()).filter((item) => item.length > 0))];
       break;
     }
     case 'persistencePath':
     case 'auditPath': {
       const str = asString(value);
-      if (str === undefined) return;
+      if (str === undefined) return false;
       values[key] = str;
       break;
     }
     case 'style': {
       const style = asStyle(value);
-      if (!style) return;
+      if (!style) return false;
       values.style = style;
       break;
     }
     case 'interactionMode': {
       const mode = asInteractionMode(value);
-      if (!mode) return;
+      if (!mode) return false;
       values.interactionMode = mode;
       break;
     }
     case 'cloudMode': {
       const mode = asCloudMode(value);
-      if (!mode) return;
+      if (!mode) return false;
       values.cloudMode = mode;
       break;
     }
     case 'channelOrder': {
       const order = asChannelOrder(value);
-      if (!order) return;
+      if (!order) return false;
       values.channelOrder = order;
       break;
     }
     case 'fallbackPolicy': {
       const policy = asFallbackPolicy(value);
-      if (!policy) return;
+      if (!policy) return false;
       values.fallbackPolicy = policy;
       break;
     }
     case 'injectCoverage': {
       const coverage = asInjectCoverage(value);
-      if (!coverage) return;
+      if (!coverage) return false;
       values.injectCoverage = coverage;
       break;
     }
     case 'cloudRetry': {
       const num = asNumber(value);
-      if (num === undefined || num < 0 || num > 3) return;
+      if (num === undefined || num < 0 || num > 3) return false;
       values.cloudRetry = Math.round(num);
       break;
     }
@@ -300,7 +338,7 @@ function setValue(
     case 'cloudRewriteModel':
     case 'slashCommand': {
       const str = asString(value);
-      if (!str) return;
+      if (!str) return false;
       values[key] = str;
       break;
     }
@@ -308,50 +346,164 @@ function setValue(
     case 'maxOutputChars':
     case 'cloudTimeoutMs': {
       const num = asNumber(value);
-      if (num === undefined || num <= 0) return;
+      if (num === undefined || num <= 0) return false;
       values[key] = Math.round(num);
       break;
     }
     default: {
       const bool = asBoolean(value);
-      if (bool === undefined) return;
+      if (bool === undefined) return false;
       (values as unknown as Record<string, unknown>)[key] = bool;
+      break;
     }
   }
   sources[key] = layer;
+  return true;
 }
 
-/** 合并顺序：defaults < profile < user < project < managed */
+function canonicalValue(value: unknown): string {
+  if (Array.isArray(value)) return JSON.stringify(value);
+  if (value && typeof value === 'object') return JSON.stringify(value);
+  return JSON.stringify(value);
+}
+
+/** 合并顺序：defaults < profile < user < project < managed（C10：版本/迁移/冲突/未知键诊断） */
 export function resolveConfig(layers: ConfigLayers): ResolvedConfig {
   const values: EffectiveConfig = {
     ...DEFAULTS,
     disablePaths: [...DEFAULTS.disablePaths],
     cloudRouting: { ...DEFAULTS.cloudRouting },
+    channelAllowedProviders: [...DEFAULTS.channelAllowedProviders],
   };
   const sources: Record<string, ConfigLayerName> = {};
   const lockedByPolicy: string[] = [];
+  const diagnostics: ConfigDiagnostics = {
+    schemaVersion: CONFIG_SCHEMA_VERSION,
+    observedVersions: {},
+    migratedLayers: [],
+    lockedByPolicy,
+    conflicts: [],
+    ignoredLegacyKeys: [],
+    unknownKeys: [],
+    unsupportedLayers: [],
+    unsupportedPolicy: false,
+    parseErrors: (layers.parseErrors ?? []).map((item) => ({ layer: item.layer, code: 'parse_error' as const })),
+  };
+  const unsupported = new Set<ConfigLayerName>();
+  const managedUnsupported = { value: false };
+  // 记录每个有效键在非 managed 层实际生效过的值与来源层，managed 覆盖时逐层对照冲突
+  const appliedByKey = new Map<string, Array<{ layer: ConfigLayerName; value: string }>>();
+  const conflictSeen = new Set<string>();
+  const pushConflict = (layer: ConfigLayerName, dotted: string): void => {
+    if (layer === 'managed') return;
+    const safeKey = safeDiagnosticKey(dotted);
+    const marker = `${layer}:${safeKey}`;
+    if (conflictSeen.has(marker)) return;
+    conflictSeen.add(marker);
+    diagnostics.conflicts.push({ layer, key: safeKey });
+  };
+  const recordApplied = (slot: string, layer: ConfigLayerName, value: string): void => {
+    if (layer === 'managed') return;
+    const list = appliedByKey.get(slot);
+    if (list) list.push({ layer, value });
+    else appliedByKey.set(slot, [{ layer, value }]);
+  };
 
   for (const layer of LAYER_ORDER) {
     if (layer === 'defaults') continue;
-    const flat = flattenConfig(layers[layer]);
+    const raw = layers[layer] as (RawConfig & Record<string, unknown>) | undefined;
+    if (raw === undefined) {
+      diagnostics.observedVersions[layer] = null;
+      continue;
+    }
+    const rawVersion = (raw as Record<string, unknown>).configVersion;
+    let observed: number | null = null;
+    let invalidVersion = false;
+    if (rawVersion === undefined) {
+      observed = null;
+    } else if (typeof rawVersion === 'number' && Number.isInteger(rawVersion) && rawVersion >= 0) {
+      observed = rawVersion;
+      if (rawVersion > CONFIG_SCHEMA_VERSION) invalidVersion = true;
+    } else {
+      invalidVersion = true;
+      observed = typeof rawVersion === 'number' && Number.isFinite(rawVersion) ? rawVersion : null;
+    }
+    diagnostics.observedVersions[layer] = observed;
+    if (invalidVersion) {
+      unsupported.add(layer);
+      diagnostics.unsupportedLayers.push(layer);
+      if (layer === 'managed') {
+        managedUnsupported.value = true;
+        diagnostics.unsupportedPolicy = true;
+      }
+      // 整层忽略：不解析键、不迁移、不应用任何值
+      continue;
+    }
+    if (observed === null || observed === 0 || observed === 1) {
+      diagnostics.migratedLayers.push(layer);
+    }
+
+    const flat = flattenConfig(raw);
     for (const [dotted, value] of Object.entries(flat)) {
-      // cloud.routing.<intent> 是动态键，按前缀解析而不是查静态表
+      if (dotted === 'configVersion') continue;
+      if (LEGACY_FLAT_KEYS.has(dotted)) {
+        diagnostics.ignoredLegacyKeys.push({ layer, key: safeDiagnosticKey(dotted) });
+        continue;
+      }
       if (dotted.startsWith('cloud.routing.')) {
         const intent = dotted.slice('cloud.routing.'.length);
-        if (!isIntentKind(intent) || !isRouteMode(value)) continue;
+        if (!isIntentKind(intent) || !isRouteMode(value)) {
+          diagnostics.unknownKeys.push({ layer, key: safeDiagnosticKey(dotted) });
+          continue;
+        }
+        const routingSlot = `routing:${intent}`;
         values.cloudRouting[intent as IntentKind] = value as RouteMode;
         sources.cloudRouting = layer;
-        if (layer === 'managed') lockedByPolicy.push(dotted);
+        if (layer === 'managed') {
+          for (const previous of appliedByKey.get(routingSlot) ?? []) {
+            if (previous.value !== canonicalValue(value)) pushConflict(previous.layer, dotted);
+          }
+          lockedByPolicy.push(safeDiagnosticKey(dotted));
+        } else {
+          recordApplied(routingSlot, layer, canonicalValue(value));
+        }
         continue;
       }
       const key = KEY_MAP[dotted];
-      if (!key) continue;
-      setValue(values, sources, key, value, layer);
-      if (layer === 'managed') lockedByPolicy.push(dotted);
+      if (!key) {
+        diagnostics.unknownKeys.push({ layer, key: safeDiagnosticKey(dotted) });
+        continue;
+      }
+      const slot = `key:${key}`;
+      const applied = setValue(values, sources, key, value, layer);
+      if (!applied) continue;
+      const after = canonicalValue((values as unknown as Record<string, unknown>)[key]);
+      if (layer === 'managed') {
+        for (const previous of appliedByKey.get(slot) ?? []) {
+          if (previous.value !== after) pushConflict(previous.layer, dotted);
+        }
+        lockedByPolicy.push(safeDiagnosticKey(dotted));
+      } else {
+        recordApplied(slot, layer, after);
+      }
     }
   }
 
-  return { values, sources, lockedByPolicy };
+  if (managedUnsupported.value) {
+    // A-69：managed 未来/非法版本全局 fail-closed（不依赖 access-policy）
+    values.enabled = false;
+    values.cloudEnabled = false;
+    values.channelHostModel = false;
+    values.channelOwnKey = false;
+    values.channelAllowedProviders = [];
+    sources.enabled = 'managed';
+    sources.cloudEnabled = 'managed';
+    sources.channelHostModel = 'managed';
+    sources.channelOwnKey = 'managed';
+    sources.channelAllowedProviders = 'managed';
+  }
+
+  return { values, sources, lockedByPolicy, diagnostics };
 }
 
 /** 项目级禁用：既支持 enabled=false，也支持 disablePaths 命中 */

@@ -23,6 +23,8 @@ window.__ModuleLoader__.load({
     const h = React.createElement;
     const NS = 'prompt-enhancer';
     const API = '/prompt-enhancer';
+    // C06：每个窗口一个内存态会话标识；不写 localStorage，窗口关闭由 pagehide + keepalive 通知清理。
+    const WINDOW_SESSION_ID = `pe-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
     // 0.53.37 项目图标：由 docs/icon.png 等比缩放得到的 64×64 PNG（base64 data URL），仅用于面板标题与底部入口的品牌位
     const LOGO_DATA_URL =
       'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAOZUlEQVR42rVaa4xV1RVea997mbkDU2ZQBMbIEHk4MzhIEBoBBcTEINpYGi2FH1o1SMSUzNhSHxWlP9Sq8YeIPKxGoUZtqQ4mGnmITaRRhwIlqcCMipYqMFQEB+Z17z17rf5Y++yzz+PeGdSeZB733HP2Xmvtb317rbUXMjMUvyLfIiL8oBczf88x06VFl9GtGvamO7H9Vu7/P/SMz25nUXEzu/a2j7oyyU33tys0DliUyLylsRAXw9zs97WBoOtcTR5X+zvD6RwVEMvJDybbmyM3UV5wPiCCOykiMDBwMNq5qJEekG8xR21WfAr0dTC/2X8cff0SVAZgNnIzMJN5XKl+CSB5BQIFiJgZlQLfm12o+++y4JN9YdHXTywbZgIzsEwR2AXMEqAdmeXdUmowcykIsdaAiOb9pAet2SwWOAE7GLZ71GoyhntTzCdqEwMzplQxRyqunOeBUqCQzeWDEwMzurSAiMBh8PpfWjXsUqDr/QoAkYFDQ4GZFxUCImtdTE5V1PYqhYgWAP7oiCHwhO2BFgbGzII489EZx2It4FN2aF68GlicDxWCQiaKs2qyAkwEYhjfvRCFPQSX5CCEmQmj7igrZd3DCOIzAQMAqsCjkQEB0NIbCSEZOxgdUFkOHACEBNlsnueAhNAZhJkJmQFCpg08lB1WRccr2NIxR8hLpERlgMkQ2hhRKSaO72sq2fwxLkbDKe4X6NJjSGo0o/t4A/vJdyJAVGxGNcPK611dXUQUQagQKyAAcX8+4BMLc+CFyZsVIjv6yxIxERF5ntZaExk0MLPneZ7naU3GBGIjYMsCREREiHjN3Lk7d+5ExEKh4C6PeDnH9xGfZJiImJm0lv+JSO6Zn9CliTQzE5P/KomIPICrUPC09uwUMoB89fpfXweA+fPna18MVxh7x73QjTSFFlBJsClAZQAG39I+wu3mBQBIRACglAKAM2fO7PnHnj1797S1tXV0dHR3dSPCkMrKCy+8sL6ubtq0aVMuvzybzQKA1hoREBUToVIHDxxoamre9fdd6XQ6n8/X1NQs/9Xy5nua3ZggEgVHQwn0RQ4jnxDQSIzIwc5kpNdap1IpAGhtbX3pxRe379jx+eefl4gy6urq5s+//tZf3trY2AgA2vNkoyzPZkeNGlleXl4oFABx2LBh559/XnLQUSqYs3sH20iGhS7BeqRjDGJKqVTboUOrVq3a8uabuVwOADLp9Ljx4y65pK52dG11dRUAnDp9+si/j7S1t3322WdaawAYMmTIwoULV65cWVtbq7VWSok9tm3bNm/evJ/eeGPLli2J6RQT+4LEfMCAWWuDfSbSmrVmrUl7RJp9Z3BwyWueeaa6qkqGmjBhwoMPPri7tbW3pycO/e7u7g8/+OC+e+8de/HF8vyIESM2bdzIzFprz/MKhQIzz5w+490d7zJzrq+PZV5nurgPJChgXyDyFQh8N3Bo7XlL7rhDRBk1cuRTTz3V2dlpR9JaFwqFfD6fz+cL+bzr36e++eaxRx8bPny4vLtixQqhKSGurq4ubWY0hjOC+385rENpBYgC6YUHDOForX9+880iwXXzrvviiy98hil4nufbKcxcjpmZub29fe7VV8sIy+5aJjq4Bo68bJeCqb8VIPuc2FtrJi3SM1PB85j57mXLZO67ly2TV/P5vNbandbSfwQDsjii7S233CLj/H7VKmcddIS22Tf8gFaAfEtbO7A/okjz8p9e9i13l0WwFdHlb/djxKjW3r9YuFBG27Z1m+gQXwTfAIEm/SjgPxzFABF1HD8+YsQIALhm7lwLJ7MZUbAryc01a9asX7/efrSisD+g1rqnp2fy5MkAcMmECWfPntU6an4rDLPBgQuj4gqEDKaJtNjm1/fcAwDV1dWHDx+2BnNhYzU/fepUtjxbWVl5prPT6h8Bhrze+tFH2fJyAHjyiScFWkSaBJDBGvoKMA9sBZgdgbSYsKOj44LhwwHgdw88ILgPL7QZQyC+5plnBBt/fO45EcsBRqCM3BdnGDt2bNfZLpc2oux5rgrYFZBp1q9fDwDDhg378ssvXaM6cxiZCoXCpMZG2aGmTJki/BMoyT5MmQqeR0Stra2DBg0CgJaWFl9bivlV1AGKKGDXy9FB1vpnCxYg4oIFCwysw6MLvciT77zzDgBUVFRUVFQAwPbt2wVvRg0mZ3Qttpg2dSoALFmyxEdRRNxkCKl4fUPCNRMWmcyJU6lUb2/vvz7+mJlnzZplhPbfQ0StSSmVTqdTqdTf3nuvuak5k8lI/JPJZJYvX/7ezp0ppdLptDzspw2AgBJNzJw5EwD2/3M/EUl8ZbM0P6Pi5MpEfAUi/CVGPXz4cGVlJQBs3brVrLJdAGZm/u+JE2uffXb6FVdI3JLNZsvLy8vLy7PZrMSqP542bfXq1R0dHWG/NG7wwvMvAEBNTc3JkyfNCmvPbqAc0OgAIBS5RIG9e/eKCfft2+cQtmHEe5qbbVCUzWYrshXlZWVWgYqKComiAWDo0KFNTU2kjQsxs+cVmPntt98GgMrKSuE3LTGYw78mAaEYhKIlBkz+5BUKmiidTpeVlQXf+NWE3t7evlzOqbVEM3CllKxDri/X29MTHhwBQIYlrT3Pc+DCwBCqEWAspQwK5c6f6E2AQWVlkm30mOmdvEbh2nXrPvnkkycef/zSSy/t6enJ5fN+RQwQMZfPdXd319fVP/rII+3t7es3bJC8GZyiXW9vLwBkMoPKy8r8aiSiqYW49cDiPkDxYM6B0H+OHKmqqnKZLtjjnRAgn8u98frrtbW1mUxGWKisrKy2tnbz5s19fX02VnXjNvGBdevWAUBtbe2ZM2f8ZzRpj20g7CSfyT5ARXxAdrFcLjexoQEAHnrooYDpOPB2oVF5eEtLCwAMHjx48ODBALClpcXG2Cb0cEhRFFh651IAmD17dmBKE9hJKErxSC5ZgXgwaxdh8aJFiHjVVVfZ8MaNNEOZQC7XUF+fSqWUUhMnTszn8yJ65GE7fl9fX0N9PQCs+M0K2ePJ88jGiP4uFk9oVNxfOeqAQRns+uuvZ+bdu3fv27cPEUWHCBrFeTKDBt12220i8Z1Llpg9wTmVslU6rTUivrtjx6G2tpRSN/zkBsMEUhJnp2yTWOVJTGgiS2Dt3flt5+jRowFg0aJF1g04HHdYiB8/flzc4OTXX4fiDgqtm6ztnDlzEHHq5VMFmU6wpG02078PBApEwkYnRPvDY48BQCaT2bF9RzRE08HDItb999338EMPR6J895JwcONLG8W4r7zyir9FBv7H56oAxT1AkhqttdZdXV319fUAMGbMGNlTdZi43PWLJDRMNlkiq3zboUPnnXceAMyZPdvmRkzEmozooVh94El9SKbQcr///vvpdBoAZs6c+e2339okMFzSC1KWYARnerH90a+O1tfVAcDQHw1ta2tjYq/gO66kshJQaO8caDSwnxvo+9OL2VY//bT45fLlyyPRbzyYDfIoChUhDx442FDfIC7b8sYbxkBh3BJp1h5T4JmlYiGplnAShFyZBDOTL7tMKbV48WKTjHtaJDOFiXBubksSFk6bNm0accEFAKAUvvD880F0qCmWQ2t2a6M0sIQmVlMJSX/ixImamhoA2LBhg9babrGRK07bzLxz5875180XDqyqqtq8+S92W4zYK7xpJBe20kkVTGTg4GSOpSoqpXBTyt27d++xY8cymcy0qVOVUmVlZfv371+3du3Jb76ZOWPG9OnTx40fX11dLa7ied7pU6c//ezTXbt2vfXWWx9++KEUGK+68spnn13bOKnR87x0KsVJ59HopCrmcC1yEJ0QStisVWufEILQRXzggfsfAIDJkycz88EDB+64/XYJGWz0NmrkqEmNjTNmzJgxfcakxsZRI0e5u1BDQ8P6detkMQteIahB+e5r6N8KkLTlBxByaU6cWFiMEsIiM8SsWbMA4Nprr/3tihWS5QDA+PHj582bN2bMGIXJZ4cXXXTRTTfd9Nqrr3Z3dwsmbEGJ4tNZCzo7QNHzARMCmOq0gtDBanDWy8xKqePHjjU0TOzp7Umn0xJajx49etlddy1durSqurqzs7Otra29vf3o0aNdZ88CwJDKypqamvHjxtXX11cPG+ZnF14qnXKzVgCMpiLugQADICR0w4Sdjim+jzmGEfz8+bXXJGGXCvPKlStPnDghA/R7SCNc5IQVLlXoxFlLs0I61ufAAMrJ752sCc0xzLhx46urq4mouampqblZoiPP8yTnMqgNNxOgf6VSKWtUjqeCPnW4ZxHSsOBbPdZLEm3a0YQKIWgaYD/pCg7YEPGrr74irUfX1oroUkQAEPZypsDkSoLlumjzQbh3IdqSYxFeSgEicyjLJKADJsAUhFEnS+F5nkJEpYwEDMkHieHc2u35iJwPGQViHQvOYWv05DRKF6iUu4jBpOH2JglyUqkUKgXRg+OgTyI8BFgwxbvawHKGqUk5CltGYRhQx1Z4EXzRwqRUujEs3t+WTCz2cFS0Mz0gjOD3WJjzaGRgIAZAv0fBWYF4+xoqBcRMHDvH55isQcNKLNsKt+gwA1G8f9Cpt9lTfGRQpnXCaTtyOiwG1nLGnsaU8jsAONz+A0UwysV6h0DsjEVbrBJ7kILFpOSWoZI9c+w3PKVUYu2LowpwuBEuaA0yGEEEZrRIcbkTi3YRMhEwFJO+/6Y/1gTMoDBCXgwc3TZjDF2ib9Ch9KKvMJFpEynZOTeArkU2nXOGQPyyodvDhxBt6gtL2Y+WLkCDoghCadHPve2SIS56if5L1+sxYSR353Ufw4G2z5ZQoFgPKgcNXN+pS9Z1F8fNv0+rsirRFxzXLeKtic+UahwO/59IXz9M83cJssMi+/xAdrcB3o+vPxdZq9gRk7O3lzZPiS7172POuPnsItsdMzhvYkbE/wGrxcTshuw99QAAAABJRU5ErkJggg==';
@@ -38,6 +40,98 @@ window.__ModuleLoader__.load({
     const SOURCE_MAX_H = 480;
     const SOURCE_DEFAULT_H = 84;
     const FILTER_THRESHOLD = 4;
+    // C07：窗口 privacy/trace 开关仅存进程内存；不随卸载持久化。
+    const WINDOW_TRACE = { enabled: false };
+    const RETENTION_NOTICE_KEY = 'pe.retentionNoticeSeen';
+    const REWRITE_VERSION_PREFIX = 'pe.rewriteVersions.';
+    // C08：清理版本时写入的清除时间戳（非正文），存在时旧 savedAt 的版本一律拒读
+    const REWRITE_VERSIONS_CLEARED_KEY = 'pe.rewriteVersionsClearedAt';
+    // C08：清除全部插件文本的默认范围与保留项（预览接口不可用时仍能在确认框列出）
+    const CLEANUP_SCOPE_IDS = [
+      'results',
+      'history',
+      'session',
+      'cloudCache',
+      'idempotency',
+      'feedback',
+      'audit',
+      'diagnostics',
+      'client.versions',
+    ];
+    const CLEANUP_PRESERVED_IDS = ['serviceConfig', 'host'];
+
+    /** C3-fix-1 D1：判断 /state 是否要求按当前宿主观测值重绑 trace（仅内存判断）。 */
+    function traceRebindPlan(value) {
+      const traceState = value && value.trace && typeof value.trace === 'object' ? value.trace : null;
+      const traceEnabled = Boolean(traceState && traceState.enabled);
+      const observedHost = value && typeof value.hostSessionId === 'string' ? value.hostSessionId.trim() : '';
+      const needed = Boolean(
+        traceEnabled &&
+        observedHost &&
+        (!traceState ||
+          traceState.hostSessionId !== observedHost ||
+          traceState.hostBound === false ||
+          traceState.hostStale === true),
+      );
+      return { needed, traceEnabled, observedHost };
+    }
+
+    /** C3-fix-1 D1：重绑响应校验；失败返回 accepted:false，调用方不得宣称已绑定。 */
+    function traceRebindOutcome(observedHost, responseOk, payload) {
+      const host = typeof observedHost === 'string' ? observedHost.trim() : '';
+      const accepted = Boolean(
+        host &&
+        responseOk === true &&
+        payload &&
+        payload.ok === true &&
+        payload.trace === true &&
+        payload.hostBound === true,
+      );
+      if (!accepted) {
+        return { accepted: false, hostBound: false, hostSessionId: null, errorKey: 'traceToggleFailed' };
+      }
+      const returnedHost =
+        typeof payload.hostSessionId === 'string' && payload.hostSessionId.trim()
+          ? payload.hostSessionId.trim()
+          : host;
+      return { accepted: true, hostBound: true, hostSessionId: returnedHost, errorKey: '' };
+    }
+
+    /** C3-fix-1 D2：仅 HTTP 2xx + ok:true + trace 布尔且等于 desired 才接受；失败保持切换前状态。 */
+    function traceToggleOutcome(desired, responseOk, payload, previousEnabled) {
+      const next = desired === true;
+      const previous = previousEnabled === true;
+      const accepted = Boolean(
+        responseOk === true &&
+        payload &&
+        payload.ok === true &&
+        typeof payload.trace === 'boolean' &&
+        payload.trace === next,
+      );
+      if (!accepted) {
+        return {
+          accepted: false,
+          changed: false,
+          enabled: previous,
+          hostBound: null,
+          hostSessionId: null,
+          errorKey: 'traceToggleFailed',
+        };
+      }
+      const hostSessionId =
+        typeof payload.hostSessionId === 'string' && payload.hostSessionId.trim()
+          ? payload.hostSessionId.trim()
+          : null;
+      const hostBound = next === true && payload.hostBound === true;
+      return {
+        accepted: true,
+        changed: true,
+        enabled: next,
+        hostBound,
+        hostSessionId,
+        errorKey: next && !hostBound ? 'traceHostUnbound' : '',
+      };
+    }
 
     function sourceHeightMax() {
       const viewport = typeof window !== 'undefined' && Number.isFinite(window.innerHeight) ? window.innerHeight : 900;
@@ -574,7 +668,18 @@ window.__ModuleLoader__.load({
       resultRestoreBody: '将把 {time} 的结果恢复到面板，聊天框不会改变；撤销只在当前会话有效。',
       resultRestored: '已恢复 {time} 的结果 · 撤销仅在本次会话有效',
       historyResultTag: '历史结果 · {time}',
-      resultTruncated: '正文超过 16KB，已截断。',
+      resultTruncated: '旧记录正文超过 16KB，已截断。',
+      resultTooLargeUnsaved: '结果超过 16KB，未保存（未截断）',
+      traceEnable: '开启隐私模式',
+      traceDisable: '关闭隐私模式',
+      traceOn: '本窗口隐私模式已开启',
+      traceOff: '本窗口隐私模式已关闭',
+      traceHostBound: '已绑定宿主会话（hostBound）',
+      traceHostUnbound: '仅本窗口，未绑定宿主会话',
+      traceToggleFailed: '隐私模式切换失败，请稍后重试',
+      retentionTitle: '本机留存与清除说明',
+      retentionConfirm: '我已了解',
+      retentionClearTitle: '清除方式',
       resultsHint: '结果保存在本机 ~/.dsh/prompt-enhancer/results.jsonl，最多 50 条，每条上限 16KB；清空只删这个文件。',
       clearResults: '清空记录',
       clearResultsConfirmTitle: '清空全部改写结果？',
@@ -582,6 +687,61 @@ window.__ModuleLoader__.load({
       clearResultsConfirm: '确认清空',
       clearResultsDone: '记录已清空',
       clearResultsFailed: '清空失败，请稍后重试',
+      cleanupTitle: '清除全部插件文本',
+      cleanupHint: '清除本插件保存的文本与派生记录；服务配置（providers.json/密钥）与宿主数据保留不动。',
+      cleanupAllText: '清除全部插件文本',
+      cleanupConfirmTitle: '确认清除全部插件文本？',
+      cleanupConfirmBody: '将清除以下范围：',
+      cleanupPreservedLabel: '保留不动：',
+      cleanupPreserved_serviceConfig: '服务配置（providers.json、密钥等）',
+      cleanupPreserved_host: '宿主数据',
+      cleanupConfirm: '确认清除',
+      cleanupReceiptTitle: '逐层清理回执',
+      cleanupStatus_cleared: '已清除',
+      cleanupStatus_failed: '失败',
+      cleanupStatus_skipped: '跳过',
+      cleanupRetry: '重试失败层',
+      cleanupDone: '全部插件文本已清除',
+      cleanupPartialFailed: '部分层清理失败，未全部清空，请查看回执后重试',
+      cleanupFailed: '清除失败，请稍后重试',
+      cleanupEpochFailed: '清理代际标记写入失败，未清除任何层',
+      cleanupPreviewFailed: '范围预览加载失败，仍将按默认范围清理',
+      cleanupRemoved: '删除 {n} 项',
+      cleanupErrorCode: '错误码：{code}',
+      cleanupLayer_results: '改写结果（results.jsonl）',
+      cleanupLayer_history: '预览历史',
+      cleanupLayer_session: '会话内存（改写/幂等/详情）',
+      cleanupLayer_cloudCache: '云端草稿缓存',
+      cleanupLayer_idempotency: '幂等表（idempotency.json）',
+      cleanupLayer_feedback: '反馈记录（feedback.jsonl）',
+      cleanupLayer_audit: '审计日志（audit.jsonl）',
+      cleanupLayer_diagnostics: '诊断文件',
+      cleanupLayer_clientVersions: '本窗口版本（localStorage）',
+      cleanupLayer_serviceConfig: '服务配置（保留）',
+      cleanupLayer_host: '宿主数据（保留）',
+      policyBannerAllowed: '生效通道：{channels}',
+      policyBannerDenied: '当前不可生成：{reason} · 生效通道：仅本地模板（已停用）',
+      policyReason_disposed: '插件已释放（disposed）',
+      policyReason_master_off: '主开关已关闭（master_off）',
+      policyReason_runtime_off: '运行时已关闭（runtime_off），可用 /enhance on 恢复',
+      policyReason_path_disabled: '当前目录已被禁用（path_disabled）',
+      policyReason_default: '访问被拒绝',
+      policyLocalOnly: '仅本地模板',
+      policyHostModel: '宿主模型',
+      policyOwnKeyAll: '全部自配 API',
+      policyOwnKeyProfiles: '自配 API（{list}）',
+      policyDirect: '直连',
+      policyNotAllowedReason: '当前未授权该操作（channel_not_allowed）',
+      policyProviderNotAllowedReason: '该配置不在授权范围内（provider_not_allowed）',
+      policyAutoNeedsAll: '自动识别会创建或改写任意服务商配置，需要全部自配 API 授权（当前受 allowedProviders 限制）',
+      providerSaveHint: '保存只校验格式，不会联网；拉取模型与测试连接才会联网，并受通道许可限制。',
+      providerModelsPurpose: '拉取模型会向该地址发送 GET /models 请求，需自配 API 许可。',
+      providerTestPurpose: '测试连接会向该地址发送最小对话请求，需自配 API 许可。',
+      providerAutoConfirm: '自动识别会依次请求 DeepSeek / Kimi / OpenAI，并保存识别结果。确认继续？',
+      providerAutoPurpose: '自动识别会联网探测 DeepSeek / Kimi / OpenAI，需全部自配 API 授权，点击后还需二次确认。',
+      providerAutoConfirmAction: '确认识别',
+      providerSavedFormatOnly: '已保存（仅校验格式，未联网）',
+      providerPoolSavedFormatOnly: '已填入并保存 {count} 个模型（仅校验格式，未联网），下一次改写即可按池切换',
     };
 
     const EN = {
@@ -996,7 +1156,18 @@ window.__ModuleLoader__.load({
       resultRestoreBody: 'The {time} result will replace the panel content. The composer is unchanged; undo lasts only this session.',
       resultRestored: 'Restored the {time} result · undo lasts only this session',
       historyResultTag: 'Saved result · {time}',
-      resultTruncated: 'The body exceeds 16KB and was truncated.',
+      resultTruncated: 'Old record body exceeded 16KB and was truncated.',
+      resultTooLargeUnsaved: 'Result exceeds 16KB and was not saved (not truncated)',
+      traceEnable: 'Enable private mode',
+      traceDisable: 'Disable private mode',
+      traceOn: 'Private mode is on for this window',
+      traceOff: 'Private mode is off for this window',
+      traceHostBound: 'Bound to host session (hostBound)',
+      traceHostUnbound: 'This window only; host session not bound',
+      traceToggleFailed: 'Could not toggle private mode. Try again.',
+      retentionTitle: 'Local retention and clearing notice',
+      retentionConfirm: 'Got it',
+      retentionClearTitle: 'How to clear',
       resultsHint: 'Results are stored locally at ~/.dsh/prompt-enhancer/results.jsonl (max 50, 16KB each). Clearing removes only this file.',
       clearResults: 'Clear results',
       clearResultsConfirmTitle: 'Clear all rewrite results?',
@@ -1004,6 +1175,61 @@ window.__ModuleLoader__.load({
       clearResultsConfirm: 'Clear',
       clearResultsDone: 'Results cleared',
       clearResultsFailed: 'Could not clear results. Try again.',
+      cleanupTitle: 'Clear all plugin text',
+      cleanupHint: 'Clears text and derived records saved by this plugin; service config (providers.json/keys) and host data are preserved.',
+      cleanupAllText: 'Clear all plugin text',
+      cleanupConfirmTitle: 'Clear all plugin text?',
+      cleanupConfirmBody: 'The following will be cleared:',
+      cleanupPreservedLabel: 'Preserved:',
+      cleanupPreserved_serviceConfig: 'Service config (providers.json, keys)',
+      cleanupPreserved_host: 'Host data',
+      cleanupConfirm: 'Clear',
+      cleanupReceiptTitle: 'Per-layer cleanup receipt',
+      cleanupStatus_cleared: 'Cleared',
+      cleanupStatus_failed: 'Failed',
+      cleanupStatus_skipped: 'Skipped',
+      cleanupRetry: 'Retry failed layers',
+      cleanupDone: 'All plugin text cleared',
+      cleanupPartialFailed: 'Some layers failed; not everything was cleared. Review the receipt and retry.',
+      cleanupFailed: 'Cleanup failed. Try again.',
+      cleanupEpochFailed: 'Could not write cleanup epoch marker; nothing was cleared.',
+      cleanupPreviewFailed: 'Could not load scope preview; the default scope will be cleared.',
+      cleanupRemoved: '{n} removed',
+      cleanupErrorCode: 'Error code: {code}',
+      cleanupLayer_results: 'Rewrite results (results.jsonl)',
+      cleanupLayer_history: 'Preview history',
+      cleanupLayer_session: 'Session memory (rewrite/idempotency/details)',
+      cleanupLayer_cloudCache: 'Cloud draft cache',
+      cleanupLayer_idempotency: 'Idempotency table (idempotency.json)',
+      cleanupLayer_feedback: 'Feedback log (feedback.jsonl)',
+      cleanupLayer_audit: 'Audit log (audit.jsonl)',
+      cleanupLayer_diagnostics: 'Diagnostics files',
+      cleanupLayer_clientVersions: 'Window versions (localStorage)',
+      cleanupLayer_serviceConfig: 'Service config (preserved)',
+      cleanupLayer_host: 'Host data (preserved)',
+      policyBannerAllowed: 'Active channels: {channels}',
+      policyBannerDenied: 'Generation unavailable: {reason} · Active channels: local template only (disabled)',
+      policyReason_disposed: 'Plugin disposed (disposed)',
+      policyReason_master_off: 'Master switch is off (master_off)',
+      policyReason_runtime_off: 'Runtime is off (runtime_off); use /enhance on to resume',
+      policyReason_path_disabled: 'Current directory is disabled (path_disabled)',
+      policyReason_default: 'Access denied',
+      policyLocalOnly: 'Local template only',
+      policyHostModel: 'Host model',
+      policyOwnKeyAll: 'All custom APIs',
+      policyOwnKeyProfiles: 'Custom APIs ({list})',
+      policyDirect: 'Direct',
+      policyNotAllowedReason: 'This action is not authorized (channel_not_allowed)',
+      policyProviderNotAllowedReason: 'This profile is not authorized (provider_not_allowed)',
+      policyAutoNeedsAll: 'Auto-detect may create or update any provider profile and requires unrestricted custom API access (currently limited by allowedProviders)',
+      providerSaveHint: 'Saving only validates the format locally; fetching models and testing access the network and require channel permission.',
+      providerModelsPurpose: 'Fetch models sends GET /models to this address and requires custom API permission.',
+      providerTestPurpose: 'Test connection sends a minimal chat request to this address and requires custom API permission.',
+      providerAutoConfirm: 'Auto-detect will contact DeepSeek / Kimi / OpenAI and save the result. Continue?',
+      providerAutoPurpose: 'Auto-detect probes DeepSeek / Kimi / OpenAI over the network, requires unrestricted custom API access, and asks for confirmation before sending.',
+      providerAutoConfirmAction: 'Confirm detect',
+      providerSavedFormatOnly: 'Saved (format check only, no network request)',
+      providerPoolSavedFormatOnly: 'Filled and saved {count} models (format check only, no network request); the pool is used on the next rewrite',
     };
 
     const STYLE = `
@@ -4778,27 +5004,145 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
       return renderBlocks(text, keyPrefix || 'rich', todoLabels);
     }
 
-    const REWRITE_VERSION_KEY = 'pe.rewriteVersions';
+    /** C09：改写版本按 projectId 命名空间存；旧全局键 pe.rewriteVersions 不再读取；trace/关闭持久化不读写 */
+    function rewriteVersionKey(projectId) {
+      const id = String(projectId || '').trim();
+      return id.length > 0 ? `${REWRITE_VERSION_PREFIX}${id}` : '';
+    }
 
-    /** 改写版本：只存文本与来源，最多 5 条；localStorage 不可用时静默退化为内存 */
-    function readRewriteVersions() {
+    function readRewriteVersionsClearedAt() {
       try {
-        const parsed = JSON.parse(window.localStorage.getItem(REWRITE_VERSION_KEY) || '[]');
-        if (!Array.isArray(parsed)) return [];
-        return parsed
-          .filter((item) => item && typeof item.text === 'string' && item.text.length > 0)
-          .slice(0, 5);
+        const raw = window.localStorage.getItem(REWRITE_VERSIONS_CLEARED_KEY);
+        if (raw === null || raw === '') return null;
+        const value = Number(raw);
+        return Number.isFinite(value) && value > 0 ? value : null;
+      } catch {
+        return null;
+      }
+    }
+
+    function normalizeRewriteVersionItems(items) {
+      if (!Array.isArray(items)) return [];
+      return items
+        .filter((item) => item && typeof item.text === 'string' && item.text.length > 0)
+        .slice(0, 5);
+    }
+
+    /** C08 A-69：无 clearedAt 时兼容旧裸数组与 v2；有 clearedAt 时仅接受 savedAt 更新的 {v:2,items} */
+    function readRewriteVersions(projectId, trace, persistenceAllowed) {
+      if (trace === true || persistenceAllowed === false) return [];
+      const key = rewriteVersionKey(projectId);
+      if (key.length === 0) return [];
+      try {
+        const clearedAt = readRewriteVersionsClearedAt();
+        const parsed = JSON.parse(window.localStorage.getItem(key) || '[]');
+        if (clearedAt === null) {
+          if (Array.isArray(parsed)) return normalizeRewriteVersionItems(parsed);
+          if (parsed && typeof parsed === 'object' && parsed.v === 2 && Number.isFinite(parsed.savedAt)) {
+            return normalizeRewriteVersionItems(parsed.items);
+          }
+          return [];
+        }
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return [];
+        if (parsed.v !== 2 || typeof parsed.savedAt !== 'number' || !Number.isFinite(parsed.savedAt)) return [];
+        if (!(parsed.savedAt > clearedAt)) return [];
+        return normalizeRewriteVersionItems(parsed.items);
       } catch {
         return [];
       }
     }
 
-    function writeRewriteVersions(list) {
+    function writeRewriteVersions(projectId, list, trace, persistenceAllowed) {
+      if (trace === true || persistenceAllowed === false) return;
+      const key = rewriteVersionKey(projectId);
+      if (key.length === 0) return;
       try {
-        window.localStorage.setItem(REWRITE_VERSION_KEY, JSON.stringify(list.slice(0, 5)));
+        const clearedAt = readRewriteVersionsClearedAt() || 0;
+        const savedAt = Math.max(Date.now(), clearedAt + 1);
+        window.localStorage.setItem(key, JSON.stringify({ v: 2, savedAt, items: list.slice(0, 5) }));
       } catch {
         // 隐私模式 / 配额满：只在本次会话里保留
       }
+    }
+
+    /** C08/C4-fix-1：用户确认清理后一律删除全部项目命名空间版本；仅全部键删除成功后才写入 clearedAt 使旧版本拒读（trace/persistenceAllowed 保留为兼容占位，不改写运行时策略） */
+    function clearClientRewriteVersions(trace, persistenceAllowed) {
+      // trace / persistenceAllowed 仅为兼容既有函数签名；清理是显式确认动作，不受 trace 或持久化开关限制。
+      void trace;
+      void persistenceAllowed;
+      let removed = 0;
+      try {
+        const keys = [];
+        for (let index = 0; index < window.localStorage.length; index += 1) {
+          const key = window.localStorage.key(index);
+          if (typeof key === 'string' && key.indexOf(REWRITE_VERSION_PREFIX) === 0) keys.push(key);
+        }
+        let failedKeys = 0;
+        for (const key of keys) {
+          try {
+            window.localStorage.removeItem(key);
+            removed += 1;
+          } catch {
+            // 单键失败继续清其余键，但整体不得伪装已清空
+            failedKeys += 1;
+          }
+        }
+        if (failedKeys > 0) {
+          // A-70：存在未删成功的键时不推进 clearedAt，便于失败诊断与重试删除剩余键
+          return { status: 'failed', removed, errorCode: 'CLIENT_STORAGE_FAILED', retryable: true };
+        }
+        const previous = readRewriteVersionsClearedAt() || 0;
+        const clearedAt = Math.max(Date.now(), previous + 1);
+        window.localStorage.setItem(REWRITE_VERSIONS_CLEARED_KEY, String(clearedAt));
+        return { status: 'cleared', removed, retryable: false };
+      } catch {
+        return { status: 'failed', removed, errorCode: 'CLIENT_STORAGE_FAILED', retryable: true };
+      }
+    }
+
+    /** C08：按层 id 取中英文案，未知层退回服务端标签。 */
+    function cleanupLayerLabel(t, id, fallback) {
+      const camel = String(id || '').replace(/\.([a-zA-Z0-9])/g, (_match, ch) => String(ch).toUpperCase());
+      const key = `cleanupLayer_${camel.replace(/[^a-zA-Z0-9_]/g, '_')}`;
+      const label = t(key);
+      if (label && label !== key) return label;
+      return fallback || String(id || '');
+    }
+
+    /** C08：把客户端版本层清理结果合并回服务端逐层回执，并同口径重算汇总 */
+    function mergeClientCleanupReceipt(serverReceipt, clientResult) {
+      if (!serverReceipt || !Array.isArray(serverReceipt.layers) || !clientResult) return serverReceipt;
+      const layers = serverReceipt.layers.map((layer) => {
+        if (!layer || layer.id !== 'client.versions') return layer;
+        if (clientResult.status === 'failed') {
+          return {
+            ...layer,
+            status: 'failed',
+            errorCode: clientResult.errorCode || 'cleanup_failed',
+            retryable: clientResult.retryable !== false,
+          };
+        }
+        if (clientResult.status === 'skipped') return { ...layer, status: 'skipped', retryable: false };
+        return {
+          ...layer,
+          status: 'cleared',
+          ...(typeof clientResult.removed === 'number' ? { removed: clientResult.removed } : {}),
+          retryable: false,
+        };
+      });
+      const cleared = layers.filter((layer) => layer && layer.status === 'cleared').length;
+      const failed = layers.filter((layer) => layer && layer.status === 'failed').length;
+      const skipped = layers.filter((layer) => layer && layer.status === 'skipped').length;
+      const kept = Array.isArray(serverReceipt.preserved) ? serverReceipt.preserved.length : 0;
+      const retryable = layers.some((layer) => layer && layer.status === 'failed' && layer.retryable !== false);
+      return {
+        ...serverReceipt,
+        ok: failed === 0,
+        partial: failed > 0,
+        layers,
+        summary: { cleared, failed, skipped, kept },
+        retryable,
+      };
     }
     /** 从改写结果里抽出待确认项：标签 + 模板里给出的候选值 */
     function extractTodos(text) {
@@ -4944,6 +5288,13 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         const [resultDetailView, setResultDetailView] = React.useState('sections');
         const [clearResultsArmed, setClearResultsArmed] = React.useState(false);
         const [clearingResults, setClearingResults] = React.useState(false);
+        // C08：清除全部插件文本（确认框 / 范围预览 / 逐层回执 / 失败重试）
+        const [cleanupArmed, setCleanupArmed] = React.useState(false);
+        const [cleanupBusy, setCleanupBusy] = React.useState(false);
+        const [cleanupPreview, setCleanupPreview] = React.useState(null);
+        const [cleanupPreviewError, setCleanupPreviewError] = React.useState(false);
+        const [cleanupReceipt, setCleanupReceipt] = React.useState(null);
+        const [cleanupError, setCleanupError] = React.useState('');
         // 视图状态收敛成一个 overlay，避免三个布尔互相排斥靠手写
         const [overlay, setOverlay] = React.useState(null);
         const [menuOpen, setMenuOpen] = React.useState(false);
@@ -4980,6 +5331,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         const [quickBusy, setQuickBusy] = React.useState(false);
         const [quickError, setQuickError] = React.useState('');
         const [quickOpen, setQuickOpen] = React.useState(false);
+        const [autoConfirmOpen, setAutoConfirmOpen] = React.useState(false);
         // 0.22：模型列表只服务当前编辑中的配置，切换配置/地址后立即清空
         const [modelOptions, setModelOptions] = React.useState([]);
         const [chatModelIds, setChatModelIds] = React.useState([]);
@@ -5022,6 +5374,45 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         // 0.34：限流退避的本地倒计时；只存起点，秒数由 elapsed 的 200ms 心跳推
         const [streamRetry, setStreamRetry] = React.useState(null);
         const [streamCancel, setStreamCancel] = React.useState(null);
+        // C06：窗口关闭时用 keepalive 通知 host 清理本会话的快照/预览/历史/去重
+        React.useEffect(() => {
+          if (typeof window === 'undefined') return undefined;
+          const closeWindowSession = () => {
+            try {
+              // C07：pagehide/beforeunload 同时释放本窗口 trace 登记与临时版本；只清内存，不写 localStorage
+              windowTraceRef.current = false;
+              WINDOW_TRACE.enabled = false;
+              try {
+                setVersions([]);
+              } catch {
+                // 卸载阶段忽略 React 状态更新
+              }
+              const traceBody = { sessionId: WINDOW_SESSION_ID, trace: false };
+              if (hostSessionIdRef.current) traceBody.hostSessionId = hostSessionIdRef.current;
+              fetch(`${API}/session/trace`, {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify(traceBody),
+                keepalive: true,
+              }).catch(() => {});
+              fetch(`${API}/session/close`, {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ sessionId: WINDOW_SESSION_ID }),
+                keepalive: true,
+              }).catch(() => {});
+            } catch {
+              // 页面卸载阶段忽略网络失败
+            }
+          };
+          const onPageHide = () => closeWindowSession();
+          window.addEventListener('pagehide', onPageHide);
+          window.addEventListener('beforeunload', onPageHide);
+          return () => {
+            window.removeEventListener('pagehide', onPageHide);
+            window.removeEventListener('beforeunload', onPageHide);
+          };
+        }, []);
         const [rewriteDraft, setRewriteDraft] = React.useState('');
         const [editingRewrite, setEditingRewrite] = React.useState(false);
         // 0.19：编辑保存是独立状态，不能和 rewriteDirty（未保存）混用
@@ -5037,7 +5428,23 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         const [toastAction, setToastAction] = React.useState(null);
         const [showOriginal, setShowOriginal] = React.useState(false);
         const [rawOpen, setRawOpen] = React.useState(false);
-        const [versions, setVersions] = React.useState(() => readRewriteVersions());
+        const [versions, setVersions] = React.useState([]);
+        // C07/C09：项目作用域、持久化开关、窗口 trace（仅内存）与首次使用留存说明标记
+        const projectIdRef = React.useRef('');
+        const persistenceAllowedRef = React.useRef(true);
+        const windowTraceRef = React.useRef(false);
+        const hostSessionIdRef = React.useRef(null);
+        const traceRebindInFlightRef = React.useRef(null);
+        const [traceOn, setTraceOn] = React.useState(false);
+        const [traceHostBound, setTraceHostBound] = React.useState(false);
+        const [retentionInfo, setRetentionInfo] = React.useState(null);
+        const [retentionSeen, setRetentionSeen] = React.useState(() => {
+          try {
+            return window.localStorage.getItem(RETENTION_NOTICE_KEY) === '1';
+          } catch {
+            return false;
+          }
+        });
         const [refineDraft, setRefineDraft] = React.useState('');
         const [refineSource, setRefineSource] = React.useState('');
         const [reviewOpen, setReviewOpen] = React.useState(false);
@@ -5088,12 +5495,108 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         const hasStageResult = Boolean(notice || rewrite || full);
         const sourceResizeCleanup = React.useRef(null);
 
+        // C01/C04/C05：/state.policy 是只读策略快照；旧宿主没有该字段时按可生成处理。
+        const policy = runtime && runtime.policy && typeof runtime.policy === 'object' ? runtime.policy : null;
+        const policyAllowed = !policy || policy.allowed !== false;
+        const policyReasonLabel = (reason) => {
+          const key = `policyReason_${reason || 'default'}`;
+          const translated = t(key);
+          return translated && translated !== key ? translated : t('policyReason_default');
+        };
+        const policyChannelSummary = () => {
+          if (!policy || !policy.channels) return t('policyLocalOnly');
+          const channels = policy.channels;
+          if (!policy.allowed || (!channels.hostModel && !channels.ownKey)) return t('policyLocalOnly');
+          const parts = [];
+          if (channels.localTemplate) parts.push(t('policyLocalOnly'));
+          if (channels.hostModel) parts.push(t('policyHostModel'));
+          if (channels.ownKey) {
+            if (channels.profiles === 'all') parts.push(t('policyOwnKeyAll'));
+            else if (Array.isArray(channels.profiles) && channels.profiles.length > 0) {
+              parts.push(t('policyOwnKeyProfiles').replace('{list}', channels.profiles.join(', ')));
+            }
+            if (channels.direct) parts.push(t('policyDirect'));
+          }
+          return parts.join(' + ');
+        };
+        const policyDenyMessage = (reason) =>
+          `${t('policyBannerDenied').split(' · ')[0].replace('{reason}', policyReasonLabel(reason))}`;
+        const policyDeniedForResponse = (value) => {
+          if (!value) return t('policyReason_default');
+          if (value.error === 'channel_not_allowed') return t('policyNotAllowedReason');
+          if (value.error === 'provider_not_allowed') return t('policyProviderNotAllowedReason');
+          if (value.error === 'access_denied') return policyReasonLabel(value.reason);
+          return (value && value.error) || t('failed');
+        };
+
         widthRef.current = width;
         sourceHeightRef.current = sourceHeight;
 
+        /** C3-fix-1 D1：trace 开启期间宿主 session 变化时单飞重绑；失败保持 trace 开启但不宣称已绑定。 */
+        const runTraceRebind = React.useCallback((observedHost) => {
+          const host = typeof observedHost === 'string' ? observedHost.trim() : '';
+          if (!host) return Promise.resolve(null);
+          if (traceRebindInFlightRef.current) return traceRebindInFlightRef.current;
+          const pending = fetch(`${API}/session/trace`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              sessionId: WINDOW_SESSION_ID,
+              trace: true,
+              hostSessionId: host,
+            }),
+          })
+            .then(async (response) => {
+              const payload = await response.json().catch(() => null);
+              const outcome = traceRebindOutcome(host, response.ok === true, payload);
+              if (!outcome.accepted) {
+                setTraceHostBound(false);
+                setRewriteError(t(outcome.errorKey || 'traceToggleFailed'));
+                return null;
+              }
+              const boundHost = outcome.hostSessionId || host;
+              hostSessionIdRef.current = boundHost;
+              setTraceHostBound(true);
+              setRewriteError((prev) =>
+                prev === t('traceToggleFailed') || prev === t('traceHostUnbound') ? '' : prev,
+              );
+              // 按重绑返回的 state 刷新界面 trace 状态，不重新请求 /state 形成循环
+              const returnedState =
+                payload && payload.state && typeof payload.state === 'object' ? payload.state : null;
+              setRuntime((prev) => {
+                if (!prev || typeof prev !== 'object') return prev;
+                return {
+                  ...prev,
+                  hostSessionId: boundHost,
+                  trace: {
+                    ...(prev.trace && typeof prev.trace === 'object' ? prev.trace : {}),
+                    ...(returnedState || {}),
+                    enabled: true,
+                    hostBound: true,
+                    hostSessionId: boundHost,
+                    hostStale: false,
+                    windowSessionId: WINDOW_SESSION_ID,
+                  },
+                };
+              });
+              return payload;
+            })
+            .catch(() => {
+              setTraceHostBound(false);
+              setRewriteError(t('traceToggleFailed'));
+              return null;
+            })
+            .finally(() => {
+              traceRebindInFlightRef.current = null;
+            });
+          traceRebindInFlightRef.current = pending;
+          return pending;
+        }, [t]);
+
         const loadState = React.useCallback((titlebar) => {
           const suffix = typeof titlebar === 'number' ? `&titlebar=${titlebar}` : '';
-          return fetch(`${API}/state?source=client${suffix}`, { headers: { accept: 'application/json' } })
+          const projectParam = projectIdRef.current ? `&projectId=${encodeURIComponent(projectIdRef.current)}` : '';
+          return fetch(`${API}/state?source=client&sessionId=${encodeURIComponent(WINDOW_SESSION_ID)}${projectParam}${suffix}`, { headers: { accept: 'application/json' } })
             .then((response) => {
               if (!response.ok) {
                 // 只有「路由不存在」才代表挂载失败；网络抖动仍走既有错误态
@@ -5104,15 +5607,44 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
             })
             .then((value) => {
               if (value && value.ok) {
+                const nextProject = typeof value.projectId === 'string' ? value.projectId.trim() : '';
+                const prevProject = projectIdRef.current;
+                const persistenceEnabled = value.persistenceEnabled !== false;
+                persistenceAllowedRef.current = persistenceEnabled;
+                const traceState = value.trace && typeof value.trace === 'object' ? value.trace : null;
+                const traceEnabled = Boolean(traceState && traceState.enabled);
+                const rebindPlan = traceRebindPlan(value);
+                const observedHost =
+                  typeof value.hostSessionId === 'string' && value.hostSessionId.trim() ? value.hostSessionId.trim() : '';
+                windowTraceRef.current = traceEnabled;
+                WINDOW_TRACE.enabled = traceEnabled;
+                setTraceOn(traceEnabled);
+                setTraceHostBound(Boolean(traceState && traceState.hostBound) && !rebindPlan.needed);
+                hostSessionIdRef.current = observedHost || null;
+                if (nextProject.length > 0 && nextProject !== prevProject) {
+                  projectIdRef.current = nextProject;
+                  setVersions(
+                    traceEnabled || !persistenceEnabled
+                      ? []
+                      : readRewriteVersions(nextProject, traceEnabled, persistenceEnabled),
+                  );
+                } else if (traceEnabled || !persistenceEnabled) {
+                  setVersions([]);
+                }
                 setRuntime(value);
                 setRuntimeAt(Date.now());
                 setApiReady(true);
+                if (rebindPlan.needed) {
+                  setTraceHostBound(false);
+                  return runTraceRebind(rebindPlan.observedHost).then(() => value);
+                }
               }
+              return value;
             })
             .catch(() => {
               // 保持上一次挂载状态；真正 404 已在上面标成 down
             });
-        }, []);
+        }, [runTraceRebind]);
 
         /** 手动重挂只尝试一次；失败后保持「接口未就绪」，不弹错误堆栈。 */
         const retryMount = React.useCallback(() => {
@@ -5132,9 +5664,16 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         }, [loadState]);
 
         const loadHistory = React.useCallback(() => {
-          fetch(`${API}/history`, { headers: { accept: 'application/json' } })
+          // C07：trace 或关闭持久化时不读历史（不复用旧内容）
+          if (windowTraceRef.current || persistenceAllowedRef.current === false) {
+            setHistory([]);
+            return Promise.resolve();
+          }
+          const projectParam = projectIdRef.current ? `&projectId=${encodeURIComponent(projectIdRef.current)}` : '';
+          return fetch(`${API}/history?sessionId=${encodeURIComponent(WINDOW_SESSION_ID)}${projectParam}`, { headers: { accept: 'application/json' } })
             .then((response) => response.json())
             .then((value) => {
+              if (windowTraceRef.current) return;
               if (value && value.ok) setHistory(Array.isArray(value.items) ? value.items : []);
             })
             .catch(() => {});
@@ -5143,18 +5682,37 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         /** 记录页的持久结果：与内存 /history 分开请求，互不覆盖。 */
         const loadResults = React.useCallback((query) => {
           const current = query || resultQueryRef.current;
+          // C07：trace 或关闭持久化时不读记录（不复用旧结果）
+          if (windowTraceRef.current || persistenceAllowedRef.current === false) {
+            setResults([]);
+            setResultCounts({ matched: 0, total: 0 });
+            setResultsLoading(false);
+            return Promise.resolve();
+          }
+          const projectId = projectIdRef.current;
+          // C3-fix-1 D3：projectId 缺失时 fail-closed，不发送无项目作用域的 /results 请求
+          if (!projectId) {
+            setResults([]);
+            setResultCounts({ matched: 0, total: 0 });
+            setResultsLoading(false);
+            return Promise.resolve();
+          }
           const params = new URLSearchParams();
           params.set('limit', '20');
+          params.set('projectId', projectId);
+          params.set('viewerSessionId', WINDOW_SESSION_ID);
           const keyword = String(current.q || '').trim();
           if (keyword.length >= 2) params.set('q', keyword);
           if (current.stage && current.stage !== 'all') params.set('stage', current.stage);
           if (current.applied === 'yes') params.set('applied', 'true');
           if (current.applied === 'no') params.set('applied', 'false');
+          if (current.since) params.set('since', String(current.since));
           setResultsLoading(true);
           setResultsError('');
           return fetch(`${API}/results?${params.toString()}`, { headers: { accept: 'application/json' } })
             .then((response) => response.json())
             .then((value) => {
+              if (windowTraceRef.current) return;
               if (value && value.ok) {
                 const items = Array.isArray(value.items) ? value.items : [];
                 setResults(items);
@@ -5223,8 +5781,30 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           const timer = setTimeout(() => {
             if (bodyRef.current) bodyRef.current.focus();
           }, 40);
-          return () => clearTimeout(timer);
+          // C3-fix-1 D1：面板打开期间轻量轮询 /state，及时感知 hostSessionId 变化并触发单飞重绑
+          const traceWatch = setInterval(() => {
+            if (windowTraceRef.current) void loadState();
+          }, 5000);
+          return () => {
+            clearTimeout(timer);
+            clearInterval(traceWatch);
+          };
         }, [open, tab, overlay, loadState]);
+
+        // C07：首次使用显示留存层清单与清除方式；仅写非正文布尔标记 pe.retentionNoticeSeen
+        React.useEffect(() => {
+          if (!open || retentionSeen) return undefined;
+          let cancelled = false;
+          fetch(`${API}/retention`, { headers: { accept: 'application/json' } })
+            .then((response) => response.json())
+            .then((value) => {
+              if (!cancelled && value && value.ok) setRetentionInfo(value);
+            })
+            .catch(() => {});
+          return () => {
+            cancelled = true;
+          };
+        }, [open, retentionSeen]);
 
         React.useEffect(
           () => () => {
@@ -5363,8 +5943,105 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           }, 5000);
         }
 
+        /** C07：切换窗口 trace：先取 /state.hostSessionId，再登记 /session/trace；状态仅内存，不写 localStorage。 */
+        async function toggleWindowTrace(next) {
+          const desired = next === true;
+          const previous = windowTraceRef.current === true;
+          try {
+            const stateResponse = await fetch(
+              `${API}/state?source=client&sessionId=${encodeURIComponent(WINDOW_SESSION_ID)}`,
+              { headers: { accept: 'application/json' } },
+            );
+            const stateValue = await stateResponse.json().catch(() => null);
+            const observedHost =
+              stateValue && typeof stateValue.hostSessionId === 'string' && stateValue.hostSessionId.trim().length > 0
+                ? stateValue.hostSessionId.trim()
+                : '';
+            const requestBody = {
+              sessionId: WINDOW_SESSION_ID,
+              trace: desired,
+              ...(observedHost ? { hostSessionId: observedHost } : {}),
+            };
+            const response = await fetch(`${API}/session/trace`, {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify(requestBody),
+            });
+            const payload = await response.json().catch(() => null);
+            const outcome = traceToggleOutcome(desired, response.ok === true, payload, previous);
+            // C3-fix-1 D2：HTTP 非 2xx、非 JSON、ok:false、trace 缺失/不符时保持切换前状态，不虚报成功
+            if (!outcome.accepted) {
+              setRewriteError(t(outcome.errorKey || 'traceToggleFailed'));
+              return null;
+            }
+            windowTraceRef.current = outcome.enabled;
+            WINDOW_TRACE.enabled = outcome.enabled;
+            setTraceOn(outcome.enabled);
+            setTraceHostBound(outcome.hostBound === true);
+            if (outcome.hostSessionId) {
+              hostSessionIdRef.current = outcome.hostSessionId;
+            } else if (observedHost) {
+              hostSessionIdRef.current = observedHost;
+            }
+            setRewriteError((prev) =>
+              outcome.errorKey
+                ? t(outcome.errorKey)
+                : prev === t('traceToggleFailed') || prev === t('traceHostUnbound')
+                  ? ''
+                  : prev,
+            );
+            // 仅在确认成功后清空当前窗口内存版本；trace 期间不读不复用版本/历史/缓存
+            setVersions([]);
+            if (outcome.enabled) {
+              setHistory([]);
+              setResults([]);
+              setResultCounts({ matched: 0, total: 0 });
+            }
+            return payload;
+          } catch {
+            // 网络/解析异常：保持切换前状态，不清空版本/历史冒充成功
+            windowTraceRef.current = previous;
+            WINDOW_TRACE.enabled = previous;
+            setTraceOn(previous);
+            setRewriteError(t('traceToggleFailed'));
+            return null;
+          }
+        }
+
+        function confirmRetentionNotice() {
+          try {
+            // 只写非正文布尔标记，不保存任何正文
+            window.localStorage.setItem(RETENTION_NOTICE_KEY, '1');
+          } catch {
+            // 隐私模式下仅本次会话记住
+          }
+          setRetentionSeen(true);
+        }
+
+        /** C06：预览请求体也携带内存会话标识；host 历史条目按 sessionId 归属，closeSession 时清除对应项。 */
+        async function requestPreviewSnapshot(seed, view) {
+          const value = String(seed || '').trim();
+          if (value.length === 0) return null;
+          const response = await fetch(`${API}/preview`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              text: value,
+              view: view === 'full' ? 'full' : 'notice',
+              tier: OUTPUT_TIER,
+              sessionId: WINDOW_SESSION_ID,
+              ...(projectIdRef.current ? { projectId: projectIdRef.current } : {}),
+            }),
+          });
+          return response.json();
+        }
+
         /** 第一段：只生成边界/约束/规范；只有显式点击或快捷键会进来 */
         async function requestConstraints(seed) {
+          if (!policyAllowed) {
+            setError(policyDenyMessage(policy && policy.reason));
+            return;
+          }
           const value = String(seed || '').trim();
           if (value.length === 0) {
             setError(t('empty'));
@@ -5377,12 +6054,17 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           setFbDone(false);
           setRewriteStale(Boolean(rewrite));
           try {
-            const response = await fetch(`${API}/constraints`, {
+            const response = await fetch(`${API}/constraints${projectIdRef.current ? `?projectId=${encodeURIComponent(projectIdRef.current)}` : ''}`, {
               method: 'POST',
               headers: { 'content-type': 'application/json' },
-              body: JSON.stringify({ text: value }),
+              body: JSON.stringify({ text: value, sessionId: WINDOW_SESSION_ID }),
             });
             const payload = await response.json();
+            // C07：>16KiB 不截断、不保存，给出明确提示
+            if (payload && (payload.code === 'result_too_large' || payload.persistError === 'result_too_large' || payload.error === 'result_too_large')) {
+              setError(t('resultTooLargeUnsaved'));
+              return;
+            }
             if (!payload || payload.ok === false) throw new Error((payload && payload.error) || t('failed'));
             setNotice(payload);
             setNoticeAt(Date.now());
@@ -5612,12 +6294,15 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           setUndo({ text: previous, value, recordId: appliedRecordId });
           setApplied(true);   // 替换成功后 primary 立即消失，避免重复点击
           flash(t('applied'));
-          if (appliedRecordId.length > 0) {
-            fetch(`${API}/results/${encodeURIComponent(appliedRecordId)}/applied`, {
-              method: 'POST',
-              headers: { 'content-type': 'application/json' },
-              body: JSON.stringify({ applied: true }),
-            })
+          if (appliedRecordId.length > 0 && !windowTraceRef.current) {
+            fetch(
+              `${API}/results/${encodeURIComponent(appliedRecordId)}/applied?viewerSessionId=${encodeURIComponent(WINDOW_SESSION_ID)}`,
+              {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ applied: true }),
+              },
+            )
               .then((response) => response.json())
               .then((payload) => {
                 if (payload && payload.ok) {
@@ -5669,6 +6354,14 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
             throw cause;
           }
           if (!first || first.type !== 'open') {
+            // C01：流式拒绝（先 error 再 end）不得回退普通入口重试，直接按拒绝展示
+            if (first && first.type === 'error' && first.code === 'access_denied') {
+              reader.cancel();
+              const denied = new Error(policyDenyMessage(first.reason));
+              denied.name = 'AccessDenied';
+              denied.reason = first.reason;
+              throw denied;
+            }
             reader.cancel();
             throw Object.assign(new Error('stream_unavailable'), { name: 'StreamUnavailable' });
           }
@@ -5712,6 +6405,12 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
             signal: controller.signal,
           });
           const payload = await response.json();
+          if (payload && payload.error === 'access_denied') {
+            const denied = new Error(policyDenyMessage(payload.reason));
+            denied.name = 'AccessDenied';
+            denied.reason = payload.reason;
+            throw denied;
+          }
           if (!payload || (payload.ok === false && payload.provider !== 'none')) {
             throw new Error((payload && payload.error) || t('failed'));
           }
@@ -5720,6 +6419,10 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
 
         /** 0.35：结果卡里的一句补充要求 → 以当前规格为新基线重生成；空输入不提交 */
         function submitRefine() {
+          if (!policyAllowed) {
+            setRewriteError(policyDenyMessage(policy && policy.reason));
+            return;
+          }
           const requirement = refineDraft.trim();
           if (requirement.length === 0 || rewriting) return;
           requestRewrite({ stage: 'refine', requirement });
@@ -5728,6 +6431,10 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         /** 第二段：显式扩写；基线必须是第一段的 composedText。0.32 优先流式，探不到就回退。
          *  0.35 refine：以「当前结果」为当前规格，带原文和一句补充要求重生成，不重打原文。 */
         async function requestRewrite(options) {
+          if (!policyAllowed) {
+            setRewriteError(policyDenyMessage(policy && policy.reason));
+            return;
+          }
           const refine = Boolean(options && options.stage === 'refine');
           const requirement = refine && typeof options.requirement === 'string' ? options.requirement.trim() : '';
           const noticeBase = notice && typeof notice.composedText === 'string' ? notice.composedText.trim() : '';
@@ -5751,12 +6458,14 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           const sourceText = refine ? resolvedSource : typeof notice.sourceText === 'string' ? notice.sourceText : text;
           const constraintText = refine ? refineCurrent : typeof notice.constraintText === 'string' ? notice.constraintText : '';
           const requestBody = {
+            ...(projectIdRef.current ? { projectId: projectIdRef.current } : {}),
             text: refine ? requirement : base,
             baseText: base,
             stage: refine ? 'refine' : 'expand',
             sourceText,
             constraintText,
             tier: OUTPUT_TIER,
+            sessionId: WINDOW_SESSION_ID,
           };
           let controller = new AbortController();
           abortRef.current = controller;
@@ -5788,7 +6497,12 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
 
             setRewriteAt(Date.now());
             setRewriteText(typeof payload.text === 'string' ? payload.text : '');
-            loadResults();
+            // C07：>16KiB 不截断、不保存，保留本次生成文本并明确提示
+            if (payload && (payload.persistError === 'result_too_large' || payload.code === 'result_too_large')) {
+              setRewriteError(t('resultTooLargeUnsaved'));
+            } else if (!windowTraceRef.current) {
+              loadResults();
+            }
             rewriteBaseRef.current = refine ? noticeBase : base;
             setRefineSource(sourceText);
             setRefineDraft('');
@@ -5805,12 +6519,15 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
             setOtherFor('');
             setFocusQuestion('');
             const version = buildRewriteVersion(payload, sourceText, Date.now());
-            if (version.text.length > 0) {
+            // C07/C09：trace、关闭持久化或无项目作用域时不写版本；按 projectId 命名空间存储
+            if (version.text.length > 0 && !windowTraceRef.current && persistenceAllowedRef.current !== false && projectIdRef.current) {
               setVersions((previous) => {
                 const next = [version, ...previous.filter((item) => item.text !== version.text)].slice(0, 5);
-                writeRewriteVersions(next);
+                writeRewriteVersions(projectIdRef.current, next, windowTraceRef.current, persistenceAllowedRef.current);
                 return next;
               });
+            } else if (windowTraceRef.current || persistenceAllowedRef.current === false) {
+              setVersions([]);
             }
           };
 
@@ -5824,6 +6541,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
               const probeFailed =
                 Boolean(cause) && (cause.name === 'StreamUnavailable' || cause.name === 'StreamProbeTimeout');
               if (cancelRequestedRef.current && aborted) throw cause;
+              if (cause && cause.name === 'AccessDenied') throw cause;
               if (!cancelRequestedRef.current && probeFailed) {
                 try {
                   controller.abort();
@@ -5904,24 +6622,42 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           );
         }
 
-        function autoDetect() {
+        function autoDetect(confirmed) {
           const key = quickKey.trim();
           if (key.length === 0) {
             setQuickError(t('quickPlaceholder'));
             return;
           }
+          // C05：权限先在本地拦截，未授权/受限白名单不发任何请求
+          if (policy && (!policyAllowed || !policy.channels || !policy.channels.cloudEnabled || !policy.channels.ownKey)) {
+            setAutoConfirmOpen(false);
+            setQuickError(`${t('policyNotAllowedReason')}：${policyReasonLabel(policy.allowed === false ? policy.reason : 'channel_not_allowed')}`);
+            return;
+          }
+          if (policy && policy.channels && policy.channels.profiles !== 'all') {
+            setAutoConfirmOpen(false);
+            setQuickError(t('policyAutoNeedsAll'));
+            return;
+          }
+          // 必须点击确认后才真正发送 confirm:true
+          if (confirmed !== true) {
+            setQuickError('');
+            setAutoConfirmOpen(true);
+            return;
+          }
+          setAutoConfirmOpen(false);
           setQuickBusy(true);
           setQuickError('');
           fetch(`${API}/providers/auto`, {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ apiKey: key }),
+            body: JSON.stringify({ apiKey: key, confirm: true }),
           })
             .then((response) => response.json())
             .then((value) => {
               setQuickBusy(false);
               if (!value || value.ok === false) {
-                setQuickError((value && value.error) || t('failed'));
+                setQuickError(value && value.error === 'confirmation_required' ? t('providerAutoConfirm') : policyDeniedForResponse(value));
                 return;
               }
               setQuickKey('');
@@ -6162,14 +6898,18 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                   };
                 });
                 loadProfiles();
-                flash(t('providerPoolSaved').replace('{count}', String(parsePoolText(draft.modelPoolText).length)));
+                flash(
+                  value.formatOnly === true
+                    ? t('providerPoolSavedFormatOnly').replace('{count}', String(parsePoolText(draft.modelPoolText).length))
+                    : t('providerPoolSaved').replace('{count}', String(parsePoolText(draft.modelPoolText).length)),
+                );
                 return;
               }
               setEditing(null);
               setProviderError('');
               setQuickOpen(false);
               loadProfiles();
-              flash(t('providerSaved'));
+              flash(value.formatOnly === true ? t('providerSavedFormatOnly') : t('providerSaved'));
             })
             .catch((cause) => setProviderError(String((cause && cause.message) || cause)))
             .finally(() => setPoolSaving(false));
@@ -6188,7 +6928,8 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                 setActiveProfileId(value.activeId ?? null);
                 setClearActiveArmed(false);
                 loadProfiles();
-                flash(id === null ? t('activeCleared') : t('providerActivated'));
+                const activated = id === null ? t('activeCleared') : t('providerActivated');
+                flash(value.notice ? `${activated} · ${value.notice}` : activated);
               }
             })
             .catch((cause) => setProviderError(String((cause && cause.message) || cause)));
@@ -6208,7 +6949,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                 return;
               }
               setGlobalFallback(value.globalFallback || { enabled: false, order: [] });
-              flash(t('globalFallbackSaved'));
+              flash(value.notice ? `${t('globalFallbackSaved')} · ${value.notice}` : t('globalFallbackSaved'));
             })
             .catch((cause) => setProviderError(String((cause && cause.message) || cause)));
         }
@@ -6264,7 +7005,11 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
               setRewriteError('');
               setRewriteCancel(null);
               setFallbackDetailOpen(false);
-              flash(t('fallbackActivated').replace('{name}', target.name));
+              flash(
+                value.notice
+                  ? `${t('fallbackActivated').replace('{name}', target.name)} · ${value.notice}`
+                  : t('fallbackActivated').replace('{name}', target.name),
+              );
             })
             .catch(() => setFallbackSwitchError(t('fallbackSwitchFailed')))
             .finally(() => setFallbackSwitching(''));
@@ -6297,7 +7042,8 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                 const countText = modelCount ? ` · ${t('modelCountLabel').replace('{count}', String(modelCount))}` : '';
                 flash(`${t('testOk').replace('{ms}', String(value.latencyMs ?? 0))}${countText}`);
               } else {
-                const label = (value && (value.errorLabel || value.error)) || t('failed');
+                const denied = value && (value.error === 'access_denied' || value.error === 'channel_not_allowed' || value.error === 'provider_not_allowed');
+                const label = denied ? policyDeniedForResponse(value) : ((value && (value.errorLabel || value.error)) || t('failed'));
                 const action = value && value.errorAction;
                 const message = action ? `${label} · ${action}` : label;
                 setProviderChecks((prev) => ({ ...prev, [key]: { ok: false, at: checkedAt, error: message, modelExists, modelCount } }));
@@ -6361,7 +7107,8 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                 setChatModelIds([]);
                 setModelListOpen(false);
                 setModelListCount(null);
-                setModelListError((value && value.error) || t('failed'));
+                const denied = value && (value.error === 'access_denied' || value.error === 'channel_not_allowed' || value.error === 'provider_not_allowed');
+                setModelListError(denied ? policyDeniedForResponse(value) : ((value && value.error) || t('failed')));
                 return;
               }
               const ids = Array.isArray(value.items)
@@ -6504,6 +7251,11 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
 
         /** 唯一生成入口：按当前页签决定走第一段还是第二段 */
         function generateCurrent() {
+          if (!policyAllowed) {
+            if (tab === 'full') setRewriteError(policyDenyMessage(policy && policy.reason));
+            else setError(policyDenyMessage(policy && policy.reason));
+            return;
+          }
           if (tab === 'full') {
             // 过期不是错误：旧基底不能继续扩写，先回第一段按当前文本重生成约束
             if (stale) {
@@ -6610,11 +7362,20 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         /** 结果列表只拿摘要；点开时再取全文，避免一次渲染 16KB × 20。 */
         function openResultDetail(item) {
           if (!item || typeof item.id !== 'string') return;
+          // C3-fix-1 D3：trace 窗口早退，不发详情请求；服务端同样按 viewerSessionId/sessionId 阻断
+          if (windowTraceRef.current) {
+            setResultDetail(null);
+            setResultDetailLoading(false);
+            return;
+          }
           setResultDetail(null);
           setResultDetailView('sections');
           setResultDetailLoading(true);
           setResultsError('');
-          fetch(`${API}/results/${encodeURIComponent(item.id)}`, { headers: { accept: 'application/json' } })
+          fetch(
+            `${API}/results/${encodeURIComponent(item.id)}?viewerSessionId=${encodeURIComponent(WINDOW_SESSION_ID)}`,
+            { headers: { accept: 'application/json' } },
+          )
             .then((response) => response.json())
             .then((value) => {
               if (value && value.ok && value.item) setResultDetail(value.item);
@@ -6655,6 +7416,79 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           if (provider === 'profile') return t('models');
           if (provider === 'local-template' || provider === '') return t('rewriteLocal');
           return provider;
+        }
+
+        /** C08：打开确认框并拉取清理范围预览（只读）。 */
+        function armCleanup() {
+          setCleanupArmed(true);
+          setCleanupError('');
+          setCleanupPreview(null);
+          setCleanupPreviewError(false);
+          fetch(`${API}/cleanup`, { headers: { accept: 'application/json' } })
+            .then((response) => response.json())
+            .then((value) => {
+              if (value && value.ok === true && Array.isArray(value.layers)) setCleanupPreview(value);
+              else setCleanupPreviewError(true);
+            })
+            .catch(() => setCleanupPreviewError(true));
+        }
+
+        /** C08：POST /cleanup 逐层回执；客户端版本层由本窗口清理后合并；部分失败不宣称全部清空。 */
+        async function runCleanupNow() {
+          if (cleanupBusy) return;
+          setCleanupBusy(true);
+          setCleanupError('');
+          try {
+            const response = await fetch(`${API}/cleanup`, {
+              method: 'POST',
+              headers: { 'content-type': 'application/json', accept: 'application/json' },
+              body: JSON.stringify({ scope: 'all_text', confirm: true }),
+            });
+            const payload = await response.json().catch(() => null);
+            if (!response.ok || !payload || !Array.isArray(payload.layers)) {
+              setCleanupError(t('cleanupFailed'));
+              return;
+            }
+            if (payload.error === 'cleanup_epoch_failed') {
+              setCleanupReceipt(payload);
+              setCleanupError(t('cleanupEpochFailed'));
+              return;
+            }
+            const clientOutcome = clearClientRewriteVersions(
+              windowTraceRef.current,
+              persistenceAllowedRef.current,
+            );
+            const merged = mergeClientCleanupReceipt(payload, clientOutcome);
+            setCleanupReceipt(merged);
+            // C4-fix-1：客户端版本层已清空时，即使服务端其他层部分失败，也立即同步清空本窗口内存版本与 undo；
+            // 其余历史/结果/详情/关闭确认框/全清提示仍严格走 merged.ok===true && merged.partial!==true。
+            if (clientOutcome.status === 'cleared') {
+              setVersions([]);
+              clearVersionUndo();
+            }
+            if (merged.ok === true && merged.partial !== true) {
+              setVersions([]);
+              setHistory([]);
+              setResults([]);
+              setResultCounts({ matched: 0, total: 0 });
+              setResultDetail(null);
+              setResultDetailView('sections');
+              setFull(null);
+              setRewrite(null);
+              setNotice(null);
+              clearVersionUndo();
+              setUndo(null);
+              setCleanupArmed(false);
+              flash(t('cleanupDone'));
+              void loadState();
+            } else {
+              setCleanupError(t('cleanupPartialFailed'));
+            }
+          } catch {
+            setCleanupError(t('cleanupFailed'));
+          } finally {
+            setCleanupBusy(false);
+          }
         }
 
         function confirmRemove(id) {
@@ -6889,13 +7723,16 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           setUndo(null);
           setApplied(false);
           flash(t('undo'));
-          if (recordId.length > 0) {
-            // 撤销不只改本地按钮：把结果记录同步回“未写入”，否则记录页会继续显示旧徽标。
-            fetch(`${API}/results/${encodeURIComponent(recordId)}/applied`, {
-              method: 'POST',
-              headers: { 'content-type': 'application/json' },
-              body: JSON.stringify({ applied: false }),
-            })
+          if (recordId.length > 0 && !windowTraceRef.current) {
+            // 撤销不只改本地按钮：把结果记录同步回“未写入”，否则记录页会继续显示旧徽标；trace 窗口不发写标记请求。
+            fetch(
+              `${API}/results/${encodeURIComponent(recordId)}/applied?viewerSessionId=${encodeURIComponent(WINDOW_SESSION_ID)}`,
+              {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ applied: false }),
+              },
+            )
               .then((response) => response.json())
               .then((payload) => {
                 if (payload && payload.ok) {
@@ -6923,6 +7760,8 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
               intent: source && source.intent,
               tier: source && source.appliedTier,
               noop: Boolean(source && source.noop),
+              sessionId: WINDOW_SESSION_ID,
+              ...(projectIdRef.current ? { projectId: projectIdRef.current } : {}),
             }),
           })
             .then((response) => response.json())
@@ -7409,8 +8248,104 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         }
 
         const body = [];
+        if (policy) {
+          body.push(
+            h(
+              'div',
+              {
+                className: `pe-hint pe-policy-banner${policy.allowed === false ? ' is-warn' : ''}`,
+                key: 'policy-banner',
+                'data-pe-policy': policy.allowed === false ? 'denied' : 'allowed',
+                'data-pe-policy-reason': policy.allowed === false ? String(policy.reason || '') : '',
+                role: 'status',
+              },
+              policy.allowed === false
+                ? t('policyBannerDenied')
+                    .replace('{reason}', policyReasonLabel(policy.reason))
+                    .replace('{channels}', policyChannelSummary())
+                : t('policyBannerAllowed').replace('{channels}', policyChannelSummary()),
+            ),
+          );
+        }
+
+        body.push(
+          h(
+            'div',
+            {
+              className: `pe-hint pe-trace-bar${traceOn ? ' is-on' : ''}`,
+              key: 'trace-bar',
+              'data-pe-trace': traceOn ? 'on' : 'off',
+              'data-pe-trace-host-bound': traceOn && traceHostBound ? 'true' : 'false',
+            },
+            h(
+              'button',
+              {
+                type: 'button',
+                className: 'pe-btn pe-btn-sm',
+                'data-pe-action': 'toggle-trace',
+                onClick: () => void toggleWindowTrace(!traceOn),
+              },
+              traceOn ? t('traceDisable') : t('traceEnable'),
+            ),
+            h(
+              'span',
+              { className: 'pe-trace-state' },
+              traceOn ? (traceHostBound ? t('traceHostBound') : t('traceHostUnbound')) : t('traceOff'),
+            ),
+          ),
+        );
+
+        if (!retentionSeen) {
+          const layers = retentionInfo && Array.isArray(retentionInfo.layers) ? retentionInfo.layers : [];
+          const clearSummary = retentionInfo && Array.isArray(retentionInfo.clearSummary) ? retentionInfo.clearSummary : [];
+          body.push(
+            h(
+              'div',
+              { className: 'pe-card pe-retention-notice', key: 'retention-notice', 'data-pe-retention': 'notice' },
+              h('div', { className: 'pe-card-head' }, h('span', { className: 'pe-tag' }, t('retentionTitle'))),
+              retentionInfo
+                ? h('div', { className: 'pe-hint' }, String(retentionInfo.notice || retentionInfo.firstUseNotice || ''))
+                : null,
+              layers.length > 0
+                ? h(
+                    'ul',
+                    { className: 'pe-retention-layers' },
+                    ...layers.map((layer) =>
+                      h(
+                        'li',
+                        { key: String(layer.id) },
+                        `${layer.name}：${layer.location} · ${layer.limit}`,
+                      ),
+                    ),
+                  )
+                : null,
+              clearSummary.length > 0
+                ? h(
+                    'div',
+                    { className: 'pe-hint' },
+                    `${t('retentionClearTitle')}：${clearSummary.join('；')}`,
+                  )
+                : null,
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'pe-btn pe-btn-primary pe-btn-sm',
+                  'data-pe-action': 'retention-seen',
+                  onClick: confirmRetentionNotice,
+                },
+                t('retentionConfirm'),
+              ),
+            ),
+          );
+        }
 
         function retryCurrent() {
+          if (!policyAllowed) {
+            if (tab === 'full') setRewriteError(policyDenyMessage(policy && policy.reason));
+            else setError(policyDenyMessage(policy && policy.reason));
+            return;
+          }
           if (tab === 'full') {
             // 第二段的失败只重试第二段；第一段/文本过期则回第一段重生成约束
             if (!rewriteError && (stale || error)) {
@@ -7512,11 +8447,39 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                   type: 'button',
                   className: 'pe-btn pe-btn-primary pe-btn-sm',
                   disabled: quickBusy,
-                  onClick: autoDetect,
+                  onClick: () => autoDetect(false),
                 },
                 quickBusy ? t('quickBusy') : t('quickAuto'),
               ),
             ),
+            autoConfirmOpen
+              ? h(
+                  'div',
+                  { className: 'pe-confirm pe-auto-confirm', 'data-pe-auto-confirm': 'open' },
+                  h('span', { className: 'pe-confirm-text' }, t('providerAutoConfirm')),
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'pe-btn pe-btn-primary pe-btn-sm',
+                      'data-pe-action': 'confirm-auto-detect',
+                      disabled: quickBusy,
+                      onClick: () => autoDetect(true),
+                    },
+                    quickBusy ? t('quickBusy') : t('providerAutoConfirmAction'),
+                  ),
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'pe-btn pe-btn-sm pe-btn-ghost',
+                      onClick: () => setAutoConfirmOpen(false),
+                    },
+                    t('cancel'),
+                  ),
+                )
+              : null,
+            h('div', { className: 'pe-hint', 'data-pe-action': 'auto-purpose' }, t('providerAutoPurpose')),
             quickError ? inlineError('quick-error', quickError) : null,
             h(
               'button',
@@ -7627,11 +8590,13 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                     className: 'pe-btn pe-btn-sm pe-btn-ghost',
                     'data-pe-action': 'fetch-provider-models',
                     disabled: !canFetch || modelLoading,
+                    title: t('providerModelsPurpose'),
                     onClick: fetchModelOptions,
                   },
                   modelLoading ? t('fetchingModels') : t('fetchModels'),
                 ),
               ),
+              h('div', { className: 'pe-hint', 'data-pe-purpose': 'models' }, t('providerModelsPurpose')),
               h(
                 'div',
                 {
@@ -7855,7 +8820,13 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
               ),
               h(
                 'button',
-                { type: 'button', className: 'pe-btn pe-btn-sm', 'data-pe-action': 'test-provider-draft', onClick: () => testProfile(editing) },
+                {
+                  type: 'button',
+                  className: 'pe-btn pe-btn-sm',
+                  'data-pe-action': 'test-provider-draft',
+                  title: t('providerTestPurpose'),
+                  onClick: () => testProfile(editing),
+                },
                 testingId === 'draft' ? t('testingProvider') : t('testProvider'),
               ),
               h(
@@ -7871,6 +8842,8 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                 t('cancel'),
               ),
             ),
+            h('div', { className: 'pe-hint', 'data-pe-purpose': 'save' }, t('providerSaveHint')),
+            h('div', { className: 'pe-hint', 'data-pe-purpose': 'test' }, t('providerTestPurpose')),
           );
         }
 
@@ -8885,6 +9858,145 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                   ),
             ),
           );
+          // C08：清除全部插件文本（与“清空记录”分离：逐层回执、保留服务配置与宿主数据）
+          const cleanupChildren = [
+            h('div', { className: 'pe-card-head', key: 'cleanup-head' }, h('span', { className: 'pe-tag' }, t('cleanupTitle'))),
+            h('div', { className: 'pe-hint', key: 'cleanup-hint' }, t('cleanupHint')),
+          ];
+          if (cleanupArmed) {
+            const previewLayers =
+              cleanupPreview && Array.isArray(cleanupPreview.layers) && cleanupPreview.layers.length > 0
+                ? cleanupPreview.layers.map((layer) => ({
+                    id: layer.id,
+                    label: cleanupLayerLabel(t, layer.id, layer.label),
+                    willClear: layer.willClear !== false,
+                  }))
+                : CLEANUP_SCOPE_IDS.map((id) => ({ id, label: cleanupLayerLabel(t, id, id), willClear: true }));
+            const clearRows = previewLayers.filter((layer) => CLEANUP_PRESERVED_IDS.indexOf(layer.id) < 0 && layer.willClear !== false);
+            cleanupChildren.push(
+              h(
+                'div',
+                { className: 'pe-clear-confirm', key: 'cleanup-confirm', 'data-pe-cleanup-confirm': 'true' },
+                h('div', { className: 'pe-empty-title' }, t('cleanupConfirmTitle')),
+                h('div', { className: 'pe-empty-sub' }, t('cleanupConfirmBody')),
+                h(
+                  'div',
+                  { className: 'pe-hint', 'data-pe-cleanup-scope': 'true' },
+                  clearRows.map((layer) => layer.label).join('、'),
+                ),
+                h(
+                  'div',
+                  { className: 'pe-hint', 'data-pe-cleanup-preserved': 'true' },
+                  `${t('cleanupPreservedLabel')}${CLEANUP_PRESERVED_IDS.map((id) => cleanupLayerLabel(t, id, id)).join('、')}`,
+                ),
+                cleanupPreviewError
+                  ? h('div', { className: 'pe-hint', key: 'cleanup-preview-error', 'data-pe-cleanup-preview-error': 'true' }, t('cleanupPreviewFailed'))
+                  : null,
+                h(
+                  'div',
+                  { className: 'pe-empty-actions' },
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'pe-btn pe-btn-ghost pe-btn-sm',
+                      'data-pe-action': 'cleanup-cancel',
+                      disabled: cleanupBusy,
+                      onClick: () => setCleanupArmed(false),
+                    },
+                    t('cancel'),
+                  ),
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'pe-btn pe-btn-secondary pe-btn-sm',
+                      'data-pe-action': 'cleanup-confirm',
+                      disabled: cleanupBusy,
+                      onClick: runCleanupNow,
+                    },
+                    t('cleanupConfirm'),
+                  ),
+                ),
+              ),
+            );
+          } else {
+            cleanupChildren.push(
+              h(
+                'div',
+                { className: 'pe-clear-row', key: 'cleanup-row' },
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'pe-btn pe-btn-ghost pe-btn-sm',
+                    'data-pe-action': 'cleanup-all',
+                    disabled: cleanupBusy,
+                    onClick: armCleanup,
+                  },
+                  t('cleanupAllText'),
+                ),
+              ),
+            );
+          }
+          if (cleanupError) {
+            cleanupChildren.push(
+              h('div', { className: 'pe-hint', key: 'cleanup-error', 'data-pe-cleanup-error': 'true', role: 'alert' }, cleanupError),
+            );
+          }
+          if (cleanupReceipt) {
+            const receiptRows = Array.isArray(cleanupReceipt.layers) ? cleanupReceipt.layers : [];
+            const receiptSummary = cleanupReceipt.summary || {};
+            cleanupChildren.push(
+              h(
+                'div',
+                { className: 'pe-card', key: 'cleanup-receipt', 'data-pe-cleanup-receipt': 'true' },
+                h('div', { className: 'pe-card-head' }, h('span', { className: 'pe-tag' }, t('cleanupReceiptTitle'))),
+                h(
+                  'div',
+                  { className: 'pe-hint', 'data-pe-cleanup-summary': 'true' },
+                  `✓ ${receiptSummary.cleared ?? 0} · ✗ ${receiptSummary.failed ?? 0} · – ${receiptSummary.skipped ?? 0} · ${t('cleanupPreservedLabel')}${receiptSummary.kept ?? 0}`,
+                ),
+                h(
+                  'div',
+                  { className: 'pe-kv' },
+                  ...receiptRows.flatMap((layer) => [
+                    h('span', { className: 'pe-kv-key', key: `${layer.id}-label` }, cleanupLayerLabel(t, layer.id, layer.label)),
+                    h(
+                      'span',
+                      {
+                        className: 'pe-kv-val',
+                        key: `${layer.id}-status`,
+                        'data-pe-cleanup-layer': layer.id,
+                        'data-pe-cleanup-status': layer.status,
+                      },
+                      `${t(`cleanupStatus_${layer.status}`)}${
+                        typeof layer.removed === 'number' ? ` · ${t('cleanupRemoved').replace('{n}', String(layer.removed))}` : ''
+                      }${layer.errorCode ? ` · ${t('cleanupErrorCode').replace('{code}', layer.errorCode)}` : ''}`,
+                    ),
+                  ]),
+                ),
+                cleanupReceipt.ok !== true || cleanupReceipt.partial === true
+                  ? h(
+                      'div',
+                      { className: 'pe-clear-row', key: 'cleanup-retry-row' },
+                      h(
+                        'button',
+                        {
+                          type: 'button',
+                          className: 'pe-btn pe-btn-secondary pe-btn-sm',
+                          'data-pe-action': 'cleanup-retry',
+                          disabled: cleanupBusy,
+                          onClick: runCleanupNow,
+                        },
+                        t('cleanupRetry'),
+                      ),
+                    )
+                  : null,
+              ),
+            );
+          }
+          body.push(h('div', { className: 'pe-card', key: 'cleanup-panel', 'data-pe-cleanup': 'true' }, ...cleanupChildren));
           body.push(h('div', { className: 'pe-hint', key: 'hint' }, t('diagHint')));
         } else {
           const sourceFolded = hasStageResult && !sourceFoldOpen && sourceAutoFoldRef.current;
@@ -8996,7 +10108,8 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                         type: 'button',
                         className: 'pe-btn pe-btn-primary',
                         'data-pe-action': 'generate-notice',
-                        disabled: busy,
+                        disabled: busy || !policyAllowed,
+                        title: policyAllowed ? undefined : policyDenyMessage(policy && policy.reason),
                         onClick: generateCurrent,
                       },
                       t('generateNotice'),
@@ -9807,7 +10920,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                             maxLength: 200,
                             spellCheck: false,
                             'aria-label': t('refineLabel'),
-                            disabled: rewriting,
+                            disabled: rewriting || !policyAllowed,
                             onChange: (event) => setRefineDraft(event.target.value),
                             onKeyDown: (event) => {
                               if (event.key === 'Enter' && !event.nativeEvent?.isComposing) {
@@ -9822,7 +10935,8 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                               type: 'button',
                               className: 'pe-btn pe-btn-secondary pe-btn-sm',
                               'data-pe-action': 'refine-submit',
-                              disabled: rewriting || refineDraft.trim().length === 0,
+                              disabled: rewriting || !policyAllowed || refineDraft.trim().length === 0,
+                              title: policyAllowed ? undefined : policyDenyMessage(policy && policy.reason),
                               onClick: submitRefine,
                             },
                             t('refineSubmit'),
@@ -10036,6 +11150,8 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                           type: 'button',
                           className: 'pe-btn pe-btn-primary pe-btn-sm',
                           'data-pe-action': 'generate-full',
+                          disabled: !policyAllowed,
+                          title: policyAllowed ? undefined : policyDenyMessage(policy && policy.reason),
                           onClick: generateCurrent,
                         },
                         t('generateFull'),
@@ -10048,6 +11164,8 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                           type: 'button',
                           className: 'pe-btn pe-btn-ghost pe-btn-sm',
                           'data-pe-action': 'generate-full',
+                          disabled: !policyAllowed,
+                          title: policyAllowed ? undefined : policyDenyMessage(policy && policy.reason),
                           onClick: generateCurrent,
                         },
                         t('generateFull'),
@@ -10067,6 +11185,8 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                           type: 'button',
                           className: 'pe-btn pe-btn-primary pe-btn-sm',
                           'data-pe-action': tab === 'full' ? 'generate-full' : 'generate-notice',
+                          disabled: !policyAllowed,
+                          title: policyAllowed ? undefined : policyDenyMessage(policy && policy.reason),
                           onClick: retryCurrent,
                         },
                         t('retry'),
@@ -10499,6 +11619,14 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         buildRewriteVersion,
         sliceGraphemes: sliceGraphemesClient,
         displaySummaryFor,
+        traceRebindPlan,
+        traceRebindOutcome,
+        traceToggleOutcome,
+        readRewriteVersions,
+        writeRewriteVersions,
+        clearClientRewriteVersions,
+        mergeClientCleanupReceipt,
+        cleanupLayerLabel,
       },
       apply(ctx) {
         ctx.effect(() => {

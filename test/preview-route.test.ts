@@ -15,12 +15,24 @@ const DEBUG_CASE = '订单接口 500 了，日志里是 Cannot read properties o
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function config(): ResolvedConfig {
-  return resolveConfig({ profile: { defaultTier: 'standard', interaction: { mode: 'inject' } } });
+  return resolveConfig({
+    profile: {
+      defaultTier: 'standard',
+      interaction: { mode: 'inject' },
+      cloud: { enabled: true },
+      channel: { hostModel: true, ownKey: true },
+    },
+  });
 }
 
 function configWithChannel(order: 'own-key-first' | 'host-first'): ResolvedConfig {
   return resolveConfig({
-    profile: { defaultTier: 'standard', interaction: { mode: 'inject' }, channel: { order } },
+    profile: {
+      defaultTier: 'standard',
+      interaction: { mode: 'inject' },
+      cloud: { enabled: true },
+      channel: { order, hostModel: true, ownKey: true },
+    },
   });
 }
 
@@ -1575,7 +1587,10 @@ test('备用超时：/state.pool 暴露 thinking 与按模型解析的 timeoutMs
     }),
     created,
   );
-  assert.equal(JSON.parse(created.out.body).ok, true);
+  const createdBody = JSON.parse(created.out.body);
+  assert.equal(createdBody.ok, true);
+  assert.equal(createdBody.formatOnly, true, '保存只做格式校验');
+  assert.equal(createdBody.probed, false, '保存不得触发模型探测');
   const state = makeRes();
   await server.routes.get(`${PREVIEW_ROUTE_PREFIX}/state`)!({ method: 'GET', url: PREVIEW_ROUTE_PREFIX + '/state' }, state);
   const pool = JSON.parse(state.out.body).pool;
@@ -1791,7 +1806,7 @@ test('自动识别：用 key 探测到服务商并自动建配置', async () => 
   try {
     const res = makeRes();
     await server.routes.get(`${PREVIEW_ROUTE_PREFIX}/providers/auto`)!(
-      makePost({ apiKey: 'sk-abcdefgh1234' }),
+      makePost({ apiKey: 'sk-abcdefgh1234', confirm: true }),
       res,
     );
     const body = JSON.parse(res.out.body);
@@ -1820,7 +1835,7 @@ test('自动识别：三家都不通过时给出可操作的提示', async () =>
   try {
     const res = makeRes();
     await server.routes.get(`${PREVIEW_ROUTE_PREFIX}/providers/auto`)!(
-      makePost({ apiKey: 'sk-abcdefgh1234' }),
+      makePost({ apiKey: 'sk-abcdefgh1234', confirm: true }),
       res,
     );
     const body = JSON.parse(res.out.body);

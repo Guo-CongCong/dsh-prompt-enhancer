@@ -12,7 +12,14 @@ import { measureSpecLength } from '../src/core/rewrite.js';
 import { schemaForScene } from '../src/core/spec-schema.js';
 
 function config() {
-  return resolveConfig({ profile: { defaultTier: 'standard', interaction: { mode: 'inject' } } });
+  return resolveConfig({
+    profile: {
+      defaultTier: 'standard',
+      interaction: { mode: 'inject' },
+      cloud: { enabled: true },
+      channel: { ownKey: true },
+    },
+  });
 }
 
 function makeWebServer() {

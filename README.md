@@ -8,7 +8,7 @@
 
 - **是什么**：Cordis 插件（in-process），随 dsh 桌面 profile 安装，不改宿主源码。`/enhance` 把一句话扩成带结构、约束、验收的任务书；`inject` 模式只在原话后追加一条约束。
 - **给谁**：已经在用 DeepSeek Harness 桌面端、想“说一句就得到可执行提示词”的个人用户。不配 API key 也能用（默认本地模板）；想要更好的扩写再配 BYOK。
-- **守则**：命中敏感、超长或无意义输入时原样放行；任何内部异常都不抛给宿主。当前版本 **0.53.39**。
+- **守则**：命中敏感、超长或无意义输入时原样放行；任何内部异常都不抛给宿主。当前版本 **0.54.0**。
 
 ## 界面预览
 
@@ -31,25 +31,25 @@
 
 ## 三步安装
 
-1. 从 [Releases](https://github.com/Guo-CongCong/dsh-prompt-enhancer/releases) 下载 `dsh-prompt-enhancer-0.53.39.tgz`，解包并装进桌面 profile（脚本会写清单并执行 `pnpm install`）：
+1. 从 [Releases](https://github.com/Guo-CongCong/dsh-prompt-enhancer/releases) 下载 `dsh-prompt-enhancer-0.54.0.tgz`，解包并装进桌面 profile（脚本会写清单并执行 `pnpm install`）：
 
    ```bash
-   tar -xzf dsh-prompt-enhancer-0.53.39.tgz
-   node package/scripts/install-desktop.mjs dsh-prompt-enhancer-0.53.39.tgz
+   tar -xzf dsh-prompt-enhancer-0.54.0.tgz
+   node package/scripts/install-desktop.mjs dsh-prompt-enhancer-0.54.0.tgz
    ```
 
    脚本会把 tgz 复制到 profile 的 `vendor/` 并指向该副本，之后删掉下载的包也不会让 `pnpm install` 断链。
 
 2. **完全退出** DeepSeek Harness，再重新打开（profile 只在启动时组合，热加载无效）。
 
-3. 在输入框执行 `/enhance 你好`，返回结果的状态行会带 `buildVersion`；或读宿主状态接口 `GET http://127.0.0.1:<port>/prompt-enhancer/state`，看 `buildVersion` 是否为 `0.53.39+<sha>`。
+3. 在输入框执行 `/enhance 你好`，返回结果的状态行会带 `buildVersion`；或读宿主状态接口 `GET http://127.0.0.1:<port>/prompt-enhancer/state`，看 `buildVersion` 是否为 `0.54.0+<sha>`。
 
 更细的安装、自查与卸载说明见 [INSTALL.md](INSTALL.md)，两处安装命令逐字一致。
 
 ## 首次启动与 /state 自查
 
 - 状态接口：`GET /prompt-enhancer/state`。端口是本机监听端口，可用 `netstat -ano | findstr LISTENING` 对照 Harness 进程 PID 找到。
-- 关键字段：`buildVersion`（应为 `0.53.39+<构建 sha>`）、`provider`、`model`、`pool.healthy`、`pool.cooling`。
+- 关键字段：`buildVersion`（应为 `0.54.0+<构建 sha>`）、`provider`、`model`、`pool.healthy`、`pool.cooling`。
 - 只想确认“装上没”：看 `buildVersion` 即可，不必发模型请求。
 
 ## BYOK（可选）
@@ -66,7 +66,7 @@
 npm ci
 npm run build
 npm test            # 离线测试，不调用模型
-npm pack            # 得到 dsh-prompt-enhancer-0.53.39.tgz
+npm pack            # 得到 dsh-prompt-enhancer-0.54.0.tgz
 ```
 
 打出来的包只含 `dist/src`、`client/`、`scripts/` 与文档，不含测试产物。
@@ -92,16 +92,26 @@ node package/scripts/install-desktop.mjs --uninstall
 
 然后 `cd ~/.dsh/profiles/desktop && pnpm install`，重启 Harness。`vendor/` 里的副本不会自动删除，可手动清理。
 
+## 阶段 C 最新能力与默认留存/清理
+
+- **访问策略与实时注入**：总开关、运行时开关、禁用目录与 managed 策略统一为 `effectivePolicy`，前置到 HTTP、宿主 pre-step/submit、面板/命令与注入入口；实时回调同步读取最新策略，关闭或 disposed 后硬拒绝且不可重开，拒绝路径 0 插件注入、0 模型调用、0 新增正文。
+- **字段边界与通道授权**：源文、当前稿、补充要求、组合文与待发送上下文统一限长与敏感标记阻断；本地模板、宿主模型、自配服务分别授权，默认仅本地，不向未授权通道回退、重试或探测；保存配置只做格式校验，刷新模型列表与连接测试走独立授权入口。
+- **去重、无痕与分层留存**：重复与非用户事件统一处置并按项目/会话隔离；无痕模式与关闭持久化不落正文（客户端版本、结果、历史、会话、缓存、幂等、反馈、审计、诊断等分层 0 新增）；结果默认最多 50 条、单条正文 16KiB 上限且超限直接拒绝不截断，客户端版本最多 5 条。
+- **清理与失败回执**：“清除全部插件文本”经范围预览与严格确认后清理插件正文层，**保留服务配置（`providers.json`、密钥与配置层）和宿主历史**；原“清空记录”仍只删除 `results.jsonl`。逐层回执含 `cleared/failed/skipped`，失败项可重试；部分失败不虚报全部清空，`cleanup.json` 单调 epoch 阻止迟到请求与旧版本复活。
+- **跨项目与缓存隔离**：缓存键包含项目、会话、规则、语言、模型、来源与授权快照，先鉴权后读缓存；权限撤销、提供方/策略变更、会话关闭与项目切换即失效；结果、历史与客户端版本按项目隔离，客户端缺项目标识时 fail-closed。
+- **旧配置 schema v2 内存迁移与反例**：旧配置自动内存迁移、不回写磁盘；旧平面键与未知键不生效且诊断脱敏；`cloud.enabled:true` 不自动扩权；managed 冲突覆盖并记录锁定，managed 未来或非法版本全入口 fail-closed。
+
 ## 已知限制
 
 - **c2 邮件样例**：8 段结构里，字数区间出现在「篇幅与语气」与「交付」；「验收」段只写“核对字数”，不重复 200–250 区间。
-- **没有新增 90 条**：0.53.39 未单独重跑 90，产品行为继承 0.53.30 的 90 条验收；阶段 B 的 B0–B3-fix-4 离线基线证据保存在仓库 `test/stage-b/`（不随包分发）。
+- **没有新增 90 条**：0.54.0 未单独重跑 90，产品行为继承 0.53.30 的 90 条验收；阶段 C 的 606 条离线测试与 C0–C4 证据保存在仓库（不随包分发）。
 - **宿主兼容性**：宿主实测 0.3.0-rc.4 不在 `engines.dsh` 声明范围，本轮不放宽，留待阶段 G 真实桌面验证后决定。
 - **仅桌面 profile**：CLI 对 `desktop` 有硬编码拦截，本包只保证桌面端安装路径。
 - **非官方**：与宿主内部接口耦合，dsh 升级后可能需要跟版。
 
 ## 版本
 
+- **0.54.0**（2026-12-25）：阶段 C 收口与门禁版本（C01–C10 入口与访问策略、实时注入、字段边界、通道授权、保存与探测分离、去重与会话、无痕与分层留存、清理范围与失败回执、跨项目与缓存隔离、旧配置 schema v2 内存迁移与反例；离线测试 606 全过，0 真实模型调用、0 真实外连；继承 0.53.30 的 90 条验收）。
 - **0.53.39**（2026-12-24）：阶段 B 收口与门禁版本（B01–B10 实现与判定、B3-fix 至 B3-fix-4 边界修复；离线测试 533 全过，0 真实模型调用；B0–B3-fix-4 基线 114/114，未重跑 0.53.30 的 90 条）。
 - **0.53.38**（2026-12-24）：阶段 A 验收与关键修复（A01–A08 全部通过；A04 回归输入重定义并登记，A08 安装脚本加固与回滚，A06-D1 历史恢复元数据修复）；495+ 离线测试，0 真实模型调用；继承 0.53.30 的 90 条验收。
 - **0.53.37**（2026-12-21）：新增项目图标并在 README 顶部与插件面板/底部入口展示；仅图标与版本号，产品行为与 0.53.36 相同；继承 0.53.30 的 90 条验收。

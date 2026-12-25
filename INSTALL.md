@@ -1,4 +1,4 @@
-# 安装说明（dsh-prompt-enhancer 0.53.39）
+# 安装说明（dsh-prompt-enhancer 0.54.0）
 
 本文与 `README.md` 的「三步安装」段一致；细节以此文为准，两处命令如无同步修改即视为 bug。
 
@@ -14,11 +14,11 @@
 
 ## 1. 安装
 
-从 [Releases](https://github.com/Guo-CongCong/dsh-prompt-enhancer/releases) 下载 `dsh-prompt-enhancer-0.53.39.tgz`，解包后运行安装脚本（脚本随包分发在 `scripts/`）：
+从 [Releases](https://github.com/Guo-CongCong/dsh-prompt-enhancer/releases) 下载 `dsh-prompt-enhancer-0.54.0.tgz`，解包后运行安装脚本（脚本随包分发在 `scripts/`）：
 
 ```bash
-tar -xzf dsh-prompt-enhancer-0.53.39.tgz
-node package/scripts/install-desktop.mjs dsh-prompt-enhancer-0.53.39.tgz
+tar -xzf dsh-prompt-enhancer-0.54.0.tgz
+node package/scripts/install-desktop.mjs dsh-prompt-enhancer-0.54.0.tgz
 ```
 
 脚本做三件事：
@@ -44,7 +44,7 @@ node package/scripts/install-desktop.mjs dsh-prompt-enhancer-0.53.39.tgz
   curl http://127.0.0.1:<port>/prompt-enhancer/state
   ```
 
-  期望 `buildVersion` 为 `0.53.39+<构建 sha>`；`provider` 在未配 BYOK 时为本地模板，配置后为 `profile`。
+  期望 `buildVersion` 为 `0.54.0+<构建 sha>`；`provider` 在未配 BYOK 时为本地模板，配置后为 `profile`。
 - 再核一次安装态：
 
   ```bash
@@ -52,7 +52,7 @@ node package/scripts/install-desktop.mjs dsh-prompt-enhancer-0.53.39.tgz
   cat ~/.dsh/profiles/desktop/node_modules/dsh-prompt-enhancer/package.json
   ```
 
-  版本应为 `0.53.39`，`build-info.json` 的 `version`/`buildVersion`/`gitSha`/`dirty` 应与 Release 说明一致。
+  版本应为 `0.54.0`，`build-info.json` 的 `version`/`buildVersion`/`gitSha`/`dirty` 应与 Release 说明一致。
 
 ## 4. BYOK（可选）
 
@@ -84,3 +84,12 @@ npm pack
 - **`pnpm` / `corepack pnpm` 两种安装器都失败**：手动 `cd ~/.dsh/profiles/desktop && pnpm install`，再重启。
 - **版本没变**：确认是「完全退出」而不是关窗口；`/state.buildVersion` 仍是旧值说明宿主没重启。
 - **`pnpm install` 报找不到 tgz**：检查 `~/.dsh/profiles/desktop/vendor/` 下的副本是否被手动删除，重新执行安装脚本即可。
+
+## 8. 阶段 C 最新能力与默认留存/清理
+
+- **访问策略与实时注入**：总开关、运行时开关、禁用目录与 managed 策略统一为 `effectivePolicy`，前置到 HTTP、宿主 pre-step/submit、面板/命令与注入入口；实时回调同步读取最新策略，关闭或 disposed 后硬拒绝且不可重开，拒绝路径 0 插件注入、0 模型调用、0 新增正文。
+- **字段边界与通道授权**：源文、当前稿、补充要求、组合文与待发送上下文统一限长与敏感标记阻断；本地模板、宿主模型、自配服务分别授权，默认仅本地，不向未授权通道回退、重试或探测；保存配置只做格式校验，刷新模型列表与连接测试走独立授权入口。
+- **去重、无痕与分层留存**：重复与非用户事件统一处置并按项目/会话隔离；无痕模式与关闭持久化不落正文（客户端版本、结果、历史、会话、缓存、幂等、反馈、审计、诊断等分层 0 新增）；结果默认最多 50 条、单条正文 16KiB 上限且超限直接拒绝不截断，客户端版本最多 5 条。
+- **清理与失败回执**：“清除全部插件文本”经范围预览与严格确认后清理插件正文层，**保留服务配置（`providers.json`、密钥与配置层）和宿主历史**；原“清空记录”仍只删除 `results.jsonl`。逐层回执含 `cleared/failed/skipped`，失败项可重试；部分失败不虚报全部清空，`cleanup.json` 单调 epoch 阻止迟到请求与旧版本复活。
+- **跨项目与缓存隔离**：缓存键包含项目、会话、规则、语言、模型、来源与授权快照，先鉴权后读缓存；权限撤销、提供方/策略变更、会话关闭与项目切换即失效；结果、历史与客户端版本按项目隔离，客户端缺项目标识时 fail-closed。
+- **旧配置 schema v2 内存迁移与反例**：旧配置自动内存迁移、不回写磁盘；旧平面键与未知键不生效且诊断脱敏；`cloud.enabled:true` 不自动扩权；managed 冲突覆盖并记录锁定，managed 未来或非法版本全入口 fail-closed。

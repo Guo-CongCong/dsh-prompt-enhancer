@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type { SessionSnapshot } from '../types.js';
 import { sha256 } from '../core/text.js';
@@ -69,6 +69,14 @@ export class SessionStore {
     return this.buckets.size;
   }
 
+  /** C06：关闭单个会话时立即释放其快照；其它会话与 20×64 上限保持不变。 */
+  clearSession(sessionId: string): number {
+    const bucket = this.buckets.get(sessionId);
+    if (!bucket) return 0;
+    this.buckets.delete(sessionId);
+    return bucket.length;
+  }
+
   clear(): void {
     this.buckets.clear();
   }
@@ -88,6 +96,8 @@ export class SessionStore {
  */
 export class IdempotencyStore {
   private readonly entries = new Map<string, number>();
+  /** 运行期按会话索引指纹，支持 closeSession 清理；落盘仍只存指纹与时间 */
+  private readonly sessionIndex = new Map<string, Set<string>>();
   private loaded = false;
 
   constructor(
@@ -105,6 +115,8 @@ export class IdempotencyStore {
   }
 
   has(key: string): boolean {
+    // C07：persistence.enabled=false 时幂等表内存与落盘均停用
+    if (!this.options.enabled) return false;
     this.ensureLoaded();
     const ts = this.entries.get(this.fingerprint(key));
     if (ts === undefined) return false;
@@ -117,14 +129,48 @@ export class IdempotencyStore {
   }
 
   add(key: string): void {
+    // C07：persistence.enabled=false 时不写内存索引也不落盘
+    if (!this.options.enabled) return;
     this.ensureLoaded();
-    this.entries.set(this.fingerprint(key), this.now());
+    const fp = this.fingerprint(key);
+    this.entries.set(fp, this.now());
+    const sessionId = IdempotencyStore.sessionOf(key);
+    if (sessionId.length > 0) {
+      let set = this.sessionIndex.get(sessionId);
+      if (!set) {
+        set = new Set<string>();
+        this.sessionIndex.set(sessionId, set);
+      }
+      set.add(fp);
+    }
     while (this.entries.size > (this.options.maxEntries ?? 2000)) {
       const oldest = this.entries.keys().next().value as string | undefined;
       if (!oldest) break;
       this.entries.delete(oldest);
+      for (const [sid, set] of this.sessionIndex) {
+        if (set.delete(oldest) && set.size === 0) this.sessionIndex.delete(sid);
+      }
     }
     this.persist();
+  }
+
+  /** 仅清内存中该会话的幂等指纹；返回删除条数。 */
+  clearSession(sessionId: string): number {
+    this.ensureLoaded();
+    const set = this.sessionIndex.get(sessionId);
+    if (!set) return 0;
+    let removed = 0;
+    for (const fp of set) {
+      if (this.entries.delete(fp)) removed += 1;
+    }
+    this.sessionIndex.delete(sessionId);
+    if (removed > 0) this.persist();
+    return removed;
+  }
+
+  private static sessionOf(key: string): string {
+    const index = key.indexOf('\u0000');
+    return index > 0 ? key.slice(0, index) : '';
   }
 
   size(): number {
@@ -132,9 +178,24 @@ export class IdempotencyStore {
     return this.entries.size;
   }
 
-  clear(): void {
+  /**
+ * C08：清空全部内存条目并删除 idempotency.json（不是回写空文件），loaded=true 防止旧文件重载。
+ * ENOENT 视为成功 removed:0；失败的删除错误通过 errorCode 返回，不抛异常。
+ */
+  clear(): { removed: number; errorCode?: string } {
     this.entries.clear();
-    this.persist();
+    this.sessionIndex.clear();
+    this.loaded = true;
+    const path = this.options.path;
+    if (!path) return { removed: 0 };
+    try {
+      unlinkSync(path);
+      return { removed: 1 };
+    } catch (error) {
+      const code = error && typeof error === 'object' && 'code' in error ? String((error as { code?: unknown }).code ?? '') : '';
+      if (code === 'ENOENT') return { removed: 0 };
+      return { removed: 0, errorCode: code || 'cleanup_failed' };
+    }
   }
 
   private now(): number {

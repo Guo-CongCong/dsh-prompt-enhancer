@@ -27,7 +27,14 @@ const stats = {
 };
 
 function config() {
-  return resolveConfig({ profile: { defaultTier: 'standard', interaction: { mode: 'inject' } } });
+  return resolveConfig({
+    profile: {
+      defaultTier: 'standard',
+      interaction: { mode: 'inject' },
+      cloud: { enabled: true },
+      channel: { ownKey: true },
+    },
+  });
 }
 
 function makeWebServer() {

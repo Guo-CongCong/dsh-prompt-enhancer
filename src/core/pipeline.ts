@@ -48,7 +48,7 @@ export interface EnhanceEngine {
 /** 只缓存在守卫通过后的云端结果，避免把失败结果反复喂回重试 */
 export interface DraftCache {
   get(key: string): LocalDraft | undefined;
-  set(key: string, draft: LocalDraft): void;
+  set(key: string, draft: LocalDraft, meta?: { projectId?: string; sessionId?: string }): void;
 }
 
 export interface PipelineDeps {
@@ -92,19 +92,59 @@ function result(
   };
 }
 
-/** 缓存键覆盖原文、档位、风格、实际路由与模型；路由变了结果必须失效 */
-function cacheKey(request: EnhanceRequest, config: ResolvedConfig, route: RouteDecision): string {
+/**
+ * C09：缓存键覆盖项目/会话/规则/语言/路由模型/来源与授权快照；
+ * 任何影响输出或授权条件的字段变化都必须不命中旧项。
+ */
+function cacheKey(
+  request: EnhanceRequest,
+  config: ResolvedConfig,
+  route: RouteDecision,
+  classification: ClassifyResult,
+): string {
   const tags = request.contextApproved ? JSON.stringify(request.context ?? {}) : '';
+  const values = config.values;
   return sha256(
-    [
-      route.mode,
-      modelForRoute(route.mode, config),
-      config.values.style,
-      config.values.maxOutputChars,
-      request.tier,
-      request.rawText,
-      tags,
-    ].join('\u0000'),
+    JSON.stringify({
+      schema: 2,
+      projectId: request.projectId ?? '',
+      sessionId: request.sessionId ?? '',
+      rules: {
+        tier: request.tier,
+        defaultTier: values.defaultTier,
+        style: values.style,
+        maxOutputChars: values.maxOutputChars,
+        maxInputChars: values.maxInputChars,
+        systemPromptEnabled: values.systemPromptEnabled,
+        contextEnabled: values.contextEnabled,
+        includeWorkdirTags: values.includeWorkdirTags,
+        detectDependencies: values.detectDependencies,
+        contextApproved: Boolean(request.contextApproved),
+        context: tags,
+        language: classification.language ?? request.language ?? '',
+      },
+      route: {
+        mode: route.mode,
+        model: modelForRoute(route.mode, config),
+        cloudMode: values.cloudMode,
+        cloudSlotsModel: values.cloudSlotsModel,
+        cloudRewriteModel: values.cloudRewriteModel,
+        channelOrder: values.channelOrder,
+        fallbackPolicy: values.fallbackPolicy,
+      },
+      auth: {
+        cloudEnabled: values.cloudEnabled,
+        cloudAllowed: request.policy.cloudAllowed,
+        channelHostModel: values.channelHostModel,
+        channelOwnKey: values.channelOwnKey,
+        channelAllowedProviders: [...values.channelAllowedProviders],
+        projectDisabled: request.policy.projectDisabled,
+        sensitiveHit: request.policy.sensitiveHit,
+        policyRevision: request.policy.revision ?? null,
+        providerFingerprint: request.providerFingerprint ?? request.policy.providerFingerprint ?? '',
+      },
+      rawText: request.rawText,
+    }),
   );
 }
 
@@ -177,7 +217,11 @@ export async function runPipeline(request: EnhanceRequest, deps: PipelineDeps): 
     // 4.5 路由：按意图决定 rewrite / slots / local（评测结论的落地位置）
     const route = resolveRoute(classification.intent, deps.config, classification.tier);
     const slotsMode = route.mode === 'slots';
-    const cache = deps.config.values.cloudCache ? deps.cache : undefined;
+    // C07/C09：无痕或关闭持久化时不读不写缓存；拒绝路径在 cloudAllowed 之外，cache.get 0 次。
+    const cache =
+      deps.config.values.cloudCache && request.trace !== true && request.persistenceAllowed !== false
+        ? deps.cache
+        : undefined;
     const cloudGuardInput = (candidate: LocalDraft): GuardInput => ({
       original: pre.text,
       enhanced: candidate.text,
@@ -206,7 +250,7 @@ export async function runPipeline(request: EnhanceRequest, deps: PipelineDeps): 
       typeof deps.engine.cloud === 'function';
 
     if (cloudAllowed) {
-      const key = cache ? cacheKey(request, deps.config, route) : '';
+      const key = cache ? cacheKey(request, deps.config, route, classification) : '';
       const cached = key ? cache?.get(key) : undefined;
       if (cached && guardFn(cloudGuardInput(cached)).passed) {
         draft = { ...cached, source: 'cloud' };
@@ -247,7 +291,12 @@ export async function runPipeline(request: EnhanceRequest, deps: PipelineDeps): 
             const cloudReport = guardFn(cloudGuardInput(cloud.value));
             if (cloudReport.passed) {
               draft = { ...cloud.value, source: 'cloud' };
-              if (key) cache?.set(key, draft);
+              if (key && cache) {
+                cache.set(key, draft, {
+                  projectId: request.projectId ?? '',
+                  sessionId: request.sessionId ?? '',
+                });
+              }
               break;
             }
             cloudFailure = [...cloudReport.failures];

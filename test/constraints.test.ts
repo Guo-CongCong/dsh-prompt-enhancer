@@ -10,8 +10,14 @@ import { buildConstraintPack } from '../src/core/constraints.js';
 import { buildRewriteMessages } from '../src/core/rewrite.js';
 import type { ResolvedConfig } from '../src/types.js';
 
-function config(): ResolvedConfig {
-  return resolveConfig({ profile: { defaultTier: 'deep', interaction: { mode: 'preview' } } });
+function config(hostModel = false): ResolvedConfig {
+  return resolveConfig({
+    profile: {
+      defaultTier: 'deep',
+      interaction: { mode: 'preview' },
+      ...(hostModel ? { cloud: { enabled: true }, channel: { hostModel: true } } : {}),
+    },
+  });
 }
 
 function makeWebServer() {
@@ -133,7 +139,7 @@ test('扩写路由：stage=expand 用原文分类，保留约束并只调用一�
   const calls: Array<{ system: string; user: string }> = [];
   mountPreviewRoute({
     ctx: { get: (name: string) => (name === 'webServer' ? server : undefined) },
-    config: config(),
+    config: config(true),
     version: '0.12.0',
     snapshot: () => ({ steps: 0, injected: 0, skipped: 0, repeats: 0 }),
     llm: {

@@ -64,13 +64,16 @@ export interface ResultRecord {
   chars: number;
   text: string;
   applied: boolean;
+  /** C09：所属项目/会话，用于作用域隔离；旧记录缺省 */
+  projectId?: string;
+  sessionId?: string;
   /** 本次候选尝试摘要；旧记录缺省 */
   poolAttempts?: PoolAttemptSummary[];
   /** 请求开始时间；旧记录没有该字段，排序时回退 at */
   startedAt?: string;
   /** 意图标识（如 code_change）；旧记录没有该字段，读出来是空串 */
   intent?: string;
-  /** 正文超过 16KB 被截断时为 true；chars 仍记录截断前的字符数 */
+  /** 旧版本记录正文超过 16KB 被截断时为 true；新记录超限不落盘 */
   truncated?: boolean;
   /** 分段耗时；缺省时不生成该字段 */
   timings?: ResultTimings;
@@ -116,6 +119,9 @@ export interface AppendResultInput {
   text: string;
   applied?: boolean;
   intent?: string;
+  /** C09：项目/会话归属 */
+  projectId?: string;
+  sessionId?: string;
   timings?: ResultTimings;
   poolAttempts?: PoolAttemptSummary[];
   questions?: RewriteQuestion[];
@@ -131,6 +137,9 @@ export interface ResultQuery {
   applied?: boolean;
   /** ISO 时间，早于该时间的记录被排除 */
   since?: string;
+  /** C09：按项目/会话过滤；缺省维持旧全局读兼容 */
+  projectId?: string;
+  sessionId?: string;
   limit?: number;
 }
 
@@ -146,11 +155,18 @@ export interface StoreWriteResult {
   ok: boolean;
   record?: ResultRecord;
   error?: string;
+  /** C07：超过 16KB 时返回 result_too_large 及上限/实际字节；不截断、不追加 */
+  code?: string;
+  max?: number;
+  actual?: number;
 }
 
 export interface StoreClearResult {
   ok: boolean;
   error?: string;
+  /** C08：清理回执所需的删除数与可重试错误码（不含路径/正文） */
+  removed?: number;
+  errorCode?: string;
 }
 
 function resultsPath(dir: string): string {
@@ -186,18 +202,19 @@ function normalizeTimings(value: unknown): ResultTimings | undefined {
   return Object.keys(timings).length > 0 ? timings : undefined;
 }
 
-/** 按 UTF-8 字节截断，避免切断多字节字符或代理对。 */
-export function truncateResultText(text: string): { text: string; truncated: boolean } {
-  if (bytesOf(text) <= RESULT_TEXT_LIMIT) return { text, truncated: false };
-  let bytes = 0;
-  let end = 0;
-  for (const char of text) {
-    const size = bytesOf(char);
-    if (bytes + size > RESULT_TEXT_LIMIT) break;
-    bytes += size;
-    end += char.length;
-  }
-  return { text: text.slice(0, end), truncated: true };
+/**
+ * C07：正文 UTF-8 字节 ≤16384 原样返回；超限时不截断（返回原文并标记 tooLarge），
+ * 由 appendResult 明确返回 result_too_large，不伪装成功。
+ */
+export function truncateResultText(text: string): {
+  text: string;
+  truncated: boolean;
+  tooLarge: boolean;
+  bytes: number;
+} {
+  const bytes = bytesOf(text);
+  if (bytes <= RESULT_TEXT_LIMIT) return { text, truncated: false, tooLarge: false, bytes };
+  return { text, truncated: false, tooLarge: true, bytes };
 }
 
 /** 只保留窄字段；任何 prompt/正文/响应体字段在读取和写入时都被丢弃 */
@@ -360,6 +377,12 @@ function normalizeRecord(value: unknown): ResultRecord | null {
     chars: Math.max(0, chars),
     text: item.text,
     applied: item.applied === true,
+    ...(typeof item.projectId === 'string' && item.projectId.trim().length > 0
+      ? { projectId: item.projectId.trim().slice(0, 64) }
+      : {}),
+    ...(typeof item.sessionId === 'string' && item.sessionId.trim().length > 0
+      ? { sessionId: item.sessionId.trim().slice(0, 128) }
+      : {}),
     ...(poolAttempts ? { poolAttempts } : {}),
     ...(typeof item.startedAt === 'string' && item.startedAt.length > 0 ? { startedAt: item.startedAt } : {}),
     ...(typeof item.intent === 'string' && item.intent.length > 0 ? { intent: item.intent } : {}),
@@ -439,6 +462,8 @@ export function queryResultSummaries(dir: string, query: ResultQuery = {}): Resu
   const filtered = records.filter((record) => {
     if (query.stage && record.stage !== query.stage) return false;
     if (typeof query.applied === 'boolean' && record.applied !== query.applied) return false;
+    if (query.projectId && record.projectId !== query.projectId) return false;
+    if (query.sessionId && record.sessionId !== query.sessionId) return false;
     if (hasSince) {
       const at = Date.parse(record.at);
       if (!Number.isFinite(at) || at < sinceMs) return false;
@@ -449,7 +474,7 @@ export function queryResultSummaries(dir: string, query: ResultQuery = {}): Resu
   return {
     items: filtered.sort(compareByStartDesc).slice(0, limit).map(toSummary),
     matched: filtered.length,
-    total: records.length,
+    total: query.projectId || query.sessionId ? filtered.length : records.length,
   };
 }
 
@@ -465,8 +490,18 @@ export function getResultRecord(dir: string, id: string): ResultRecord | null {
   return null;
 }
 
-/** 追加一条结果；任何磁盘错误都返回 ok:false，由调用方转成 warn，不影响生成。 */
+/** 追加一条结果；超过 16KB 明确拒绝且不截断；其他磁盘错误返回 ok:false。 */
 export function appendResult(dir: string, input: AppendResultInput): StoreWriteResult {
+  const actualBytes = bytesOf(input.text);
+  if (actualBytes > RESULT_TEXT_LIMIT) {
+    return {
+      ok: false,
+      error: 'result_too_large',
+      code: 'result_too_large',
+      max: RESULT_TEXT_LIMIT,
+      actual: actualBytes,
+    };
+  }
   try {
     mkdirSync(dir, { recursive: true });
     const existing = readResultRecords(dir);
@@ -488,6 +523,12 @@ export function appendResult(dir: string, input: AppendResultInput): StoreWriteR
       chars: input.text.length,
       text: clipped.text,
       applied: input.applied === true,
+      ...(input.projectId && input.projectId.trim().length > 0
+        ? { projectId: input.projectId.trim().slice(0, 64) }
+        : {}),
+      ...(input.sessionId && input.sessionId.trim().length > 0
+        ? { sessionId: input.sessionId.trim().slice(0, 128) }
+        : {}),
       ...(poolAttempts ? { poolAttempts } : {}),
       ...(typeof input.startedAt === 'string' && input.startedAt.length > 0 ? { startedAt: input.startedAt } : {}),
       ...(input.intent && input.intent.length > 0 ? { intent: input.intent } : {}),
@@ -527,9 +568,14 @@ export function markResultApplied(dir: string, id: string, applied = true): Stor
 export function clearResults(dir: string): StoreClearResult {
   try {
     unlinkSync(resultsPath(dir));
-    return { ok: true };
+    return { ok: true, removed: 1 };
   } catch (error) {
-    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return { ok: true };
-    return { ok: false, error: (error as Error)?.message ?? 'results_clear_failed' };
+    const code = (error as NodeJS.ErrnoException)?.code;
+    if (code === 'ENOENT') return { ok: true, removed: 0 };
+    return {
+      ok: false,
+      error: (error as Error)?.message ?? 'results_clear_failed',
+      errorCode: typeof code === 'string' && code.length > 0 ? code : 'EIO',
+    };
   }
 }

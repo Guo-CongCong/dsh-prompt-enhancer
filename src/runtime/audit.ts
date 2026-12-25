@@ -1,4 +1,4 @@
-import { appendFileSync, mkdirSync } from 'node:fs';
+import { appendFileSync, mkdirSync, unlinkSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import type { AuditRecord, ResultStatus, Tier } from '../types.js';
@@ -45,6 +45,21 @@ export class AuditSink {
 
   recent(limit = 20): readonly AuditRecord[] {
     return this.ring.slice(-limit);
+  }
+
+  /** C08：清空内存 ring 并删除 audit.jsonl；ENOENT 视为成功 removed:0。 */
+  clear(): { removed: number; errorCode?: string } {
+    this.ring.length = 0;
+    const path = this.options.path;
+    if (!path) return { removed: 0 };
+    try {
+      unlinkSync(path);
+      return { removed: 1 };
+    } catch (error) {
+      const code = error && typeof error === 'object' && 'code' in error ? String((error as { code?: unknown }).code ?? '') : '';
+      if (code === 'ENOENT') return { removed: 0 };
+      return { removed: 0, errorCode: code || 'cleanup_failed' };
+    }
   }
 
   private append(record: AuditRecord): void {

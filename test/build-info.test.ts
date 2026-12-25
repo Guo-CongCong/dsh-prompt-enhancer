@@ -16,8 +16,14 @@ import type { ResolvedConfig } from '../src/types.js';
 // dist/test/build-info.test.js → 仓库根
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 
-function config(): ResolvedConfig {
-  return resolveConfig({ profile: { defaultTier: 'standard', interaction: { mode: 'inject' } } });
+function config(ownKey = false): ResolvedConfig {
+  return resolveConfig({
+    profile: {
+      defaultTier: 'standard',
+      interaction: { mode: 'inject' },
+      ...(ownKey ? { cloud: { enabled: true }, channel: { ownKey: true } } : {}),
+    },
+  });
 }
 
 function makeWebServer() {
@@ -61,13 +67,13 @@ function makePost(payload: unknown, path: string) {
   return Object.assign(stream, { method: 'POST', url: path });
 }
 
-function mount(version = VERSION) {
+function mount(version = VERSION, ownKey = false) {
   const dir = mkdtempSync(join(tmpdir(), 'pe-build-info-'));
   process.env.DSH_PROMPT_ENHANCER_STATE_DIR = dir;
   const server = makeWebServer();
   mountPreviewRoute({
     ctx: { get: (name: string) => (name === 'webServer' ? server : undefined) },
-    config: config(),
+    config: config(ownKey),
     version,
     snapshot: () => ({ steps: 0, injected: 0, skipped: 0, repeats: 0, injectSkips: {}, lastReason: '', updatedAt: '' }),
   });
@@ -75,7 +81,7 @@ function mount(version = VERSION) {
 }
 
 async function mountWithProvider(name: string) {
-  const mounted = mount();
+  const mounted = mount(VERSION, true);
   const created = makeRes();
   await mounted.server.routes.get(`${PREVIEW_ROUTE_PREFIX}/providers`)!(
     makePost({ name: 'mock', baseURL: 'https://example.com/v1', apiKey: 'sk-abcdefgh1234', model: 'mock-model' }, `${PREVIEW_ROUTE_PREFIX}/providers`),
