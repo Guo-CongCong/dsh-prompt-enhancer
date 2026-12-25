@@ -24,7 +24,8 @@ function config(fallback: 'template' | 'error' = 'template'): ResolvedConfig {
     profile: {
       defaultTier: 'standard',
       interaction: { mode: 'inject' },
-      channel: { fallback },
+      cloud: { enabled: true },
+      channel: { fallback, ownKey: true },
     },
   });
 }

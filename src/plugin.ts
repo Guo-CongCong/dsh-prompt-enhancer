@@ -56,6 +56,11 @@ import { detectProjectContext } from './runtime/context.js';
 import { mountRealHost, type RealHostContextLike } from './host/real-host.js';
 import { AuditSink } from './runtime/audit.js';
 import { buildPanelState, headlessPanelLine } from './runtime/panel.js';
+import {
+  computeAccessPolicy,
+  copyAccessPolicy,
+  type EffectiveAccessPolicy,
+} from './core/access-policy.js';
 
 const SYSTEM_PROMPT_SECTION = [
   '【提示词增强器已启用】用户消息可能包含【任务】【交付要求】【约束】等结构，',
@@ -147,6 +152,8 @@ export class PromptEnhancerRuntime {
   private hostReport: { command: boolean; preStep: boolean; reasons: string[] } | null = null;
   private readonly bindAbstractHost: boolean;
   private disposed = false;
+  private policyRevision = 0;
+  private readonly policyListeners = new Set<(policy: EffectiveAccessPolicy) => void>();
 
   constructor(options: PromptEnhancerRuntimeOptions) {
     this.ctx = options.ctx;
@@ -227,8 +234,48 @@ export class PromptEnhancerRuntime {
     return probeCapabilities(this.ctx, this.binding);
   }
 
+  /** C01 统一只读入口策略：所有入口都以本快照为准，不各自读开关。 */
+  effectivePolicy(): EffectiveAccessPolicy {
+    return computeAccessPolicy({
+      disposed: this.disposed,
+      configuredEnabled: this.config.values.enabled,
+      runtimeEnabled: this.enabledOverride !== false,
+      managedLocked: this.config.lockedByPolicy.includes('enabled'),
+      pathDisabled: this.isPathDisabled(),
+      cloudEnabled: this.config.values.cloudEnabled,
+      channelHostModel: this.config.values.channelHostModel,
+      channelOwnKey: this.config.values.channelOwnKey,
+      channelAllowedProviders: this.config.values.channelAllowedProviders,
+      revision: this.policyRevision,
+    });
+  }
+
+  /** 已挂钩入口可订阅策略变化（setEnabled / dispose 时立即通知）；返回取消订阅函数。 */
+  onPolicyChange(listener: (policy: EffectiveAccessPolicy) => void): () => void {
+    this.policyListeners.add(listener);
+    return () => {
+      this.policyListeners.delete(listener);
+    };
+  }
+
+  private notifyPolicyChange(): void {
+    const snapshot = this.effectivePolicy();
+    for (const listener of [...this.policyListeners]) {
+      try {
+        listener(snapshot);
+      } catch {
+        // 订阅方失败不影响主流程
+      }
+    }
+  }
+
+  /** 拒绝日志只留入口与原因类别，绝不写原文。 */
+  logAccessDenied(entry: string, policy: EffectiveAccessPolicy = this.effectivePolicy()): void {
+    this.logger?.info?.(`[prompt-enhancer] access denied entry=${entry} reason=${policy.reason}`);
+  }
+
   get isEnabled(): boolean {
-    return this.enabledOverride ?? this.config.values.enabled;
+    return this.effectivePolicy().allowed;
   }
 
   get activeTier(): Tier {
@@ -236,8 +283,19 @@ export class PromptEnhancerRuntime {
   }
 
   setEnabled(enabled: boolean): void {
+    if (enabled) {
+      // 硬拒绝来源（含 disposed）不可被运行时偏好重开
+      if (this.disposed || !this.config.values.enabled || this.isPathDisabled()) {
+        const policy = this.effectivePolicy();
+        this.logAccessDenied('setEnabled', policy);
+        this.notifyPolicyChange();
+        return;
+      }
+    }
+    if (this.enabledOverride !== enabled) this.policyRevision += 1;
     this.enabledOverride = enabled;
     this.logger?.info?.(`[prompt-enhancer] switch -> ${enabled ? 'on' : 'off'}`);
+    this.notifyPolicyChange();
   }
 
   setTier(tier: Tier): void {
@@ -256,6 +314,24 @@ export class PromptEnhancerRuntime {
       input.apply ??
       (this.config.values.interactionMode === 'auto' || (!modeExplicit && !this.canPreview()));
     this.lastSessionId = sessionId;
+    const startPolicy = this.effectivePolicy();
+
+    const deniedOutcome = (policy: EffectiveAccessPolicy): SubmitOutcome => {
+      // C01：策略硬拒绝不写 store/history/idem，也不更新正文；只留结果对象供面板解释
+      const result: EnhanceResult = {
+        status: 'skipped',
+        appliedTier: tier,
+        changes: [],
+        placeholders: [],
+        guard: { ...NEUTRAL_GUARD },
+        source: 'none',
+        durationMs: 0,
+        reasonCode: 'disabled',
+      };
+      this.lastResultValue = result;
+      this.logAccessDenied('submit', policy);
+      return { text, result, applied: false };
+    };
 
     const skipped = (reason: ReasonCode): SubmitOutcome => {
       // 跳过也留一条快照：面板必须能回答“这一轮为什么没增强”
@@ -288,12 +364,10 @@ export class PromptEnhancerRuntime {
     };
 
     try {
-      if (this.disposed) return skipped('disabled');
+      if (!startPolicy.allowed) return deniedOutcome(startPolicy);
       if (input.origin === 'subagent' && !this.config.values.subagentEnhance) {
         return skipped('subagent_passthrough');
       }
-      if (!this.isEnabled) return skipped('disabled');
-      if (this.isPathDisabled()) return skipped('disabled');
       if (text.trim().length === 0) return skipped('empty_input');
 
       this.ensureBound();
@@ -310,7 +384,8 @@ export class PromptEnhancerRuntime {
         contextApproved: Boolean(input.contextApproved),
         context: input.contextApproved ? this.buildContext() : undefined,
         policy: {
-          cloudAllowed: this.config.values.cloudEnabled,
+          // C04：宿主模型推理必须显式 channel.hostModel，再叠加既有敏感/路由门控
+          cloudAllowed: startPolicy.channels.hostModel,
           projectDisabled: this.isPathDisabled(),
           sensitiveHit: false,
           subagent: input.origin === 'subagent',
@@ -330,6 +405,12 @@ export class PromptEnhancerRuntime {
         cache: this.cache,
         deepAvailable: Boolean(resolveService<SystemPromptService>(this.ctx, 'systemPrompt')),
       });
+
+      // C01：已进入流水线的结果若策略关闭/版本变化，整份丢弃，不落正文/快照/idempotency
+      const afterPolicy = this.effectivePolicy();
+      if (!afterPolicy.allowed || afterPolicy.revision !== startPolicy.revision) {
+        return deniedOutcome(afterPolicy);
+      }
 
       if (result.status === 'success' && result.enhancedText && result.enhancedText.trim().length > 0) {
         if (shouldApply) {
@@ -505,8 +586,26 @@ export class PromptEnhancerRuntime {
 
     if (!args || args === 'help') return { handled: true, output: this.slashHelp() };
     if (args === 'on' || args === 'off') {
-      this.setEnabled(args === 'on');
-      return { handled: true, output: `提示词增强已${args === 'on' ? '开启' : '关闭'}（仅当前进程）` };
+      if (args === 'on') {
+        const policy = this.effectivePolicy();
+        if (policy.reason === 'disposed') {
+          return { handled: true, output: `无法开启：插件已释放（${policy.reason}）。` };
+        }
+        if (!policy.configuredEnabled) {
+          const lock = policy.managedLocked ? '，且由管理员策略锁定' : '';
+          return {
+            handled: true,
+            output: `无法开启：主开关配置已关闭${lock}（${policy.reason}）。`,
+          };
+        }
+        if (policy.pathDisabled) {
+          return { handled: true, output: `无法开启：当前目录已被 disablePaths 禁用（${policy.reason}）。` };
+        }
+        this.setEnabled(true);
+        return { handled: true, output: '提示词增强已开启（仅当前进程）' };
+      }
+      this.setEnabled(false);
+      return { handled: true, output: '提示词增强已关闭（仅当前进程）' };
     }
     if (args === 'status') return { handled: true, output: JSON.stringify(this.panelState(), null, 2) };
     if (args === 'accept') {
@@ -561,6 +660,9 @@ export class PromptEnhancerRuntime {
         handled: true,
         output: `已生成增强提案（${outcome.result.appliedTier} 档，${outcome.result.durationMs}ms）：\n\n${outcome.result.enhancedText}${notes}\n\n确认后用 /${this.config.values.slashCommand} accept 采用，或 /${this.config.values.slashCommand} reject 放弃。`,
       };
+    }
+    if (outcome.result.reasonCode === 'disabled') {
+      return { handled: true, output: `本次未增强（disabled: ${this.effectivePolicy().reason}），请直接使用原文。` };
     }
     return { handled: true, output: `本次未增强（${outcome.result.reasonCode ?? outcome.result.status}），请直接使用原文。` };
   }
@@ -663,6 +765,7 @@ export class PromptEnhancerRuntime {
       preview: this.latestPreview(),
       metrics: { ...this.metrics, cacheHits: this.cache.stats().hits },
     });
+    panel.policy = copyAccessPolicy(this.effectivePolicy());
     // 真实宿主以实际注册结果为准：抽象契约探不到 dsh 的 commands / pre-step
     if (this.hostReport) {
       panel.capabilities.commands = this.hostReport.command;
@@ -785,6 +888,8 @@ export class PromptEnhancerRuntime {
   private disposeInternal(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.policyRevision += 1;
+    this.notifyPolicyChange();
     if (this.watchdog) {
       clearInterval(this.watchdog);
       this.watchdog = null;

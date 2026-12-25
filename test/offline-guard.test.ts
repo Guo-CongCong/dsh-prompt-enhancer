@@ -178,7 +178,7 @@ test('A02 断网夹具：固定响应规则自洽（模型列表 / 流式 / 非�
   assert.notEqual(fixture.expectations.rewriteText, fixture.expectations.streamText, '非流式与流式固定响应应可区分');
 });
 
-test('A02 断网场景（legit）：先装替身再保存配置，模型列表/生成/流式均用固定响应，0 外连、替身 4 次、后台健康写盘完成', () => {
+test('A02 断网场景（legit）：先装替身再保存配置，保存不探测，模型列表/生成/流式均用固定响应，0 外连、替身 3 次、后台健康写盘完成', () => {
   const dir = mkdtempSync(join(tmpdir(), 'pe-offline-legit-'));
   try {
     const run = runScenario('legit', dir);
@@ -190,9 +190,9 @@ test('A02 断网场景（legit）：先装替身再保存配置，模型列表/�
     assert.equal(result.ok, true);
     assert.equal(result.clean, true);
     assert.equal(result.summary!.outboundAttempts, 0);
-    assert.equal(result.summary!.stubCalls, 4);
+    assert.equal(result.summary!.stubCalls, 3);
     assert.deepEqual(result.summary!.stubCallsByRule, {
-      'models-list': 2,
+      'models-list': 1,
       'chat-completions': 1,
       'chat-stream': 1,
     });
@@ -224,7 +224,7 @@ test('A02 断网场景（legit）：先装替身再保存配置，模型列表/�
 
     const ledger = result.ledger;
     assert.deepEqual(ledger.outboundAttempts, []);
-    assert.equal(ledger.stubCalls.length, 4);
+    assert.equal(ledger.stubCalls.length, 3);
     for (const call of ledger.stubCalls) {
       assert.equal(call.api, 'fetch');
       assert.ok(

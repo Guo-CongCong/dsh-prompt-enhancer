@@ -213,7 +213,7 @@ test('管线：关闭缓存后每次都调用云端', async () => {
 test('运行时：云端成功与缓存命中写入指标', async () => {
   let calls = 0;
   const harness = createHarness({
-    profile: { cloud: { enabled: true, retry: 0 } },
+    profile: { cloud: { enabled: true, retry: 0 }, channel: { hostModel: true } },
     llm: {
       complete: async () => {
         calls += 1;
@@ -236,7 +236,7 @@ test('运行时：云端成功与缓存命中写入指标', async () => {
 
 test('运行时：云端编造数字回退本地并记录 fallback', async () => {
   const harness = createHarness({
-    profile: { cloud: { enabled: true, retry: 1 } },
+    profile: { cloud: { enabled: true, retry: 1 }, channel: { hostModel: true } },
     llm: {
       complete: async () => ({ text: `${SAMPLE_DEBUG}\n\n目标：把错误率降到 30%` }),
     },

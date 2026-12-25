@@ -37,6 +37,10 @@ export const DEFAULTS: EffectiveConfig = {
   channelOrder: 'own-key-first',
   // 0.53 A3：默认仍给模板；只有显式 channel.fallback=error 才在已有配置全失败时硬失败
   fallbackPolicy: 'template',
+  // C04：总联网开关之外还必须显式授予宿主模型/自配许可；旧配置缺键保持只本地
+  channelHostModel: false,
+  channelOwnKey: false,
+  channelAllowedProviders: [],
   // 0.34 运行时限流退避：撞 429 / 5xx 在同一通道内等待重试；关闭即回到 0.33 的立刻降级
   retryEnabled: true,
   cloudRetry: 1,
@@ -74,6 +78,9 @@ const KEY_MAP: Record<string, keyof EffectiveConfig> = {
   'cloud.rewriteModel': 'cloudRewriteModel',
   'channel.order': 'channelOrder',
   'channel.fallback': 'fallbackPolicy',
+  'channel.hostModel': 'channelHostModel',
+  'channel.ownKey': 'channelOwnKey',
+  'channel.allowedProviders': 'channelAllowedProviders',
   'retry.enabled': 'retryEnabled',
   'cloud.retry': 'cloudRetry',
   'cloud.cache': 'cloudCache',
@@ -246,6 +253,12 @@ function setValue(
       values.disablePaths = list.map(normalizePath);
       break;
     }
+    case 'channelAllowedProviders': {
+      const list = asStringArray(value);
+      if (!list) return;
+      values.channelAllowedProviders = [...new Set(list.map((item) => item.trim()).filter((item) => item.length > 0))];
+      break;
+    }
     case 'persistencePath':
     case 'auditPath': {
       const str = asString(value);
@@ -327,6 +340,7 @@ export function resolveConfig(layers: ConfigLayers): ResolvedConfig {
     ...DEFAULTS,
     disablePaths: [...DEFAULTS.disablePaths],
     cloudRouting: { ...DEFAULTS.cloudRouting },
+    channelAllowedProviders: [...DEFAULTS.channelAllowedProviders],
   };
   const sources: Record<string, ConfigLayerName> = {};
   const lockedByPolicy: string[] = [];

@@ -11,8 +11,14 @@ import { RESULTS_FILE } from '../src/host/results-store.js';
 import { measureSpecLength } from '../src/core/rewrite.js';
 import { schemaForScene } from '../src/core/spec-schema.js';
 
-function config() {
-  return resolveConfig({ profile: { defaultTier: 'standard', interaction: { mode: 'inject' } } });
+function config(ownKey = false) {
+  return resolveConfig({
+    profile: {
+      defaultTier: 'standard',
+      interaction: { mode: 'inject' },
+      ...(ownKey ? { cloud: { enabled: true }, channel: { ownKey: true } } : {}),
+    },
+  });
 }
 
 function makeWebServer() {
@@ -101,7 +107,7 @@ async function mountWithProvider(name: string) {
   const server = makeWebServer();
   mountPreviewRoute({
     ctx: { get: (ctxName: string) => (ctxName === 'webServer' ? server : undefined) },
-    config: config(),
+    config: config(true),
     version: '0.53.22',
     snapshot: () => ({ steps: 0, injected: 0, skipped: 0, repeats: 0, injectSkips: {}, lastReason: '', updatedAt: '' }),
   });

@@ -93,12 +93,26 @@ import {
 } from '../core/providers.js';
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import type { DiffLine, ResolvedConfig, Tier } from '../types.js';
+import {
+  computeAccessPolicy,
+  copyAccessPolicy,
+  hasUnrestrictedOwnKey,
+  isDirectAuthorized,
+  isHostAuthorized,
+  isProfileAuthorized,
+  type EffectiveAccessPolicy,
+  type EffectiveChannelPolicy,
+} from '../core/access-policy.js';
+import { matchGlob, normalizePath } from '../core/text.js';
 
 export const PREVIEW_ROUTE_PREFIX = '/prompt-enhancer';
 
 const BODY_LIMIT = 64 * 1024;
+const MODELS_PURPOSE = '读取模型列表用于配置选择（会向该地址发起 GET /models 请求）';
+const TEST_PURPOSE = '测试连接与模型可用性（会向该地址发起模型列表与最小对话请求）';
+const AUTO_PURPOSE = '自动识别服务商（会依次请求候选服务商并保存结果，需显式确认）';
 const VALID_TIERS: readonly Tier[] = ['light', 'standard', 'deep'];
 const CLIENT_CANCELLED_CODE = 'CLIENT_CANCELLED';
 const REWRITE_TIMEOUT_CODE = 'REWRITE_TIMEOUT';
@@ -133,6 +147,17 @@ class RetryBudgetError extends Error {
   constructor(budgetMs: number, attempt: number) {
     super(`TIMEOUT：总预算 ${Math.round(budgetMs / 1000)} 秒已用尽（第 ${attempt} 次尝试前）`);
     this.name = 'RetryBudgetError';
+  }
+}
+
+/** C01：在途改写完成前策略已变时抛此错；不落盘、不更新 lastRewrite。 */
+class AccessDeniedError extends Error {
+  readonly reason: string;
+
+  constructor(reason: string) {
+    super('access_denied');
+    this.name = 'AccessDeniedError';
+    this.reason = reason;
   }
 }
 
@@ -224,6 +249,9 @@ interface RewriteStreamEvent {
   payload?: Record<string, unknown>;
   failure?: FailureReport | null;
   message?: string;
+  /** C01：拒绝类 error 事件的稳定原因（仅类别，不含原文） */
+  code?: string;
+  reason?: string;
 }
 
 /** 一次 rewrite 的增量出口；非流式路径传入空实现，通道仍走 stream:false。 */
@@ -1033,67 +1061,36 @@ async function callOpenAiChatStream(
   }
 }
 
-/** 0.48 T4：模型存在性缓存与保存前校验；测试的 example/localhost 不校验，避免离线单测打网络。 */
-const MODEL_LIST_TTL_MS = 10 * 60_000;
+/**
+ * C05：模型列表缓存上限 32；保存/删除/更新 profile 或通道许可变化时通过 clearModelListCache 失效。
+ * 保存配置本身永不访问网络（不需要任何保存前模型探测）。
+ */
+const MODEL_LIST_CACHE_LIMIT = 32;
 const modelListCache = new Map<string, { at: number; ids: Set<string> }>();
 
-function shouldValidateModelHost(baseURL: string): boolean {
-  try {
-    const host = new URL(baseURL).hostname.toLowerCase();
-    if (host === 'localhost' || host === '127.0.0.1' || host === '::1') return false;
-    if (host.endsWith('.example') || host.endsWith('.test') || host.endsWith('.invalid')) return false;
-    return true;
-  } catch {
-    return false;
+export function clearModelListCache(): void {
+  modelListCache.clear();
+}
+
+export function modelListCacheSize(): number {
+  return modelListCache.size;
+}
+
+export { MODEL_LIST_CACHE_LIMIT };
+
+function rememberModelIds(key: string, ids: Set<string>): void {
+  if (modelListCache.has(key)) modelListCache.delete(key);
+  modelListCache.set(key, { at: Date.now(), ids: new Set(ids) });
+  while (modelListCache.size > MODEL_LIST_CACHE_LIMIT) {
+    const oldest = modelListCache.keys().next().value as string | undefined;
+    if (oldest === undefined) break;
+    modelListCache.delete(oldest);
   }
 }
 
-async function modelIdsFor(baseURL: string, apiKey: string): Promise<{ ids: Set<string>; cached: boolean } | null> {
-  const key = `${baseURL.replace(/\/+$/, '')}|${apiKey.slice(-6)}`;
-  const cached = modelListCache.get(key);
-  if (cached && Date.now() - cached.at < MODEL_LIST_TTL_MS) return { ids: cached.ids, cached: true };
-  const timeout = timeoutController(4_000);
-  try {
-    const response = await fetch(`${baseURL.replace(/\/+$/, '')}/models`, {
-      method: 'GET',
-      headers: { authorization: `Bearer ${apiKey}` },
-      signal: timeout.signal,
-    });
-    if (!response.ok) return null;
-    const payload = (await response.json()) as { data?: Array<{ id?: string }>; models?: Array<{ id?: string; name?: string }> };
-    const ids = new Set<string>();
-    for (const item of payload.data ?? []) if (typeof item.id === 'string' && item.id.length > 0) ids.add(item.id);
-    for (const item of payload.models ?? []) {
-      const id = item.id ?? item.name;
-      if (typeof id === 'string' && id.length > 0) ids.add(id);
-    }
-    if (ids.size === 0) return null;
-    modelListCache.set(key, { at: Date.now(), ids });
-    return { ids, cached: false };
-  } catch {
-    return null;
-  } finally {
-    timeout.cancel();
-  }
-}
-
-/** 返回可读错误；拿不到模型清单时放行（不把离线/权限问题当模型不存在）。 */
-async function validateModelsForSave(
-  draft: { baseURL: string; apiKey: string; model: string; modelPool?: string[] },
-  previous: ProviderProfile | undefined,
-): Promise<string | null> {
-  if (!shouldValidateModelHost(draft.baseURL)) return null;
-  const apiKey = draft.apiKey.trim().length >= 8 ? draft.apiKey : previous?.apiKey ?? '';
-  if (apiKey.trim().length < 8) return null;
-  const list = await modelIdsFor(draft.baseURL, apiKey);
-  if (!list) return null;
-  const wanted = [draft.model, ...(draft.modelPool ?? [])].filter((item) => item.trim().length > 0);
-  const missing = wanted.filter((item) => !list.ids.has(item));
-  if (missing.length === 0) return null;
-  const hint = missing.some((item) => /^glm-5-2$/i.test(item))
-    ? '；正确 ID 可能是 glm-5-2-260617'
-    : '；请从模型列表选择带日期后缀的完整 ID';
-  return `模型不存在：${missing.join('、')}${hint}`;
+/** 记录一次成功拉取的模型列表 id；只做有界内存缓存，不落盘、不触发网络。 */
+function rememberModelList(baseURL: string, apiKey: string, ids: Iterable<string>): void {
+  rememberModelIds(`${baseURL.trim().replace(/\/+$/, '')}|${apiKey.slice(-6)}`, new Set(ids));
 }
 
 /** 连通性测试：发一条最小请求，只判断「能不能通」 */async function probeProvider(profile: { baseURL: string; apiKey: string; model: string }): Promise<{
@@ -1568,6 +1565,8 @@ async function runRewriteChannels(args: {
   prepared: PreparedRewrite;
   llm: HostLlmLike | undefined;
   config: ResolvedConfig;
+  /** C04：仅在此授权通道集合内尝试与重试 */
+  channels: EffectiveChannelPolicy;
   signal: AbortSignal;
   sink: RewriteSink;
   /** 请求开始时间 + 总预算 */
@@ -1580,7 +1579,7 @@ async function runRewriteChannels(args: {
   /** 是否已向客户端发出过增量；已出字时不能再做 underMin 重试，避免拼出两段开头。 */
   visibleStarted: boolean;
 }> {
-  const { prepared, llm, config, signal, sink, deadline } = args;
+  const { prepared, llm, config, channels, signal, sink, deadline } = args;
   const { messages, model, stage, sourceText, constraintText, classification } = prepared;
   const language = classification.language;
   const errors: string[] = [];
@@ -1590,6 +1589,8 @@ async function runRewriteChannels(args: {
     retryEvents.push(event);
   };
   let outcome: RewriteOutcome | undefined;
+  /** 只有真正进入授权通道调用/尝试才计数，供 fallbackPolicy=error 与矩阵核对 */
+  let authorizedAttempts = 0;
   let deltasStarted = false;
   /** 已发给客户端的正文，用于「已出字后不能重试」的 partial 收尾 */
   let visibleText = '';
@@ -1636,10 +1637,11 @@ async function runRewriteChannels(args: {
   // 1) 用户显式选择的配置：这是用户自己挑的服务，优先级最高
   const providerStore = loadProviders();
   const active = activeProfile(providerStore);
+  const activeAuthorized = active !== null && isProfileAuthorized(channels, active.id);
   const poolAttempts: FailureAttempt[] = [];
   let poolExhausted = false;
   let poolRetryAt: string | undefined;
-  if (active) {
+  if (active && activeAuthorized) {
     const generate = async (modelName: string, timeoutMs: number, meta?: { thinkingFallback?: boolean }): Promise<string> => {
       const hooks = hooksFor();
       return hooks
@@ -1705,6 +1707,7 @@ async function runRewriteChannels(args: {
       const startedAt = Date.now();
       const attemptMeta: { thinkingFallback?: boolean } = {};
       try {
+        authorizedAttempts += 1;
         const generated = await withChannelRetry({
           deadline: Math.min(deadline, Date.now() + budget),
           signal,
@@ -1792,7 +1795,7 @@ async function runRewriteChannels(args: {
         .sort();
       poolRetryAt = retryTimes[0];
     }
-  } else {
+  } else if (!active) {
     const code = 'NO_ACTIVE';
     failureChannels.push({
       name: '配置',
@@ -1811,6 +1814,7 @@ async function runRewriteChannels(args: {
     !deltasStarted &&
     poolExhausted &&
     active !== null &&
+    activeAuthorized &&
     globalFallback?.enabled === true &&
     globalFallback.order.length > 0 &&
     Date.now() < deadline - 1_000
@@ -1819,6 +1823,7 @@ async function runRewriteChannels(args: {
     let crossAttempts = 0;
     outer: for (const providerId of globalFallback.order) {
       if (providerId === active.id) continue;
+      if (!isProfileAuthorized(channels, providerId)) continue;
       const profile = providerStore.items.find((item) => item.id === providerId);
       if (!profile) continue;
       // 跨 provider 每个只取主模型 + 池首项，避免把一次兜底拖成全量巡检
@@ -1857,6 +1862,7 @@ async function runRewriteChannels(args: {
         const attemptMeta: { thinkingFallback?: boolean } = {};
         try {
           // 跨 provider 固定非流式、纯文本：不把 response_format 带到第三方
+          authorizedAttempts += 1;
           const generated = await callOpenAiChat(
             profile.baseURL,
             profile.apiKey,
@@ -1957,6 +1963,7 @@ async function runRewriteChannels(args: {
       return undefined;
     }
     try {
+      authorizedAttempts += 1;
       const generated = await callHostLlm(
         llm,
         messages.system,
@@ -1997,6 +2004,7 @@ async function runRewriteChannels(args: {
       return undefined;
     }
     try {
+      authorizedAttempts += 1;
       const directModel = model ?? 'deepseek-chat';
       const generated = await withChannelRetry({
         deadline,
@@ -2030,7 +2038,11 @@ async function runRewriteChannels(args: {
     }
   };
 
-  const attempts = channelOrder === 'own-key-first' ? [attemptDirect, attemptHost] : [attemptHost, attemptDirect];
+  const configuredOrder = channelOrder === 'own-key-first' ? (['direct', 'host'] as const) : (['host', 'direct'] as const);
+  // C04：未授权通道不进入尝试/重试列表，失败也不会跨到未授权通道
+  const attempts = configuredOrder
+    .filter((kind) => (kind === 'host' ? isHostAuthorized(channels) : isDirectAuthorized(channels)))
+    .map((kind) => (kind === 'host' ? attemptHost : attemptDirect));
   if (outcome === undefined) {
     // 预算已花完就不再开下一个通道：再开也只会立刻超时，反而把失败拖长
     if (Date.now() >= deadline) {
@@ -2056,6 +2068,7 @@ async function runRewriteChannels(args: {
   if (
     config.values.fallbackPolicy === 'error' &&
     active !== null &&
+    authorizedAttempts > 0 &&
     outcome === undefined &&
     !deltasStarted &&
     visibleText.trim().length === 0
@@ -2177,10 +2190,12 @@ async function compressRefineOutcome(args: {
   prepared: PreparedRewrite;
   outcome: RewriteOutcome;
   deps: PreviewRouteDeps;
+  /** C04：压缩也必须回到并只使用已授权通道 */
+  channels: EffectiveChannelPolicy;
   signal: AbortSignal;
   deadline: number;
 }): Promise<{ outcome: RewriteOutcome; compression?: AutoCompressResult }> {
-  const { prepared, deps, signal, deadline } = args;
+  const { prepared, deps, channels, signal, deadline } = args;
   let before = args.outcome;
   const cap = parseCharCap(prepared.text);
   if (
@@ -2409,7 +2424,7 @@ async function compressRefineOutcome(args: {
       // 跨 provider 成功时 active 可能还在冷却；压缩必须回到产出正文的那个 provider
       if (before.modelFallback?.scope === 'provider') {
         const target = store.items.find((item) => item.id === before.modelFallback?.toProviderId);
-        if (!target || (before.profileName !== undefined && target.name !== before.profileName)) {
+        if (!target || !isProfileAuthorized(channels, target.id) || (before.profileName !== undefined && target.name !== before.profileName)) {
           throw new Error('compress_channel_mismatch');
         }
         return callOpenAiChat(
@@ -2429,6 +2444,7 @@ async function compressRefineOutcome(args: {
           : (before.model ?? active?.model);
       if (
         !active ||
+        !isProfileAuthorized(channels, active.id) ||
         (before.profileName !== undefined && active.name !== before.profileName) ||
         (before.model !== undefined &&
           active.model !== before.model &&
@@ -2447,6 +2463,7 @@ async function compressRefineOutcome(args: {
       );
     }
     if (before.provider === 'host-llm') {
+      if (!isHostAuthorized(channels)) throw new Error('compress_channel_unavailable');
       const llm = deps.llm as HostLlmLike | undefined;
       const usable =
         llm !== undefined &&
@@ -2464,6 +2481,7 @@ async function compressRefineOutcome(args: {
       return generated.text;
     }
     if (before.provider === 'deepseek-api') {
+      if (!isDirectAuthorized(channels)) throw new Error('compress_channel_unavailable');
       const apiKey = readDirectApiKey();
       if (apiKey.length === 0) throw new Error('compress_channel_unavailable');
       return callDeepseekDirect(
@@ -2867,18 +2885,24 @@ function withUnderMinRetryConstraint(prepared: PreparedRewrite, minChars: number
 async function executeRewrite(args: {
   body: PreviewBody;
   deps: PreviewRouteDeps;
+  /** C01：路由入口与收尾都从同一策略源取快照；中途变化则丢弃结果 */
+  policy: () => EffectiveAccessPolicy;
   started: number;
   signal: AbortSignal;
   sink: RewriteSink;
   setLastRewrite: (info: LastRewriteInfo) => void;
   setLastFailure: (info: LastFailureInfo) => void;
 }): Promise<Record<string, unknown>> {
+  const startPolicy = args.policy();
+  if (!startPolicy.allowed) throw new AccessDeniedError(startPolicy.reason);
+  const channels = startPolicy.channels;
   const prepared = prepareRewrite(args.body, args.deps.config);
   const deadline = args.started + retryBudgetMs();
   const run = await runRewriteChannels({
     prepared,
     llm: args.deps.llm as HostLlmLike | undefined,
     config: args.deps.config,
+    channels,
     signal: args.signal,
     sink: args.sink,
     deadline,
@@ -2887,6 +2911,7 @@ async function executeRewrite(args: {
     prepared,
     outcome: run.finalOutcome,
     deps: args.deps,
+    channels,
     signal: args.signal,
     deadline,
   });
@@ -2913,6 +2938,7 @@ async function executeRewrite(args: {
           prepared: withUnderMinRetryConstraint(prepared, first.minChars),
           llm: args.deps.llm as HostLlmLike | undefined,
           config: args.deps.config,
+          channels,
           signal: args.signal,
           sink: args.sink,
           deadline,
@@ -2955,6 +2981,11 @@ async function executeRewrite(args: {
       }
     }
   }
+  // C01：已进入的改写若运行中策略关闭/版本变化，丢弃结果：不落盘、不更新 lastRewrite
+  const endPolicy = args.policy();
+  if (!endPolicy.allowed || endPolicy.revision !== startPolicy.revision) {
+    throw new AccessDeniedError(endPolicy.allowed ? 'runtime_off' : endPolicy.reason);
+  }
   return finalizeRewrite({
     prepared,
     finalOutcome,
@@ -2992,6 +3023,10 @@ export interface PreviewRouteDeps {
   snapshot: () => PreviewStatsSnapshot;
   /** 宿主 llm 服务（dsh-llm）；缺失时深度改写降级为本地模板 */
   llm?: unknown;
+  /** C01 统一策略快照；真实宿主每次请求读取，拒绝在去重/落盘/模型/探测前返回 */
+  policy?: () => EffectiveAccessPolicy;
+  /** 拒绝日志回调（只传原因类别，不传正文） */
+  onAccessDenied?: (entry: string, policy: EffectiveAccessPolicy) => void;
 }
 
 export interface PreviewRouteReport {
@@ -3100,6 +3135,100 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
   }
 
   const { config } = deps;
+  let lastChannelKey = '';
+  const currentPolicy = (): EffectiveAccessPolicy => {
+    const policy =
+      typeof deps.policy === 'function'
+        ? deps.policy()
+        : (() => {
+            const path = normalizePath(resolve(process.cwd()));
+            const pathDisabled = config.values.disablePaths.some(
+              (pattern) => matchGlob(path, pattern) || matchGlob(`${path}/`, pattern),
+            );
+            return computeAccessPolicy({
+              disposed: false,
+              configuredEnabled: config.values.enabled,
+              runtimeEnabled: true,
+              managedLocked: config.lockedByPolicy.includes('enabled'),
+              pathDisabled,
+              cloudEnabled: config.values.cloudEnabled,
+              channelHostModel: config.values.channelHostModel,
+              channelOwnKey: config.values.channelOwnKey,
+              channelAllowedProviders: config.values.channelAllowedProviders,
+            });
+          })();
+    const channelKey = JSON.stringify([
+      policy.channels.cloudEnabled,
+      policy.channels.hostModel,
+      policy.channels.ownKey,
+      policy.channels.direct,
+      policy.channels.profiles,
+    ]);
+    if (lastChannelKey.length > 0 && channelKey !== lastChannelKey) clearModelListCache();
+    lastChannelKey = channelKey;
+    return policy;
+  };
+  const deny = (res: RouteResponseLike, entry: string, policy: EffectiveAccessPolicy, extra: Record<string, unknown> = {}): void => {
+    deps.onAccessDenied?.(entry, policy);
+    json(res, 200, {
+      ok: false,
+      error: 'access_denied',
+      reason: policy.reason,
+      allowed: false,
+      policy: copyAccessPolicy(policy),
+      ...extra,
+    });
+  };
+  const denyChannel = (res: RouteResponseLike, entry: string, policy: EffectiveAccessPolicy, extra: Record<string, unknown> = {}): void => {
+    deps.onAccessDenied?.(entry, policy);
+    json(res, 200, {
+      ok: false,
+      error: 'channel_not_allowed',
+      reason: 'channel_not_allowed',
+      allowed: false,
+      policy: copyAccessPolicy(policy),
+      ...extra,
+    });
+  };
+  const denyProvider = (
+    res: RouteResponseLike,
+    entry: string,
+    policy: EffectiveAccessPolicy,
+    profileId?: string,
+    extra: Record<string, unknown> = {},
+  ): void => {
+    deps.onAccessDenied?.(entry, policy);
+    json(res, 200, {
+      ok: false,
+      error: 'provider_not_allowed',
+      reason: 'provider_not_allowed',
+      ...(profileId ? { profileId } : {}),
+      policy: copyAccessPolicy(policy),
+      ...extra,
+    });
+  };
+  const authorizationHint = (policy: EffectiveAccessPolicy): string => {
+    if (!policy.allowed) return `当前不可用：${policy.reason}`;
+    const parts: string[] = ['本地模板'];
+    if (policy.channels.hostModel) parts.push('宿主模型');
+    if (policy.channels.ownKey) {
+      if (policy.channels.profiles === 'all') parts.push('全部自配 profile');
+      else if (policy.channels.profiles.length > 0) parts.push(`profile: ${policy.channels.profiles.join(',')}`);
+      if (policy.channels.direct) parts.push('直连');
+    }
+    return `当前授权范围：${parts.join(' + ')}`;
+  };
+  const writeDeniedEvent = (res: RouteResponseLike, policy: EffectiveAccessPolicy): void => {
+    deps.onAccessDenied?.('rewrite/stream', policy);
+    writeEvent(res, {
+      type: 'error',
+      code: 'access_denied',
+      message: 'access_denied',
+      reason: policy.reason,
+      failure: null,
+    });
+    res.end();
+  };
   const disposers: Array<() => void> = [];
   /** 仅进程内存：供诊断显示“最近一次失败”，不落盘、不带原文。 */
   let lastFailure: (FailureReport & { at: string; channel: string }) | undefined;
@@ -3279,8 +3408,11 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
         }
         const stats = deps.snapshot();
         const build = buildFingerprint();
+        const policy = currentPolicy();
         json(res, 200, {
           ok: true,
+          enabled: policy.allowed,
+          policy: copyAccessPolicy(policy),
           version: build.version,
           // 0.53.27 P0-1：版本号相同也要能区分构建
           buildVersion: build.buildVersion,
@@ -3320,6 +3452,11 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
       handler: async (req, res) => {
         if (req.method !== 'POST') {
           json(res, 405, { ok: false, error: 'method not allowed' });
+          return;
+        }
+        const policy = currentPolicy();
+        if (!policy.allowed) {
+          deny(res, 'preview', policy);
           return;
         }
         try {
@@ -3367,6 +3504,11 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
       handler: async (req, res) => {
         if (req.method !== 'POST') {
           json(res, 405, { ok: false, error: 'method not allowed' });
+          return;
+        }
+        const policy = currentPolicy();
+        if (!policy.allowed) {
+          deny(res, 'constraints', policy);
           return;
         }
         const started = Date.now();
@@ -3606,6 +3748,11 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
           json(res, 405, { ok: false, error: 'method not allowed' });
           return;
         }
+        const entryPolicy = currentPolicy();
+        if (!entryPolicy.allowed) {
+          deny(res, 'rewrite', entryPolicy);
+          return;
+        }
         const started = Date.now();
         const clientAbort = new AbortController();
         // 只认 res 的 close，且必须还没正常结束；req.close 在 body 读完就会触发，不能当取消。
@@ -3624,6 +3771,7 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
           const payload = await executeRewrite({
             body,
             deps,
+            policy: currentPolicy,
             started,
             signal: clientAbort.signal,
             sink: SILENT_SINK,
@@ -3633,6 +3781,18 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
         } catch (error) {
           // 取消不是失败：不写错误响应、不触发兜底、不落盘。
           if (isClientCancelled(clientAbort.signal) || isCancelledError(error)) return;
+          if (error instanceof AccessDeniedError) {
+            const policy = currentPolicy();
+            deps.onAccessDenied?.('rewrite', policy);
+            json(res, 200, {
+              ok: false,
+              error: 'access_denied',
+              reason: error.reason,
+              allowed: false,
+              policy: copyAccessPolicy(policy),
+            });
+            return;
+          }
           json(res, 200, {
             ok: false,
             error: (error as Error)?.message ?? 'rewrite_failed',
@@ -3662,6 +3822,16 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
           json(res, 503, { ok: false, error: 'stream_unavailable' });
           return;
         }
+        const entryPolicy = currentPolicy();
+        if (!entryPolicy.allowed) {
+          writeDeniedEvent(res, entryPolicy);
+          return;
+        }
+        const entryRevision = entryPolicy.revision;
+        const policyStillCurrent = (): boolean => {
+          const policy = currentPolicy();
+          return policy.allowed && policy.revision === entryRevision;
+        };
         const started = Date.now();
         const clientAbort = new AbortController();
         const onClose = () => {
@@ -3677,6 +3847,7 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
         const sink: RewriteSink = {
           streaming: true,
           phase: (next, meta) => {
+            if (!policyStillCurrent()) return;
             if (next === phase) return;
             phase = next;
             writeEvent(res, {
@@ -3686,6 +3857,7 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
             });
           },
           delta: (text) => {
+            if (!policyStillCurrent()) return;
             writeEvent(res, { type: 'delta', text });
           },
         };
@@ -3701,6 +3873,7 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
           const payload = await executeRewrite({
             body,
             deps,
+            policy: currentPolicy,
             started,
             signal: clientAbort.signal,
             sink,
@@ -3712,6 +3885,19 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
           res.end();
         } catch (error) {
           if (isClientCancelled(clientAbort.signal) || isCancelledError(error)) return;
+          if (error instanceof AccessDeniedError) {
+            const policy = currentPolicy();
+            deps.onAccessDenied?.('rewrite/stream', policy);
+            writeEvent(res, {
+              type: 'error',
+              code: 'access_denied',
+              message: 'access_denied',
+              reason: error.reason,
+              failure: null,
+            });
+            res.end();
+            return;
+          }
           const message = (error as Error)?.message ?? 'rewrite_failed';
           const code = failureCode(message);
           const failure = buildFailureReport(
@@ -3734,11 +3920,14 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
         const method = (req.method ?? 'GET').toUpperCase();
         if (method === 'GET') {
           const store = loadProviders();
+          const policy = currentPolicy();
           json(res, 200, {
             ok: true,
             activeId: store.activeId,
             items: store.items.map(toPublic),
             globalFallback: store.globalFallback ?? defaultGlobalFallback(),
+            policy: copyAccessPolicy(policy),
+            authorizationHint: authorizationHint(policy),
           });
           return;
         }
@@ -3751,12 +3940,7 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
               return;
             }
             const store = loadProviders();
-            const previous = store.items.find((item) => item.id === (body as { id?: string }).id);
-            const modelError = await validateModelsForSave(result.value, previous);
-            if (modelError) {
-              json(res, 200, { ok: false, error: modelError });
-              return;
-            }
+            // C05：保存只做 validateDraft 格式校验，绝不触发网络探测
             const merged = upsertProfile(store, result.value, new Date().toISOString(), () =>
               `pv-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
             );
@@ -3765,7 +3949,15 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
               return;
             }
             saveProviders(merged.store);
-            json(res, 200, { ok: true, item: toPublic(merged.item), activeId: merged.store.activeId });
+            // C05：保存/更新 profile 后模型列表缓存立即失效
+            clearModelListCache();
+            json(res, 200, {
+              ok: true,
+              item: toPublic(merged.item),
+              activeId: merged.store.activeId,
+              formatOnly: true,
+              probed: false,
+            });
           } catch (error) {
             json(res, 200, { ok: false, error: (error as Error)?.message ?? '保存失败' });
           }
@@ -3780,7 +3972,14 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
           }
           const next = removeProfile(loadProviders(), id);
           saveProviders(next);
-          json(res, 200, { ok: true, activeId: next.activeId });
+          clearModelListCache();
+          const policy = currentPolicy();
+          json(res, 200, {
+            ok: true,
+            activeId: next.activeId,
+            policy: copyAccessPolicy(policy),
+            authorizationHint: authorizationHint(policy),
+          });
           return;
         }
         json(res, 405, { ok: false, error: 'method not allowed' });
@@ -3806,7 +4005,23 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
           }
           const next = setActive(loadProviders(), id);
           saveProviders(next);
-          json(res, 200, { ok: true, activeId: next.activeId });
+          const policy = currentPolicy();
+          const active = next.items.find((item) => item.id === next.activeId);
+          const activeAllowed = active ? isProfileAuthorized(policy.channels, active.id) : false;
+          json(res, 200, {
+            ok: true,
+            activeId: next.activeId,
+            policy: copyAccessPolicy(policy),
+            authorizationHint: authorizationHint(policy),
+            ...(active
+              ? {
+                  authorized: activeAllowed,
+                  notice: activeAllowed
+                    ? authorizationHint(policy)
+                    : `当前激活 profile 不在授权范围内，改写不会使用它。${authorizationHint(policy)}`,
+                }
+              : {}),
+          });
         } catch (error) {
           json(res, 200, { ok: false, error: (error as Error)?.message ?? '切换失败' });
         }
@@ -3831,7 +4046,17 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
             return;
           }
           saveProviders(result.store);
-          json(res, 200, { ok: true, globalFallback: result.globalFallback });
+          const policy = currentPolicy();
+          json(res, 200, {
+            ok: true,
+            globalFallback: result.globalFallback,
+            policy: copyAccessPolicy(policy),
+            authorizationHint: authorizationHint(policy),
+            notice:
+              policy.channels.ownKey && policy.channels.direct
+                ? `跨服务商回退仍只使用已授权 profile。${authorizationHint(policy)}`
+                : `多服务商回退需要直连（direct）授权；当前未开启时回退只会留在本地模板。${authorizationHint(policy)}`,
+          });
         } catch (error) {
           json(res, 200, { ok: false, error: (error as Error)?.message ?? '保存失败' });
         }
@@ -3903,12 +4128,31 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
           json(res, 405, { ok: false, error: 'method not allowed' });
           return;
         }
+        const policy = currentPolicy();
+        if (!policy.allowed) {
+          deny(res, 'providers/models', policy, { purpose: MODELS_PURPOSE });
+          return;
+        }
+        if (!policy.channels.cloudEnabled || !policy.channels.ownKey) {
+          denyChannel(res, 'providers/models', policy, { purpose: MODELS_PURPOSE });
+          return;
+        }
+        const scope = {
+          policy: copyAccessPolicy(policy),
+          authorizationHint: authorizationHint(policy),
+          purpose: MODELS_PURPOSE,
+        };
         try {
           const body = await readJsonBody(req);
           const id = typeof body.id === 'string' ? body.id : '';
+          // 已保存 id 必须通过白名单；无 id 的草稿探测只需 cloud.enabled && ownKey（上面已校验）
+          if (id.length > 0 && policy.channels.profiles !== 'all' && !isProfileAuthorized(policy.channels, id)) {
+            denyProvider(res, 'providers/models', policy, id, scope);
+            return;
+          }
           const found = id.length > 0 ? loadProviders().items.find((item) => item.id === id) : undefined;
           if (id.length > 0 && !found) {
-            json(res, 200, { ok: false, error: '找不到这条配置' });
+            json(res, 200, { ok: false, error: '找不到这条配置', ...scope });
             return;
           }
           const baseURL = typeof body.baseURL === 'string' && body.baseURL.trim().length > 0
@@ -3917,25 +4161,29 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
           const rawKey = body.apiKey;
           const apiKey = typeof rawKey === 'string' && rawKey.trim().length > 0 ? rawKey.trim() : (found?.apiKey ?? '');
           if (baseURL.length === 0) {
-            json(res, 200, { ok: false, error: '请填写 API 地址' });
+            json(res, 200, { ok: false, error: '请填写 API 地址', ...scope });
             return;
           }
           try {
             const parsed = new URL(baseURL);
             if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') throw new Error('protocol');
           } catch {
-            json(res, 200, { ok: false, error: 'API 地址格式不正确，请填写 https://… 的接口地址' });
+            json(res, 200, { ok: false, error: 'API 地址格式不正确，请填写 https://… 的接口地址', ...scope });
             return;
           }
           if (apiKey.length === 0) {
-            json(res, 200, { ok: false, error: '请填写 API key' });
+            json(res, 200, { ok: false, error: '请填写 API key', ...scope });
             return;
           }
           const result = await fetchModels(baseURL, apiKey);
+          if (result.ok) rememberModelList(baseURL, apiKey, result.items.map((item) => item.id));
           // 只回传 id 列表与推荐项；fetchModels 的结果不含 key，也没有落盘。
-          json(res, 200, result.ok ? result : { ok: false, error: result.error });
+          json(res, 200, {
+            ...(result.ok ? result : { ok: false, error: result.error }),
+            ...scope,
+          });
         } catch (error) {
-          json(res, 200, { ok: false, error: (error as Error)?.message ?? '读取模型列表失败' });
+          json(res, 200, { ok: false, error: (error as Error)?.message ?? '读取模型列表失败', ...scope });
         }
       },
     });
@@ -3949,12 +4197,30 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
           json(res, 405, { ok: false, error: 'method not allowed' });
           return;
         }
+        const policy = currentPolicy();
+        if (!policy.allowed) {
+          deny(res, 'providers/test', policy, { purpose: TEST_PURPOSE });
+          return;
+        }
+        if (!policy.channels.cloudEnabled || !policy.channels.ownKey) {
+          denyChannel(res, 'providers/test', policy, { purpose: TEST_PURPOSE });
+          return;
+        }
+        const scope = {
+          policy: copyAccessPolicy(policy),
+          authorizationHint: authorizationHint(policy),
+          purpose: TEST_PURPOSE,
+        };
         try {
           const body = await readJsonBody(req);
           const id = typeof body.id === 'string' ? body.id : '';
+          if (id.length > 0 && policy.channels.profiles !== 'all' && !isProfileAuthorized(policy.channels, id)) {
+            denyProvider(res, 'providers/test', policy, id, scope);
+            return;
+          }
           const found = id.length > 0 ? loadProviders().items.find((item) => item.id === id) : undefined;
           if (id.length > 0 && !found) {
-            json(res, 200, { ok: false, error: '找不到这条配置' });
+            json(res, 200, { ok: false, error: '找不到这条配置', ...scope });
             return;
           }
 
@@ -3971,11 +4237,11 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
 
           const check = validateDraft({ name: 'probe', baseURL, model, apiKey });
           if (!check.ok) {
-            json(res, 200, { ok: false, error: check.error });
+            json(res, 200, { ok: false, error: check.error, ...scope });
             return;
           }
           if (check.value.apiKey.length === 0) {
-            json(res, 200, { ok: false, error: '请填写 API key' });
+            json(res, 200, { ok: false, error: '请填写 API key', ...scope });
             return;
           }
 
@@ -3996,6 +4262,7 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
             latencyMs: probe.latencyMs,
             modelExists,
             modelCount: models.ok ? models.count : null,
+            ...scope,
           };
           if (!probe.ok) {
             payload.error = probe.error;
@@ -4005,7 +4272,7 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
           }
           json(res, 200, payload);
         } catch (error) {
-          json(res, 200, { ok: false, error: (error as Error)?.message ?? '测试失败' });
+          json(res, 200, { ok: false, error: (error as Error)?.message ?? '测试失败', ...scope });
         }
       },
     });
@@ -4019,12 +4286,46 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
           json(res, 405, { ok: false, error: 'method not allowed' });
           return;
         }
+        const policy = currentPolicy();
+        if (!policy.allowed) {
+          deny(res, 'providers/auto', policy, { purpose: AUTO_PURPOSE, probed: false, saved: false });
+          return;
+        }
+        if (!policy.channels.cloudEnabled || !policy.channels.ownKey) {
+          denyChannel(res, 'providers/auto', policy, { purpose: AUTO_PURPOSE, probed: false, saved: false });
+          return;
+        }
+        if (!hasUnrestrictedOwnKey(policy.channels)) {
+          denyProvider(res, 'providers/auto', policy, undefined, {
+            purpose: AUTO_PURPOSE,
+            probed: false,
+            saved: false,
+          });
+          return;
+        }
+        const scope = {
+          policy: copyAccessPolicy(policy),
+          authorizationHint: authorizationHint(policy),
+          purpose: AUTO_PURPOSE,
+        };
         const started = Date.now();
         try {
           const body = await readJsonBody(req);
+          // C05：必须显式二次确认；未确认前 0 网络、0 保存
+          if ((body as { confirm?: unknown }).confirm !== true) {
+            json(res, 200, {
+              ok: false,
+              error: 'confirmation_required',
+              reason: 'confirmation_required',
+              probed: false,
+              saved: false,
+              ...scope,
+            });
+            return;
+          }
           const apiKey = typeof body.apiKey === 'string' ? body.apiKey.trim() : '';
           if (apiKey.length < 8) {
-            json(res, 200, { ok: false, error: '请粘贴完整的 API key' });
+            json(res, 200, { ok: false, error: '请粘贴完整的 API key', probed: false, saved: false, ...scope });
             return;
           }
 
@@ -4034,6 +4335,9 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
               ok: false,
               error: '这个 key 在 DeepSeek / Kimi / OpenAI 都没有通过验证，请确认是否复制完整、是否已开通',
               durationMs: Date.now() - started,
+              probed: true,
+              saved: false,
+              ...scope,
             });
             return;
           }
@@ -4066,6 +4370,7 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
           }
 
           saveProviders(nextStore);
+          clearModelListCache();
           json(res, 200, {
             ok: true,
             item: toPublic(saved),
@@ -4073,9 +4378,12 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
             vendor: detected.name,
             modelCount: detected.modelCount,
             durationMs: Date.now() - started,
+            probed: true,
+            saved: true,
+            ...scope,
           });
         } catch (error) {
-          json(res, 200, { ok: false, error: (error as Error)?.message ?? '识别失败' });
+          json(res, 200, { ok: false, error: (error as Error)?.message ?? '识别失败', probed: false, saved: false, ...scope });
         }
       },
     });

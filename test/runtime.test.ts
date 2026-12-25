@@ -394,7 +394,7 @@ test('运行时：已结构化输入自动降为轻改', async () => {
 
 test('运行时：调试类走 rewrite，云结果通过守卫并标记来源', async () => {
   const harness = createHarness({
-    profile: { defaultTier: 'standard', cloud: { enabled: true } },
+    profile: { defaultTier: 'standard', cloud: { enabled: true }, channel: { hostModel: true } },
     llm: {
       complete: async () => ({
         text: `你是一名资深工程师。\n\n${SAMPLE_DEBUG}\n\n先给结论，再说明根因与修复方案。`,
@@ -473,7 +473,7 @@ test('运行时：auto 模式也给出确认项，needsReview 可从结果读取
 
 test('运行时：云端引入原文没有的场景词时，进入确认项但不阻断', async () => {
   const harness = createHarness({
-    profile: { defaultTier: 'standard', cloud: { enabled: true }, interaction: { mode: 'auto' } },
+    profile: { defaultTier: 'standard', cloud: { enabled: true }, channel: { hostModel: true }, interaction: { mode: 'auto' } },
     llm: {
       complete: async () => ({
         text: `你是一名资深工程师。\n\n${SAMPLE_DEBUG}\n\n请结合线上日志与灰度记录给出结论。`,

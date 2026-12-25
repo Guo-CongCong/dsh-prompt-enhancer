@@ -394,7 +394,13 @@ export function mountRealHost(options: RealHostOptions): RealHostReport {
               text: `${result.enhancedText}${notes.length > 0 ? `\n\n${notes.join('\n')}` : ''}`,
             };
           }
-          return { kind: 'error', text: `本次未增强（${result.reasonCode ?? result.status}），请直接使用原文。` };
+          return {
+              kind: 'error',
+              text:
+                result.reasonCode === 'disabled'
+                  ? `本次未增强（disabled: ${runtime.effectivePolicy().reason}），请直接使用原文。`
+                  : `本次未增强（${result.reasonCode ?? result.status}），请直接使用原文。`,
+            };
         },
       });
       if (typeof dispose === 'function') {
@@ -459,6 +465,13 @@ export function mountRealHost(options: RealHostOptions): RealHostReport {
             const agent = payload?.agent;
             const message = payload?.message;
             if (!agent || typeof agent.inject !== 'function') return;
+            // C01：策略拒绝先于 notice 生成/去重/injectedIds/expectAdmitted；只记原因类别
+            const policy = runtime.effectivePolicy();
+            if (!policy.allowed) {
+              runtime.logAccessDenied('inject', policy);
+              bumpInjectSkip(`policy_${policy.reason}`);
+              return;
+            }
             const text = extractUserText(message ?? {});
             if (!text) return;
             const id = message?.id ?? '';
@@ -513,7 +526,13 @@ export function mountRealHost(options: RealHostOptions): RealHostReport {
         const decision = (await next()) as { kind?: string; messages?: readonly MessageLike[] } | undefined;
         try {
           stats.steps += 1;
+          const policy = runtime.effectivePolicy();
           if (config.values.interactionMode === 'inject') {
+            if (!policy.allowed) {
+              runtime.logAccessDenied('pre-step', policy);
+              writeStats({ skipped: stats.skipped + 1, lastReason: `disabled:${policy.reason}` });
+              return decision;
+            }
             // 只观测本轮第 1 步实际认领了什么，绝不改写用户消息
             if (expectAdmitted) {
               expectAdmitted = false;
@@ -528,8 +547,9 @@ export function mountRealHost(options: RealHostOptions): RealHostReport {
             }
             return decision;
           }
-          if (!config.values.enabled) {
-            writeStats({ skipped: stats.skipped + 1, lastReason: 'disabled' });
+          if (!policy.allowed) {
+            runtime.logAccessDenied('pre-step', policy);
+            writeStats({ skipped: stats.skipped + 1, lastReason: `disabled:${policy.reason}` });
             return decision;
           }
           if (config.values.interactionMode !== 'auto') {
@@ -633,6 +653,8 @@ export function mountRealHost(options: RealHostOptions): RealHostReport {
       ctx: ctx as unknown as { get?: (name: string) => unknown },
       config,
       version: buildFingerprint().version,
+      policy: () => runtime.effectivePolicy(),
+      onAccessDenied: (entry, policy) => runtime.logAccessDenied(entry, policy),
       snapshot: () => ({
         steps: stats.steps,
         injected: stats.injected,

@@ -166,14 +166,19 @@ async function runLegit(guard: OfflineGuard, fixture: FixtureFile, result: Scena
   const mounted = mountPreviewRoute({
     ctx: { get: (name: string) => (name === 'webServer' ? server : undefined) },
     config: resolveConfig({
-      profile: { defaultTier: 'standard', interaction: { mode: 'inject' }, channel: { fallback: 'template' } },
+      profile: {
+        defaultTier: 'standard',
+        interaction: { mode: 'inject' },
+        cloud: { enabled: true },
+        channel: { fallback: 'template', ownKey: true },
+      },
     }),
     version: fixture.version,
     snapshot: () => ({}),
   });
   expect(mounted.mounted === true, `mountPreviewRoute 挂载失败：${mounted.reason ?? 'unknown'}`, failures);
 
-  // 1) 先装替身（preload 已完成），再保存配置：保存前校验会 GET /models，必须由替身应答
+  // 1) 先装替身（preload 已完成），再保存配置：C05 保存只校验格式，不得触发任何上游探测
   const beforeSave = guard.summary();
   expect(beforeSave.stubCalls === 0 && beforeSave.outboundAttempts === 0, '保存前不应有任何上游调用', failures);
   const saveRes = await invoke(server, 'POST', '/providers', {
@@ -193,8 +198,8 @@ async function runLegit(guard: OfflineGuard, fixture: FixtureFile, result: Scena
   const profileId = String(saveBody.item?.id ?? '');
   const afterSave = guard.summary();
   expect(
-    afterSave.stubCallsByRule['models-list'] === 1,
-    `保存前模型校验应命中 models-list 替身 1 次，实际 ${JSON.stringify(afterSave.stubCallsByRule)}`,
+    (afterSave.stubCallsByRule['models-list'] ?? 0) === 0,
+    `保存不应触发 models-list 探测，实际 ${JSON.stringify(afterSave.stubCallsByRule)}`,
     failures,
   );
 
@@ -327,10 +332,10 @@ async function runLegit(guard: OfflineGuard, fixture: FixtureFile, result: Scena
 
   // 7) 外连计数与替身计数
   const summary = guard.summary();
-  expect(summary.stubCallsByRule['models-list'] === 2, `models-list 替身应命中 2 次（保存校验 + 列表），实际 ${String(summary.stubCallsByRule['models-list'] ?? 0)}`, failures);
+  expect(summary.stubCallsByRule['models-list'] === 1, `models-list 替身应命中 1 次（仅显式列表），实际 ${String(summary.stubCallsByRule['models-list'] ?? 0)}`, failures);
   expect(summary.stubCallsByRule['chat-completions'] === 1, `非流式生成替身应命中 1 次，实际 ${String(summary.stubCallsByRule['chat-completions'] ?? 0)}`, failures);
   expect(summary.stubCallsByRule['chat-stream'] === 1, `流式生成替身应命中 1 次，实际 ${String(summary.stubCallsByRule['chat-stream'] ?? 0)}`, failures);
-  expect(summary.stubCalls === 4, `替身总命中应为 4 次，实际 ${summary.stubCalls}`, failures);
+  expect(summary.stubCalls === 3, `替身总命中应为 3 次，实际 ${summary.stubCalls}`, failures);
   expect(summary.outboundAttempts === 0, `外连尝试应为 0，实际 ${summary.outboundAttempts}`, failures);
 
   try {

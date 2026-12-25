@@ -582,6 +582,29 @@ window.__ModuleLoader__.load({
       clearResultsConfirm: '确认清空',
       clearResultsDone: '记录已清空',
       clearResultsFailed: '清空失败，请稍后重试',
+      policyBannerAllowed: '生效通道：{channels}',
+      policyBannerDenied: '当前不可生成：{reason} · 生效通道：仅本地模板（已停用）',
+      policyReason_disposed: '插件已释放（disposed）',
+      policyReason_master_off: '主开关已关闭（master_off）',
+      policyReason_runtime_off: '运行时已关闭（runtime_off），可用 /enhance on 恢复',
+      policyReason_path_disabled: '当前目录已被禁用（path_disabled）',
+      policyReason_default: '访问被拒绝',
+      policyLocalOnly: '仅本地模板',
+      policyHostModel: '宿主模型',
+      policyOwnKeyAll: '全部自配 API',
+      policyOwnKeyProfiles: '自配 API（{list}）',
+      policyDirect: '直连',
+      policyNotAllowedReason: '当前未授权该操作（channel_not_allowed）',
+      policyProviderNotAllowedReason: '该配置不在授权范围内（provider_not_allowed）',
+      policyAutoNeedsAll: '自动识别会创建或改写任意服务商配置，需要全部自配 API 授权（当前受 allowedProviders 限制）',
+      providerSaveHint: '保存只校验格式，不会联网；拉取模型与测试连接才会联网，并受通道许可限制。',
+      providerModelsPurpose: '拉取模型会向该地址发送 GET /models 请求，需自配 API 许可。',
+      providerTestPurpose: '测试连接会向该地址发送最小对话请求，需自配 API 许可。',
+      providerAutoConfirm: '自动识别会依次请求 DeepSeek / Kimi / OpenAI，并保存识别结果。确认继续？',
+      providerAutoPurpose: '自动识别会联网探测 DeepSeek / Kimi / OpenAI，需全部自配 API 授权，点击后还需二次确认。',
+      providerAutoConfirmAction: '确认识别',
+      providerSavedFormatOnly: '已保存（仅校验格式，未联网）',
+      providerPoolSavedFormatOnly: '已填入并保存 {count} 个模型（仅校验格式，未联网），下一次改写即可按池切换',
     };
 
     const EN = {
@@ -1004,6 +1027,29 @@ window.__ModuleLoader__.load({
       clearResultsConfirm: 'Clear',
       clearResultsDone: 'Results cleared',
       clearResultsFailed: 'Could not clear results. Try again.',
+      policyBannerAllowed: 'Active channels: {channels}',
+      policyBannerDenied: 'Generation unavailable: {reason} · Active channels: local template only (disabled)',
+      policyReason_disposed: 'Plugin disposed (disposed)',
+      policyReason_master_off: 'Master switch is off (master_off)',
+      policyReason_runtime_off: 'Runtime is off (runtime_off); use /enhance on to resume',
+      policyReason_path_disabled: 'Current directory is disabled (path_disabled)',
+      policyReason_default: 'Access denied',
+      policyLocalOnly: 'Local template only',
+      policyHostModel: 'Host model',
+      policyOwnKeyAll: 'All custom APIs',
+      policyOwnKeyProfiles: 'Custom APIs ({list})',
+      policyDirect: 'Direct',
+      policyNotAllowedReason: 'This action is not authorized (channel_not_allowed)',
+      policyProviderNotAllowedReason: 'This profile is not authorized (provider_not_allowed)',
+      policyAutoNeedsAll: 'Auto-detect may create or update any provider profile and requires unrestricted custom API access (currently limited by allowedProviders)',
+      providerSaveHint: 'Saving only validates the format locally; fetching models and testing access the network and require channel permission.',
+      providerModelsPurpose: 'Fetch models sends GET /models to this address and requires custom API permission.',
+      providerTestPurpose: 'Test connection sends a minimal chat request to this address and requires custom API permission.',
+      providerAutoConfirm: 'Auto-detect will contact DeepSeek / Kimi / OpenAI and save the result. Continue?',
+      providerAutoPurpose: 'Auto-detect probes DeepSeek / Kimi / OpenAI over the network, requires unrestricted custom API access, and asks for confirmation before sending.',
+      providerAutoConfirmAction: 'Confirm detect',
+      providerSavedFormatOnly: 'Saved (format check only, no network request)',
+      providerPoolSavedFormatOnly: 'Filled and saved {count} models (format check only, no network request); the pool is used on the next rewrite',
     };
 
     const STYLE = `
@@ -4980,6 +5026,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         const [quickBusy, setQuickBusy] = React.useState(false);
         const [quickError, setQuickError] = React.useState('');
         const [quickOpen, setQuickOpen] = React.useState(false);
+        const [autoConfirmOpen, setAutoConfirmOpen] = React.useState(false);
         // 0.22：模型列表只服务当前编辑中的配置，切换配置/地址后立即清空
         const [modelOptions, setModelOptions] = React.useState([]);
         const [chatModelIds, setChatModelIds] = React.useState([]);
@@ -5087,6 +5134,40 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         const sourceDragRef = React.useRef(null);
         const hasStageResult = Boolean(notice || rewrite || full);
         const sourceResizeCleanup = React.useRef(null);
+
+        // C01/C04/C05：/state.policy 是只读策略快照；旧宿主没有该字段时按可生成处理。
+        const policy = runtime && runtime.policy && typeof runtime.policy === 'object' ? runtime.policy : null;
+        const policyAllowed = !policy || policy.allowed !== false;
+        const policyReasonLabel = (reason) => {
+          const key = `policyReason_${reason || 'default'}`;
+          const translated = t(key);
+          return translated && translated !== key ? translated : t('policyReason_default');
+        };
+        const policyChannelSummary = () => {
+          if (!policy || !policy.channels) return t('policyLocalOnly');
+          const channels = policy.channels;
+          if (!policy.allowed || (!channels.hostModel && !channels.ownKey)) return t('policyLocalOnly');
+          const parts = [];
+          if (channels.localTemplate) parts.push(t('policyLocalOnly'));
+          if (channels.hostModel) parts.push(t('policyHostModel'));
+          if (channels.ownKey) {
+            if (channels.profiles === 'all') parts.push(t('policyOwnKeyAll'));
+            else if (Array.isArray(channels.profiles) && channels.profiles.length > 0) {
+              parts.push(t('policyOwnKeyProfiles').replace('{list}', channels.profiles.join(', ')));
+            }
+            if (channels.direct) parts.push(t('policyDirect'));
+          }
+          return parts.join(' + ');
+        };
+        const policyDenyMessage = (reason) =>
+          `${t('policyBannerDenied').split(' · ')[0].replace('{reason}', policyReasonLabel(reason))}`;
+        const policyDeniedForResponse = (value) => {
+          if (!value) return t('policyReason_default');
+          if (value.error === 'channel_not_allowed') return t('policyNotAllowedReason');
+          if (value.error === 'provider_not_allowed') return t('policyProviderNotAllowedReason');
+          if (value.error === 'access_denied') return policyReasonLabel(value.reason);
+          return (value && value.error) || t('failed');
+        };
 
         widthRef.current = width;
         sourceHeightRef.current = sourceHeight;
@@ -5365,6 +5446,10 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
 
         /** 第一段：只生成边界/约束/规范；只有显式点击或快捷键会进来 */
         async function requestConstraints(seed) {
+          if (!policyAllowed) {
+            setError(policyDenyMessage(policy && policy.reason));
+            return;
+          }
           const value = String(seed || '').trim();
           if (value.length === 0) {
             setError(t('empty'));
@@ -5669,6 +5754,14 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
             throw cause;
           }
           if (!first || first.type !== 'open') {
+            // C01：流式拒绝（先 error 再 end）不得回退普通入口重试，直接按拒绝展示
+            if (first && first.type === 'error' && first.code === 'access_denied') {
+              reader.cancel();
+              const denied = new Error(policyDenyMessage(first.reason));
+              denied.name = 'AccessDenied';
+              denied.reason = first.reason;
+              throw denied;
+            }
             reader.cancel();
             throw Object.assign(new Error('stream_unavailable'), { name: 'StreamUnavailable' });
           }
@@ -5712,6 +5805,12 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
             signal: controller.signal,
           });
           const payload = await response.json();
+          if (payload && payload.error === 'access_denied') {
+            const denied = new Error(policyDenyMessage(payload.reason));
+            denied.name = 'AccessDenied';
+            denied.reason = payload.reason;
+            throw denied;
+          }
           if (!payload || (payload.ok === false && payload.provider !== 'none')) {
             throw new Error((payload && payload.error) || t('failed'));
           }
@@ -5720,6 +5819,10 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
 
         /** 0.35：结果卡里的一句补充要求 → 以当前规格为新基线重生成；空输入不提交 */
         function submitRefine() {
+          if (!policyAllowed) {
+            setRewriteError(policyDenyMessage(policy && policy.reason));
+            return;
+          }
           const requirement = refineDraft.trim();
           if (requirement.length === 0 || rewriting) return;
           requestRewrite({ stage: 'refine', requirement });
@@ -5728,6 +5831,10 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         /** 第二段：显式扩写；基线必须是第一段的 composedText。0.32 优先流式，探不到就回退。
          *  0.35 refine：以「当前结果」为当前规格，带原文和一句补充要求重生成，不重打原文。 */
         async function requestRewrite(options) {
+          if (!policyAllowed) {
+            setRewriteError(policyDenyMessage(policy && policy.reason));
+            return;
+          }
           const refine = Boolean(options && options.stage === 'refine');
           const requirement = refine && typeof options.requirement === 'string' ? options.requirement.trim() : '';
           const noticeBase = notice && typeof notice.composedText === 'string' ? notice.composedText.trim() : '';
@@ -5824,6 +5931,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
               const probeFailed =
                 Boolean(cause) && (cause.name === 'StreamUnavailable' || cause.name === 'StreamProbeTimeout');
               if (cancelRequestedRef.current && aborted) throw cause;
+              if (cause && cause.name === 'AccessDenied') throw cause;
               if (!cancelRequestedRef.current && probeFailed) {
                 try {
                   controller.abort();
@@ -5904,24 +6012,42 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           );
         }
 
-        function autoDetect() {
+        function autoDetect(confirmed) {
           const key = quickKey.trim();
           if (key.length === 0) {
             setQuickError(t('quickPlaceholder'));
             return;
           }
+          // C05：权限先在本地拦截，未授权/受限白名单不发任何请求
+          if (policy && (!policyAllowed || !policy.channels || !policy.channels.cloudEnabled || !policy.channels.ownKey)) {
+            setAutoConfirmOpen(false);
+            setQuickError(`${t('policyNotAllowedReason')}：${policyReasonLabel(policy.allowed === false ? policy.reason : 'channel_not_allowed')}`);
+            return;
+          }
+          if (policy && policy.channels && policy.channels.profiles !== 'all') {
+            setAutoConfirmOpen(false);
+            setQuickError(t('policyAutoNeedsAll'));
+            return;
+          }
+          // 必须点击确认后才真正发送 confirm:true
+          if (confirmed !== true) {
+            setQuickError('');
+            setAutoConfirmOpen(true);
+            return;
+          }
+          setAutoConfirmOpen(false);
           setQuickBusy(true);
           setQuickError('');
           fetch(`${API}/providers/auto`, {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ apiKey: key }),
+            body: JSON.stringify({ apiKey: key, confirm: true }),
           })
             .then((response) => response.json())
             .then((value) => {
               setQuickBusy(false);
               if (!value || value.ok === false) {
-                setQuickError((value && value.error) || t('failed'));
+                setQuickError(value && value.error === 'confirmation_required' ? t('providerAutoConfirm') : policyDeniedForResponse(value));
                 return;
               }
               setQuickKey('');
@@ -6162,14 +6288,18 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                   };
                 });
                 loadProfiles();
-                flash(t('providerPoolSaved').replace('{count}', String(parsePoolText(draft.modelPoolText).length)));
+                flash(
+                  value.formatOnly === true
+                    ? t('providerPoolSavedFormatOnly').replace('{count}', String(parsePoolText(draft.modelPoolText).length))
+                    : t('providerPoolSaved').replace('{count}', String(parsePoolText(draft.modelPoolText).length)),
+                );
                 return;
               }
               setEditing(null);
               setProviderError('');
               setQuickOpen(false);
               loadProfiles();
-              flash(t('providerSaved'));
+              flash(value.formatOnly === true ? t('providerSavedFormatOnly') : t('providerSaved'));
             })
             .catch((cause) => setProviderError(String((cause && cause.message) || cause)))
             .finally(() => setPoolSaving(false));
@@ -6188,7 +6318,8 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                 setActiveProfileId(value.activeId ?? null);
                 setClearActiveArmed(false);
                 loadProfiles();
-                flash(id === null ? t('activeCleared') : t('providerActivated'));
+                const activated = id === null ? t('activeCleared') : t('providerActivated');
+                flash(value.notice ? `${activated} · ${value.notice}` : activated);
               }
             })
             .catch((cause) => setProviderError(String((cause && cause.message) || cause)));
@@ -6208,7 +6339,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                 return;
               }
               setGlobalFallback(value.globalFallback || { enabled: false, order: [] });
-              flash(t('globalFallbackSaved'));
+              flash(value.notice ? `${t('globalFallbackSaved')} · ${value.notice}` : t('globalFallbackSaved'));
             })
             .catch((cause) => setProviderError(String((cause && cause.message) || cause)));
         }
@@ -6264,7 +6395,11 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
               setRewriteError('');
               setRewriteCancel(null);
               setFallbackDetailOpen(false);
-              flash(t('fallbackActivated').replace('{name}', target.name));
+              flash(
+                value.notice
+                  ? `${t('fallbackActivated').replace('{name}', target.name)} · ${value.notice}`
+                  : t('fallbackActivated').replace('{name}', target.name),
+              );
             })
             .catch(() => setFallbackSwitchError(t('fallbackSwitchFailed')))
             .finally(() => setFallbackSwitching(''));
@@ -6297,7 +6432,8 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                 const countText = modelCount ? ` · ${t('modelCountLabel').replace('{count}', String(modelCount))}` : '';
                 flash(`${t('testOk').replace('{ms}', String(value.latencyMs ?? 0))}${countText}`);
               } else {
-                const label = (value && (value.errorLabel || value.error)) || t('failed');
+                const denied = value && (value.error === 'access_denied' || value.error === 'channel_not_allowed' || value.error === 'provider_not_allowed');
+                const label = denied ? policyDeniedForResponse(value) : ((value && (value.errorLabel || value.error)) || t('failed'));
                 const action = value && value.errorAction;
                 const message = action ? `${label} · ${action}` : label;
                 setProviderChecks((prev) => ({ ...prev, [key]: { ok: false, at: checkedAt, error: message, modelExists, modelCount } }));
@@ -6361,7 +6497,8 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                 setChatModelIds([]);
                 setModelListOpen(false);
                 setModelListCount(null);
-                setModelListError((value && value.error) || t('failed'));
+                const denied = value && (value.error === 'access_denied' || value.error === 'channel_not_allowed' || value.error === 'provider_not_allowed');
+                setModelListError(denied ? policyDeniedForResponse(value) : ((value && value.error) || t('failed')));
                 return;
               }
               const ids = Array.isArray(value.items)
@@ -6504,6 +6641,11 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
 
         /** 唯一生成入口：按当前页签决定走第一段还是第二段 */
         function generateCurrent() {
+          if (!policyAllowed) {
+            if (tab === 'full') setRewriteError(policyDenyMessage(policy && policy.reason));
+            else setError(policyDenyMessage(policy && policy.reason));
+            return;
+          }
           if (tab === 'full') {
             // 过期不是错误：旧基底不能继续扩写，先回第一段按当前文本重生成约束
             if (stale) {
@@ -7409,8 +7551,32 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         }
 
         const body = [];
+        if (policy) {
+          body.push(
+            h(
+              'div',
+              {
+                className: `pe-hint pe-policy-banner${policy.allowed === false ? ' is-warn' : ''}`,
+                key: 'policy-banner',
+                'data-pe-policy': policy.allowed === false ? 'denied' : 'allowed',
+                'data-pe-policy-reason': policy.allowed === false ? String(policy.reason || '') : '',
+                role: 'status',
+              },
+              policy.allowed === false
+                ? t('policyBannerDenied')
+                    .replace('{reason}', policyReasonLabel(policy.reason))
+                    .replace('{channels}', policyChannelSummary())
+                : t('policyBannerAllowed').replace('{channels}', policyChannelSummary()),
+            ),
+          );
+        }
 
         function retryCurrent() {
+          if (!policyAllowed) {
+            if (tab === 'full') setRewriteError(policyDenyMessage(policy && policy.reason));
+            else setError(policyDenyMessage(policy && policy.reason));
+            return;
+          }
           if (tab === 'full') {
             // 第二段的失败只重试第二段；第一段/文本过期则回第一段重生成约束
             if (!rewriteError && (stale || error)) {
@@ -7512,11 +7678,39 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                   type: 'button',
                   className: 'pe-btn pe-btn-primary pe-btn-sm',
                   disabled: quickBusy,
-                  onClick: autoDetect,
+                  onClick: () => autoDetect(false),
                 },
                 quickBusy ? t('quickBusy') : t('quickAuto'),
               ),
             ),
+            autoConfirmOpen
+              ? h(
+                  'div',
+                  { className: 'pe-confirm pe-auto-confirm', 'data-pe-auto-confirm': 'open' },
+                  h('span', { className: 'pe-confirm-text' }, t('providerAutoConfirm')),
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'pe-btn pe-btn-primary pe-btn-sm',
+                      'data-pe-action': 'confirm-auto-detect',
+                      disabled: quickBusy,
+                      onClick: () => autoDetect(true),
+                    },
+                    quickBusy ? t('quickBusy') : t('providerAutoConfirmAction'),
+                  ),
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'pe-btn pe-btn-sm pe-btn-ghost',
+                      onClick: () => setAutoConfirmOpen(false),
+                    },
+                    t('cancel'),
+                  ),
+                )
+              : null,
+            h('div', { className: 'pe-hint', 'data-pe-action': 'auto-purpose' }, t('providerAutoPurpose')),
             quickError ? inlineError('quick-error', quickError) : null,
             h(
               'button',
@@ -7627,11 +7821,13 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                     className: 'pe-btn pe-btn-sm pe-btn-ghost',
                     'data-pe-action': 'fetch-provider-models',
                     disabled: !canFetch || modelLoading,
+                    title: t('providerModelsPurpose'),
                     onClick: fetchModelOptions,
                   },
                   modelLoading ? t('fetchingModels') : t('fetchModels'),
                 ),
               ),
+              h('div', { className: 'pe-hint', 'data-pe-purpose': 'models' }, t('providerModelsPurpose')),
               h(
                 'div',
                 {
@@ -7855,7 +8051,13 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
               ),
               h(
                 'button',
-                { type: 'button', className: 'pe-btn pe-btn-sm', 'data-pe-action': 'test-provider-draft', onClick: () => testProfile(editing) },
+                {
+                  type: 'button',
+                  className: 'pe-btn pe-btn-sm',
+                  'data-pe-action': 'test-provider-draft',
+                  title: t('providerTestPurpose'),
+                  onClick: () => testProfile(editing),
+                },
                 testingId === 'draft' ? t('testingProvider') : t('testProvider'),
               ),
               h(
@@ -7871,6 +8073,8 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                 t('cancel'),
               ),
             ),
+            h('div', { className: 'pe-hint', 'data-pe-purpose': 'save' }, t('providerSaveHint')),
+            h('div', { className: 'pe-hint', 'data-pe-purpose': 'test' }, t('providerTestPurpose')),
           );
         }
 
@@ -8996,7 +9200,8 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                         type: 'button',
                         className: 'pe-btn pe-btn-primary',
                         'data-pe-action': 'generate-notice',
-                        disabled: busy,
+                        disabled: busy || !policyAllowed,
+                        title: policyAllowed ? undefined : policyDenyMessage(policy && policy.reason),
                         onClick: generateCurrent,
                       },
                       t('generateNotice'),
@@ -9807,7 +10012,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                             maxLength: 200,
                             spellCheck: false,
                             'aria-label': t('refineLabel'),
-                            disabled: rewriting,
+                            disabled: rewriting || !policyAllowed,
                             onChange: (event) => setRefineDraft(event.target.value),
                             onKeyDown: (event) => {
                               if (event.key === 'Enter' && !event.nativeEvent?.isComposing) {
@@ -9822,7 +10027,8 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                               type: 'button',
                               className: 'pe-btn pe-btn-secondary pe-btn-sm',
                               'data-pe-action': 'refine-submit',
-                              disabled: rewriting || refineDraft.trim().length === 0,
+                              disabled: rewriting || !policyAllowed || refineDraft.trim().length === 0,
+                              title: policyAllowed ? undefined : policyDenyMessage(policy && policy.reason),
                               onClick: submitRefine,
                             },
                             t('refineSubmit'),
@@ -10036,6 +10242,8 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                           type: 'button',
                           className: 'pe-btn pe-btn-primary pe-btn-sm',
                           'data-pe-action': 'generate-full',
+                          disabled: !policyAllowed,
+                          title: policyAllowed ? undefined : policyDenyMessage(policy && policy.reason),
                           onClick: generateCurrent,
                         },
                         t('generateFull'),
@@ -10048,6 +10256,8 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                           type: 'button',
                           className: 'pe-btn pe-btn-ghost pe-btn-sm',
                           'data-pe-action': 'generate-full',
+                          disabled: !policyAllowed,
+                          title: policyAllowed ? undefined : policyDenyMessage(policy && policy.reason),
                           onClick: generateCurrent,
                         },
                         t('generateFull'),
@@ -10067,6 +10277,8 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                           type: 'button',
                           className: 'pe-btn pe-btn-primary pe-btn-sm',
                           'data-pe-action': tab === 'full' ? 'generate-full' : 'generate-notice',
+                          disabled: !policyAllowed,
+                          title: policyAllowed ? undefined : policyDenyMessage(policy && policy.reason),
                           onClick: retryCurrent,
                         },
                         t('retry'),

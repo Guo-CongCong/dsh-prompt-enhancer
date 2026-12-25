@@ -86,7 +86,7 @@ const jsonSlots = JSON.stringify({
 test('路由：写作类走 slots，真实请求走槽位 JSON 通道', async () => {
   const seen: string[] = [];
   const harness = createHarness({
-    profile: { defaultTier: 'standard', cloud: { enabled: true } },
+    profile: { defaultTier: 'standard', cloud: { enabled: true }, channel: { hostModel: true } },
     llm: {
       complete: async ({ system }) => {
         seen.push(system);
@@ -108,7 +108,7 @@ test('路由：写作类走 slots，真实请求走槽位 JSON 通道', async ()
 test('路由：调试类走 rewrite，命中全文改写提示词', async () => {
   const seen: string[] = [];
   const harness = createHarness({
-    profile: { defaultTier: 'standard', cloud: { enabled: true } },
+    profile: { defaultTier: 'standard', cloud: { enabled: true }, channel: { hostModel: true } },
     llm: {
       complete: async ({ system }) => {
         seen.push(system);
@@ -168,7 +168,7 @@ test('路由：指标按路由计数，可用于验证线上分流', async () =>
 test('路由：切换路由后缓存不串用', async () => {
   let calls = 0;
   const harness = createHarness({
-    profile: { defaultTier: 'standard', cloud: { enabled: true, cache: true } },
+    profile: { defaultTier: 'standard', cloud: { enabled: true, cache: true }, channel: { hostModel: true } },
     llm: {
       complete: async () => {
         calls += 1;

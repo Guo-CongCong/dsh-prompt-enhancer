@@ -11,6 +11,8 @@
  * that reviewers can map code to spec without a translation table.
  */
 
+import type { EffectiveAccessPolicy } from './core/access-policy.js';
+
 /** 档位：轻改 / 标准 / 深度 */
 export type Tier = 'light' | 'standard' | 'deep';
 
@@ -243,6 +245,12 @@ export interface RawConfig {
      * 只在已有 active 配置时生效；首次使用没有配置仍然走模板。
      */
     fallback?: 'template' | 'error';
+    /** C04：是否允许宿主模型推理（默认 false）；旧配置缺少本键不得自动扩权 */
+    hostModel?: boolean;
+    /** C04：是否允许自配服务（providers.json profile 与直连 key，默认 false） */
+    ownKey?: boolean;
+    /** C04：ownKey=true 且为空允许全部；非空仅列出 profile id 与保留字 direct */
+    allowedProviders?: string[];
   };
   context?: {
     enabled?: boolean;
@@ -304,6 +312,10 @@ export interface EffectiveConfig {
   channelOrder: ChannelOrder;
   /** 默认 template：失败仍给本地模板；error：已有配置但全失败时返回空结果 + failure */
   fallbackPolicy: 'template' | 'error';
+  /** C04 显式通道许可：默认全部 false/[]，旧配置不自动扩权 */
+  channelHostModel: boolean;
+  channelOwnKey: boolean;
+  channelAllowedProviders: string[];
   /** 运行时限流退避；false 即 0.33 行为（失败立刻降级） */
   retryEnabled: boolean;
   cloudRetry: number;
@@ -406,6 +418,8 @@ export interface SessionSnapshot {
 export interface PanelState {
   version: string;
   enabled: boolean;
+  /** C01 统一入口策略（只读快照）；由运行时 panelState() 同步注入 */
+  policy?: EffectiveAccessPolicy;
   tier: Tier;
   /** 当前生效值来自哪一层，用户自查用（§5.3） */
   configSources: Record<string, ConfigLayerName>;
