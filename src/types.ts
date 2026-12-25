@@ -64,7 +64,11 @@ export type ReasonCode =
   | 'no_submit_hook'
   | 'unsupported_host'
   | 'internal_error'
-  | 'reverted';
+  | 'reverted'
+  | 'sensitive_blocked'
+  | 'invalid_field'
+  | 'field_too_long'
+  | 'composed_too_long';
 
 /** 意图类型 */
 export type IntentKind =
@@ -176,6 +180,11 @@ export interface EnhanceResult {
   /** 需要用户确认的项（默认假设、缺失信息、新增场景词）；auto 模式也会置位 */
   review?: string[];
   needsReview?: boolean;
+  /** C03：输入边界拒绝时附加的字段/上限/实际长度；不含原文 */
+  code?: string;
+  field?: string;
+  max?: number;
+  actual?: number;
 }
 
 /** 混合策略的运行指标，面板可读、审计不落 */

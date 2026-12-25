@@ -24,6 +24,7 @@ export type NoticeSkipReason =
   | 'empty'
   | 'too_short'
   | 'too_long'
+  | 'sensitive_blocked'
   | 'chat'
   | 'light_tier'
   | 'empty_render'
@@ -251,6 +252,7 @@ export function planConstraintNoticeDetailed(rawText: string, config: ResolvedCo
   const pre = preprocess(rawText, config.values.maxInputChars);
   if (pre.isEmpty) return { plan: null, reason: 'empty' };
   if (pre.tooLong) return { plan: null, reason: 'too_long' };
+  if (pre.sensitiveHits.length > 0) return { plan: null, reason: 'sensitive_blocked' };
 
   const classification = selectTier({
     text: pre.text,

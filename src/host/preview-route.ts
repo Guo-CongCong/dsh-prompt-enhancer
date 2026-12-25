@@ -27,6 +27,15 @@ import { buildConstraintPack } from '../core/constraints.js';
 import { createEnhancerEngine } from '../core/engine.js';
 import { planConstraintNoticeDetailed } from '../core/notice.js';
 import { preprocess } from '../core/preprocess.js';
+import {
+  guardConstraintPack,
+  guardRewriteMessages,
+  validateConstraintsBody,
+  validatePreviewBody,
+  validateRewriteBody,
+  InputGuardError,
+  type InputGuardIssue,
+} from '../core/input-guard.js';
 import { checkDeliveryConstraints } from '../core/guard.js';
 import { runPipeline } from '../core/pipeline.js';
 import { buildCompressMessages, buildRewriteMessages, dedupeDeliveryFormLines, localRewrite, measureSpecLength, missingSectionTitleAnchors, parseCharCap, restoreWholeWordTitles, sectionTitleAnchors, trimSpecToCap, type RewriteOutcome, type TaskScene } from '../core/rewrite.js';
@@ -92,6 +101,7 @@ import {
   type ProviderStore,
 } from '../core/providers.js';
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { DiffLine, ResolvedConfig, Tier } from '../types.js';
@@ -201,6 +211,11 @@ interface PreviewBody {
   id?: unknown;
   intent?: unknown;
   noop?: unknown;
+  /** C06：客户端内存会话标识与改写幂等键 */
+  sessionId?: unknown;
+  requestId?: unknown;
+  /** C03：待发送上下文（序列化后 <= CONTEXT_MAX_CHARS，超限拒绝） */
+  context?: unknown;
   applied?: unknown;
   name?: unknown;
   baseURL?: unknown;
@@ -219,6 +234,34 @@ function json(res: RouteResponseLike, status: number, value: unknown): void {
     'content-length': Buffer.byteLength(body),
   });
   res.end(body);
+}
+
+/** C03：拒绝响应只含字段/上限/实际长度或敏感 kind，绝不回显原文。 */
+function guardIssueBody(issue: InputGuardIssue): Record<string, unknown> {
+  return {
+    ok: false,
+    error: issue.error,
+    code: issue.code,
+    reason: issue.reason,
+    field: issue.field,
+    ...(issue.max !== undefined ? { max: issue.max } : {}),
+    ...(issue.actual !== undefined ? { actual: issue.actual } : {}),
+    ...(issue.kind !== undefined ? { kind: issue.kind } : {}),
+  };
+}
+
+function guardIssueEvent(issue: InputGuardIssue): RewriteStreamEvent {
+  return {
+    type: 'error',
+    code: issue.code,
+    reason: issue.reason,
+    field: issue.field,
+    message: issue.error,
+    failure: null,
+    ...(issue.max !== undefined ? { max: issue.max } : {}),
+    ...(issue.actual !== undefined ? { actual: issue.actual } : {}),
+    ...(issue.kind !== undefined ? { kind: issue.kind } : {}),
+  };
 }
 
 /**
@@ -252,6 +295,10 @@ interface RewriteStreamEvent {
   /** C01：拒绝类 error 事件的稳定原因（仅类别，不含原文） */
   code?: string;
   reason?: string;
+  /** C03：输入边界拒绝只带字段/上限/实际长度或敏感 kind，不含原文 */
+  field?: string;
+  actual?: number;
+  kind?: string;
 }
 
 /** 一次 rewrite 的增量出口；非流式路径传入空实现，通道仍走 stream:false。 */
@@ -487,6 +534,8 @@ export interface PreviewHistoryItem {
   inject: boolean;
   noop: boolean;
   noticeItems: number;
+  /** C06：可选会话归属，closeSession 时清除对应历史 */
+  sessionId?: string;
 }
 
 /** 进程内环形历史；重启清空，避免把用户原文留在磁盘上 */
@@ -495,6 +544,17 @@ const history: PreviewHistoryItem[] = [];
 function remember(item: PreviewHistoryItem): void {
   history.unshift({ ...item, text: item.text.slice(0, HISTORY_TEXT_LIMIT) });
   if (history.length > HISTORY_LIMIT) history.length = HISTORY_LIMIT;
+}
+
+function clearHistorySession(sessionId: string): number {
+  let removed = 0;
+  for (let index = history.length - 1; index >= 0; index -= 1) {
+    if (history[index]!.sessionId === sessionId) {
+      history.splice(index, 1);
+      removed += 1;
+    }
+  }
+  return removed;
 }
 
 /** 反馈只记结构化枚举，不记原文；落盘便于用 jq 聚合 */
@@ -2881,6 +2941,18 @@ function withUnderMinRetryConstraint(prepared: PreparedRewrite, minChars: number
   };
 }
 
+function staleRewritePayload(stage: string, started: number): Record<string, unknown> {
+  return {
+    ok: false,
+    stale: true,
+    error: 'stale',
+    code: 'stale',
+    reason: 'stale',
+    stage,
+    durationMs: Math.max(0, Date.now() - started),
+  };
+}
+
 /** 两条端点共用的一次完整改写：准备 → 通道 → 收尾 */
 async function executeRewrite(args: {
   body: PreviewBody;
@@ -2892,11 +2964,16 @@ async function executeRewrite(args: {
   sink: RewriteSink;
   setLastRewrite: (info: LastRewriteInfo) => void;
   setLastFailure: (info: LastFailureInfo) => void;
+  /** C06：同会话同阶段的新请求或 closeSession 后，旧请求迟到完成不得落库 */
+  generationCheck?: () => boolean;
 }): Promise<Record<string, unknown>> {
   const startPolicy = args.policy();
   if (!startPolicy.allowed) throw new AccessDeniedError(startPolicy.reason);
   const channels = startPolicy.channels;
   const prepared = prepareRewrite(args.body, args.deps.config);
+  const preparedGuard = guardRewriteMessages(prepared, args.deps.config);
+  if (!preparedGuard.ok) throw new InputGuardError(preparedGuard);
+  if (args.generationCheck && !args.generationCheck()) return staleRewritePayload(prepared.stage, args.started);
   const deadline = args.started + retryBudgetMs();
   const run = await runRewriteChannels({
     prepared,
@@ -2907,6 +2984,7 @@ async function executeRewrite(args: {
     sink: args.sink,
     deadline,
   });
+  if (args.generationCheck && !args.generationCheck()) return staleRewritePayload(prepared.stage, args.started);
   const compressed = await compressRefineOutcome({
     prepared,
     outcome: run.finalOutcome,
@@ -2934,15 +3012,19 @@ async function executeRewrite(args: {
     if (first.underMin && !run.visibleStarted) {
       let retryRun: Awaited<ReturnType<typeof runRewriteChannels>> | undefined;
       try {
-        retryRun = await runRewriteChannels({
-          prepared: withUnderMinRetryConstraint(prepared, first.minChars),
-          llm: args.deps.llm as HostLlmLike | undefined,
-          config: args.deps.config,
-          channels,
-          signal: args.signal,
-          sink: args.sink,
-          deadline,
-        });
+        // C03：重试追加约束后必须复检长度与敏感；不通过则不发起重试
+        const retryPrepared = withUnderMinRetryConstraint(prepared, first.minChars);
+        if (guardRewriteMessages(retryPrepared, args.deps.config).ok) {
+          retryRun = await runRewriteChannels({
+            prepared: retryPrepared,
+            llm: args.deps.llm as HostLlmLike | undefined,
+            config: args.deps.config,
+            channels,
+            signal: args.signal,
+            sink: args.sink,
+            deadline,
+          });
+        }
       } catch (error) {
         if (isClientCancelled(args.signal) || isCancelledError(error)) throw new CancelledError();
         retryRun = undefined;
@@ -2981,11 +3063,13 @@ async function executeRewrite(args: {
       }
     }
   }
+  if (args.generationCheck && !args.generationCheck()) return staleRewritePayload(prepared.stage, args.started);
   // C01：已进入的改写若运行中策略关闭/版本变化，丢弃结果：不落盘、不更新 lastRewrite
   const endPolicy = args.policy();
   if (!endPolicy.allowed || endPolicy.revision !== startPolicy.revision) {
     throw new AccessDeniedError(endPolicy.allowed ? 'runtime_off' : endPolicy.reason);
   }
+  if (args.generationCheck && !args.generationCheck()) return staleRewritePayload(prepared.stage, args.started);
   return finalizeRewrite({
     prepared,
     finalOutcome,
@@ -3027,6 +3111,10 @@ export interface PreviewRouteDeps {
   policy?: () => EffectiveAccessPolicy;
   /** 拒绝日志回调（只传原因类别，不传正文） */
   onAccessDenied?: (entry: string, policy: EffectiveAccessPolicy) => void;
+  /** C03：输入边界拒绝日志（只传入口、字段、原因类别） */
+  onInputBlocked?: (entry: string, issue: InputGuardIssue) => void;
+  /** C06：关闭单个会话时同步释放运行时快照/previews/宿主去重，返回计数摘要 */
+  closeSession?: (sessionId: string) => Record<string, number>;
 }
 
 export interface PreviewRouteReport {
@@ -3206,6 +3294,10 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
       policy: copyAccessPolicy(policy),
       ...extra,
     });
+  };
+  const denyInput = (res: RouteResponseLike, entry: string, issue: InputGuardIssue, extra: Record<string, unknown> = {}): void => {
+    deps.onInputBlocked?.(entry, issue);
+    json(res, 200, { ...guardIssueBody(issue), ...extra });
   };
   const authorizationHint = (policy: EffectiveAccessPolicy): string => {
     if (!policy.allowed) return `当前不可用：${policy.reason}`;
@@ -3460,12 +3552,16 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
           return;
         }
         try {
-          const body = await readJsonBody(req);
-          const text = typeof body.text === 'string' ? body.text : '';
-          if (text.trim().length === 0) {
-            json(res, 200, { ok: false, error: 'empty_text' });
+          const rawBody = await readJsonBody(req);
+          const bodyGuard = validatePreviewBody(rawBody, config);
+          if (!bodyGuard.ok) {
+            denyInput(res, 'preview', bodyGuard);
             return;
           }
+          const body = rawBody as PreviewBody;
+          const text = body.text as string;
+          const sessionId =
+            typeof body.sessionId === 'string' && body.sessionId.trim().length > 0 ? body.sessionId.trim() : undefined;
           const tier = pickTier(body.tier);
           const view = body.view === 'full' ? 'full' : 'notice';
           const payload =
@@ -3482,6 +3578,7 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
             noticeItems: payload.noticeText
               ? payload.noticeText.split('\n').filter((line) => line.trim().startsWith('-')).length
               : 0,
+            ...(sessionId ? { sessionId } : {}),
           });
           json(res, 200, {
             ok: true,
@@ -3513,15 +3610,25 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
         }
         const started = Date.now();
         try {
-          const body = await readJsonBody(req);
-          const text = typeof body.text === 'string' ? body.text : '';
-          if (text.trim().length === 0) {
-            json(res, 200, { ok: false, error: 'empty_text' });
+          const rawBody = await readJsonBody(req);
+          const bodyGuard = validateConstraintsBody(rawBody, config);
+          if (!bodyGuard.ok) {
+            denyInput(res, 'constraints', bodyGuard);
             return;
           }
+          const body = rawBody as PreviewBody;
+          const text = body.text as string;
+          const sessionId =
+            typeof body.sessionId === 'string' && body.sessionId.trim().length > 0 ? body.sessionId.trim() : undefined;
           const pack = buildConstraintPack(text, config);
           if (pack === null) {
             json(res, 200, { ok: false, error: 'empty_text' });
+            return;
+          }
+          // C03：最终合成约束包复检（长度与敏感）通过前不写 history/results/notice
+          const packGuard = guardConstraintPack(pack, config);
+          if (!packGuard.ok) {
+            denyInput(res, 'constraints', packGuard);
             return;
           }
           const id = `pc-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
@@ -3535,6 +3642,7 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
             inject: true,
             noop: false,
             noticeItems: pack.items.length,
+            ...(sessionId ? { sessionId } : {}),
           });
           const durationMs = Date.now() - started;
           const fingerprintVersion = buildFingerprint().version;
@@ -3740,6 +3848,219 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
       },
     };
 
+    // ---------- C06：改写幂等键、请求代际与会话关闭 ----------
+    type RewriteIdemEntry = {
+      key: string;
+      sessionId: string;
+      stage: string;
+      status: 'inflight' | 'done';
+      promise: Promise<Record<string, unknown>>;
+      payload?: Record<string, unknown>;
+    };
+    const REWRITE_IDEM_LIMIT = 128;
+    const rewriteIdem = new Map<string, RewriteIdemEntry>();
+    const rewriteIdemBySession = new Map<string, Set<string>>();
+    const rewriteGenerations = new Map<string, number>();
+    const rewriteSessionEpochs = new Map<string, number>();
+
+    const removeRewriteIdem = (key: string): void => {
+      const entry = rewriteIdem.get(key);
+      if (!entry) return;
+      rewriteIdem.delete(key);
+      const keys = rewriteIdemBySession.get(entry.sessionId);
+      if (keys) {
+        keys.delete(key);
+        if (keys.size === 0) rewriteIdemBySession.delete(entry.sessionId);
+      }
+    };
+
+    const evictRewriteIdem = (): void => {
+      while (rewriteIdem.size > REWRITE_IDEM_LIMIT) {
+        let victim: string | undefined;
+        for (const [key, entry] of rewriteIdem) {
+          if (entry.status === 'done') {
+            victim = key;
+            break;
+          }
+        }
+        if (!victim) break;
+        removeRewriteIdem(victim);
+      }
+    };
+
+    const runRewriteRequest = async (args: {
+      body: PreviewBody;
+      signal: AbortSignal;
+      sink: RewriteSink;
+      started: number;
+    }): Promise<Record<string, unknown>> => {
+      const body = args.body;
+      const sessionId =
+        typeof body.sessionId === 'string' && body.sessionId.trim().length > 0 ? body.sessionId.trim() : '';
+      const requestId =
+        typeof body.requestId === 'string' && body.requestId.trim().length > 0 ? body.requestId.trim() : '';
+      const stageKey = body.stage === 'expand' ? 'expand' : body.stage === 'refine' ? 'refine' : 'raw';
+      let idemKey = '';
+      if (requestId.length > 0 || sessionId.length > 0) {
+        const scope = sessionId || 'global';
+        if (requestId.length > 0) {
+          idemKey = `${scope}\u0000rid:${requestId}`;
+        } else {
+          const digest = createHash('sha256')
+            .update(
+              JSON.stringify([
+                stageKey,
+                typeof body.text === 'string' ? body.text : '',
+                typeof body.sourceText === 'string' ? body.sourceText : '',
+                typeof body.constraintText === 'string' ? body.constraintText : '',
+                typeof body.tier === 'string' ? body.tier : '',
+              ]),
+            )
+            .digest('hex');
+          idemKey = `${scope}\u0000hash:${digest}`;
+        }
+        const existing = rewriteIdem.get(idemKey);
+        if (existing) {
+          if (existing.status === 'done' && existing.payload) {
+            return { ...existing.payload, deduplicated: true };
+          }
+          const reused = await existing.promise;
+          return { ...reused, deduplicated: true };
+        }
+      }
+      const genKey = `${sessionId || 'global'}\u0000${stageKey}`;
+      const generation = (rewriteGenerations.get(genKey) ?? 0) + 1;
+      rewriteGenerations.set(genKey, generation);
+      const epoch = sessionId ? (rewriteSessionEpochs.get(sessionId) ?? 0) : 0;
+      const generationCheck = (): boolean => {
+        if (rewriteGenerations.get(genKey) !== generation) return false;
+        if (sessionId && (rewriteSessionEpochs.get(sessionId) ?? 0) !== epoch) return false;
+        return true;
+      };
+      const execute = (): Promise<Record<string, unknown>> =>
+        executeRewrite({
+          body,
+          deps,
+          policy: currentPolicy,
+          started: args.started,
+          signal: args.signal,
+          sink: args.sink,
+          ...rewriteRuntime,
+          generationCheck,
+        });
+      if (idemKey.length === 0) return execute();
+
+      let entry: RewriteIdemEntry;
+      const promise = execute()
+        .then((payload) => {
+          if (payload && payload.stale === true) {
+            removeRewriteIdem(idemKey);
+            return payload;
+          }
+          entry.status = 'done';
+          entry.payload = payload;
+          return payload;
+        })
+        .catch((error) => {
+          removeRewriteIdem(idemKey);
+          throw error;
+        });
+      entry = {
+        key: idemKey,
+        sessionId: sessionId || 'global',
+        stage: stageKey,
+        status: 'inflight',
+        promise,
+      };
+      rewriteIdem.set(idemKey, entry);
+      let keys = rewriteIdemBySession.get(entry.sessionId);
+      if (!keys) {
+        keys = new Set<string>();
+        rewriteIdemBySession.set(entry.sessionId, keys);
+      }
+      keys.add(idemKey);
+      evictRewriteIdem();
+      return promise;
+    };
+
+    const cleanupRewriteSession = (sessionId: string): Record<string, number> => {
+      rewriteSessionEpochs.set(sessionId, (rewriteSessionEpochs.get(sessionId) ?? 0) + 1);
+      let rewriteRequests = 0;
+      let rewriteIdempotency = 0;
+      const keys = rewriteIdemBySession.get(sessionId);
+      if (keys) {
+        for (const key of [...keys]) {
+          const entry = rewriteIdem.get(key);
+          if (!entry) continue;
+          if (entry.status === 'inflight') rewriteRequests += 1;
+          rewriteIdempotency += 1;
+          rewriteIdem.delete(key);
+        }
+        rewriteIdemBySession.delete(sessionId);
+      }
+      const prefix = `${sessionId}\u0000`;
+      for (const key of [...rewriteGenerations.keys()]) {
+        if (key.startsWith(prefix)) rewriteGenerations.delete(key);
+      }
+      const historyCleared = clearHistorySession(sessionId);
+      let hostCounts: Record<string, number> = {};
+      try {
+        hostCounts = deps.closeSession?.(sessionId) ?? {};
+      } catch {
+        hostCounts = {};
+      }
+      const summary: Record<string, number> = { history: historyCleared, rewriteRequests, rewriteIdempotency };
+      for (const [key, value] of Object.entries(hostCounts)) {
+        if (typeof value === 'number' && Number.isFinite(value)) {
+          summary[key] = (summary[key] ?? 0) + value;
+        }
+      }
+      return summary;
+    };
+
+    const offSessionClose = webServer.register({
+      kind: 'exact',
+      path: `${PREVIEW_ROUTE_PREFIX}/session/close`,
+      handler: async (req, res) => {
+        if ((req.method ?? '').toUpperCase() !== 'POST') {
+          json(res, 405, { ok: false, error: 'method not allowed' });
+          return;
+        }
+        try {
+          const raw = await readJsonBody(req);
+          if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+            json(res, 200, {
+              ok: false,
+              error: 'invalid_field',
+              code: 'invalid_field',
+              reason: 'invalid_field',
+              field: 'body',
+            });
+            return;
+          }
+          const rawId = (raw as PreviewBody).sessionId;
+          if (typeof rawId !== 'string' || rawId.trim().length === 0) {
+            json(res, 200, {
+              ok: false,
+              error: 'invalid_field',
+              code: 'invalid_field',
+              reason: 'invalid_field',
+              field: 'sessionId',
+            });
+            return;
+          }
+          const sessionId = rawId.trim();
+          // 策略拒绝态也允许关闭会话；只清内存、不联网、不回显正文
+          const cleared = cleanupRewriteSession(sessionId);
+          const total = Object.values(cleared).reduce((sum, value) => sum + value, 0);
+          json(res, 200, { ok: true, closed: true, sessionId, cleared, total });
+        } catch (error) {
+          json(res, 200, { ok: false, error: (error as Error)?.message ?? 'session_close_failed' });
+        }
+      },
+    });
+    disposers.push(offSessionClose);
+
     const offRewrite = webServer.register({
       kind: 'exact',
       path: `${PREVIEW_ROUTE_PREFIX}/rewrite`,
@@ -3761,26 +4082,27 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
         };
         res.on?.('close', onClose);
         try {
-          const body = await readJsonBody(req);
+          const rawBody = await readJsonBody(req);
           if (isClientCancelled(clientAbort.signal)) throw new CancelledError();
-          const text = typeof body.text === 'string' ? body.text : '';
-          if (text.trim().length === 0 && body.stage !== 'refine') {
-            json(res, 200, { ok: false, error: 'empty_text' });
+          const bodyGuard = validateRewriteBody(rawBody, config);
+          if (!bodyGuard.ok) {
+            denyInput(res, 'rewrite', bodyGuard, { durationMs: Date.now() - started });
             return;
           }
-          const payload = await executeRewrite({
-            body,
-            deps,
-            policy: currentPolicy,
-            started,
+          const payload = await runRewriteRequest({
+            body: rawBody as PreviewBody,
             signal: clientAbort.signal,
             sink: SILENT_SINK,
-            ...rewriteRuntime,
+            started,
           });
           json(res, 200, payload);
         } catch (error) {
           // 取消不是失败：不写错误响应、不触发兜底、不落盘。
           if (isClientCancelled(clientAbort.signal) || isCancelledError(error)) return;
+          if (error instanceof InputGuardError) {
+            denyInput(res, 'rewrite', error.issue, { durationMs: Date.now() - started });
+            return;
+          }
           if (error instanceof AccessDeniedError) {
             const policy = currentPolicy();
             deps.onAccessDenied?.('rewrite', policy);
@@ -3862,22 +4184,20 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
           },
         };
         try {
-          const body = await readJsonBody(req);
+          const rawBody = await readJsonBody(req);
           if (isClientCancelled(clientAbort.signal)) throw new CancelledError();
-          const text = typeof body.text === 'string' ? body.text : '';
-          if (text.trim().length === 0 && body.stage !== 'refine') {
-            writeEvent(res, { type: 'error', message: 'empty_text' });
+          const bodyGuard = validateRewriteBody(rawBody, config);
+          if (!bodyGuard.ok) {
+            deps.onInputBlocked?.('rewrite/stream', bodyGuard);
+            writeEvent(res, guardIssueEvent(bodyGuard));
             res.end();
             return;
           }
-          const payload = await executeRewrite({
-            body,
-            deps,
-            policy: currentPolicy,
-            started,
+          const payload = await runRewriteRequest({
+            body: rawBody as PreviewBody,
             signal: clientAbort.signal,
             sink,
-            ...rewriteRuntime,
+            started,
           });
           // 取消：不写 done、不落盘（finalize 内部已再确认一次）
           if (isClientCancelled(clientAbort.signal)) return;
@@ -3885,6 +4205,12 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
           res.end();
         } catch (error) {
           if (isClientCancelled(clientAbort.signal) || isCancelledError(error)) return;
+          if (error instanceof InputGuardError) {
+            deps.onInputBlocked?.('rewrite/stream', error.issue);
+            writeEvent(res, guardIssueEvent(error.issue));
+            res.end();
+            return;
+          }
           if (error instanceof AccessDeniedError) {
             const policy = currentPolicy();
             deps.onAccessDenied?.('rewrite/stream', policy);

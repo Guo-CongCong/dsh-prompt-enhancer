@@ -123,6 +123,19 @@ const SENSITIVE_PATTERNS: Array<{ kind: SensitiveHit['kind']; re: RegExp }> = [
 
 const CONSTRAINT_WORDS = ['必须', '不要', '不能', '不得', '至少', '最多', '不超过', '只能', '务必', '禁止'];
 
+/** C03 单一敏感检测实现：preprocess 与 input-guard 共用，避免两套规则漂移。 */
+export function findSensitiveHits(raw: string): SensitiveHit[] {
+  const text = trimOuter(normalizeNewlines(String(raw ?? '')));
+  const hits: SensitiveHit[] = [];
+  for (const { kind, re } of SENSITIVE_PATTERNS) {
+    const global = new RegExp(re.source, re.flags.includes('g') ? re.flags : `${re.flags}g`);
+    for (const m of text.matchAll(global)) {
+      hits.push({ kind, index: m.index ?? 0 });
+    }
+  }
+  return hits;
+}
+
 function toHalfwidth(text: string): string {
   return text
     .replace(/[\uff01-\uff5e]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
@@ -460,13 +473,7 @@ export function preprocess(raw: string, maxInputChars: number): PreprocessResult
   const rawText = String(raw ?? '');
   const searchView = buildSearchView(rawText);
   const text = trimOuter(normalizeNewlines(rawText));
-  const hits: SensitiveHit[] = [];
-  for (const { kind, re } of SENSITIVE_PATTERNS) {
-    const global = new RegExp(re.source, re.flags.includes('g') ? re.flags : `${re.flags}g`);
-    for (const m of text.matchAll(global)) {
-      hits.push({ kind, index: m.index ?? 0 });
-    }
-  }
+  const hits: SensitiveHit[] = findSensitiveHits(rawText);
 
   const compactLength = text.replace(/\s+/g, '').length;
   const lineCount = text.length === 0 ? 0 : text.split('\n').length;

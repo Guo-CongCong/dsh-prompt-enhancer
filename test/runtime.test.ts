@@ -414,7 +414,8 @@ test('运行时：调试类走 rewrite，云结果通过守卫并标记来源', 
 test('运行时：敏感信息命中时禁用云增强', async () => {
   let cloudCalls = 0;
   const harness = createHarness({
-    profile: { defaultTier: 'standard', cloud: { enabled: true } },
+    // A-65：显式授权云通道，证明即使云通道获准，敏感输入仍在插件入口直接阻断
+    profile: { defaultTier: 'standard', cloud: { enabled: true }, channel: { hostModel: true } },
     llm: {
       complete: async () => {
         cloudCalls += 1;
@@ -426,8 +427,28 @@ test('运行时：敏感信息命中时禁用云增强', async () => {
     const raw = '订单接口 500 报错，配置里是 sk-abcdefghijklmnop123456，帮我排查';
     const message = await harness.host.submit(raw, { turnId: 't1' });
     assert.equal(cloudCalls, 0);
-    assertNatural(message.text, raw);
-    assert.equal(harness.runtime.lastResult?.source, 'local');
+    assert.equal(message.text, raw);
+    assert.equal(harness.runtime.lastResult, undefined, '敏感拦截不得写 lastResult');
+    const internals = harness.runtime as unknown as {
+      store: { sessionCount: () => number; history: (id: string) => readonly unknown[] };
+      idem: { size: () => number };
+      previews: Map<string, unknown>;
+    };
+    assert.equal(internals.store.sessionCount(), 0, '敏感拦截不得写 SessionStore');
+    assert.equal(internals.idem.size(), 0, '敏感拦截不得写幂等存储');
+    assert.equal(internals.previews.size, 0, '敏感拦截不得生成预览');
+    const direct = await harness.runtime.submit({ text: raw, sessionId: 'sensitive-check', turnId: 't2' });
+    assert.equal(direct.applied, false);
+    assert.equal(direct.text, raw);
+    assert.equal(direct.result.status, 'skipped');
+    assert.equal(direct.result.reasonCode, 'sensitive_blocked');
+    assert.equal(direct.result.source, 'none');
+    assert.equal(direct.result.durationMs, 0);
+    assert.deepEqual(direct.result.changes, []);
+    assert.deepEqual(direct.result.placeholders, []);
+    assert.equal(harness.runtime.lastResult, undefined, '直接 submit 敏感拦截同样保持 lastResult 未定义');
+    assert.equal(internals.store.sessionCount(), 0);
+    assert.equal(internals.idem.size(), 0);
   } finally {
     harness.cleanup();
   }

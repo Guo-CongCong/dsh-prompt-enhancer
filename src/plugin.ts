@@ -61,6 +61,11 @@ import {
   copyAccessPolicy,
   type EffectiveAccessPolicy,
 } from './core/access-policy.js';
+import {
+  guardContext,
+  validateSubmitInput,
+  type InputGuardIssue,
+} from './core/input-guard.js';
 
 const SYSTEM_PROMPT_SECTION = [
   '【提示词增强器已启用】用户消息可能包含【任务】【交付要求】【约束】等结构，',
@@ -154,6 +159,7 @@ export class PromptEnhancerRuntime {
   private disposed = false;
   private policyRevision = 0;
   private readonly policyListeners = new Set<(policy: EffectiveAccessPolicy) => void>();
+  private readonly sessionCleanupListeners = new Set<(sessionId: string) => Record<string, number> | void>();
 
   constructor(options: PromptEnhancerRuntimeOptions) {
     this.ctx = options.ctx;
@@ -258,6 +264,38 @@ export class PromptEnhancerRuntime {
     };
   }
 
+  /** C06：真实宿主注册按会话清理钩子（去重/recentNotices），closeSession 时统一调用。 */
+  registerSessionCleanup(listener: (sessionId: string) => Record<string, number> | void): () => void {
+    this.sessionCleanupListeners.add(listener);
+    return () => {
+      this.sessionCleanupListeners.delete(listener);
+    };
+  }
+
+  /** C06：关闭单个会话，释放快照/预览/幂等与宿主侧去重；只返回计数，不含正文。 */
+  closeSession(sessionId: string): Record<string, number> {
+    const summary: Record<string, number> = {
+      snapshots: this.store.clearSession(sessionId),
+      previews: this.previews.delete(sessionId) ? 1 : 0,
+      idempotency: this.idem.clearSession(sessionId),
+    };
+    for (const listener of [...this.sessionCleanupListeners]) {
+      try {
+        const result = listener(sessionId);
+        if (result && typeof result === 'object') {
+          for (const [key, value] of Object.entries(result)) {
+            if (typeof value === 'number' && Number.isFinite(value)) {
+              summary[key] = (summary[key] ?? 0) + value;
+            }
+          }
+        }
+      } catch {
+        // 清理钩子失败不影响其余资源释放
+      }
+    }
+    return summary;
+  }
+
   private notifyPolicyChange(): void {
     const snapshot = this.effectivePolicy();
     for (const listener of [...this.policyListeners]) {
@@ -333,6 +371,44 @@ export class PromptEnhancerRuntime {
       return { text, result, applied: false };
     };
 
+    /** C03：输入边界/敏感拒绝在 ensureBound、幂等、pipeline 之前返回，不写任何记录。 */
+    const inputRejected = (issue: InputGuardIssue): SubmitOutcome => {
+      this.logger?.info?.(`[prompt-enhancer] input blocked entry=submit field=${issue.field} reason=${issue.code}`);
+      if (issue.code === 'sensitive_blocked') {
+        const result: EnhanceResult = {
+          status: 'skipped',
+          appliedTier: tier,
+          changes: [],
+          placeholders: [],
+          guard: { ...NEUTRAL_GUARD },
+          source: 'none',
+          durationMs: 0,
+          reasonCode: 'sensitive_blocked',
+        };
+        return { text, result, applied: false };
+      }
+      const result: EnhanceResult = {
+        status: 'skipped',
+        appliedTier: tier,
+        changes: [],
+        placeholders: [],
+        guard: { ...NEUTRAL_GUARD },
+        source: 'none',
+        durationMs: 0,
+        reasonCode:
+          issue.code === 'field_too_long' || issue.code === 'composed_too_long'
+            ? 'too_long'
+            : issue.code === 'invalid_field'
+              ? 'invalid_field'
+              : 'empty_input',
+        code: issue.code,
+        field: issue.field,
+        ...(issue.max !== undefined ? { max: issue.max } : {}),
+        ...(issue.actual !== undefined ? { actual: issue.actual } : {}),
+      };
+      return { text, result, applied: false };
+    };
+
     const skipped = (reason: ReasonCode): SubmitOutcome => {
       // 跳过也留一条快照：面板必须能回答“这一轮为什么没增强”
       const result: EnhanceResult = {
@@ -365,10 +441,18 @@ export class PromptEnhancerRuntime {
 
     try {
       if (!startPolicy.allowed) return deniedOutcome(startPolicy);
+      const inputGuard = validateSubmitInput(input, this.config);
+      if (!inputGuard.ok) {
+        // 空文本保持原有跳过快照；结构异常/超限/敏感在入口直接阻断
+        if (inputGuard.code === 'empty_text' && inputGuard.error === 'empty_text') return skipped('empty_input');
+        return inputRejected(inputGuard);
+      }
+      const context = input.contextApproved ? this.buildContext() : undefined;
+      const contextGuard = guardContext(context);
+      if (!contextGuard.ok) return inputRejected(contextGuard);
       if (input.origin === 'subagent' && !this.config.values.subagentEnhance) {
         return skipped('subagent_passthrough');
       }
-      if (text.trim().length === 0) return skipped('empty_input');
 
       this.ensureBound();
 
@@ -382,7 +466,7 @@ export class PromptEnhancerRuntime {
         rawText: text,
         tier,
         contextApproved: Boolean(input.contextApproved),
-        context: input.contextApproved ? this.buildContext() : undefined,
+        context,
         policy: {
           // C04：宿主模型推理必须显式 channel.hostModel，再叠加既有敏感/路由门控
           cloudAllowed: startPolicy.channels.hostModel,

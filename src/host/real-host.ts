@@ -18,6 +18,7 @@ import { join } from 'node:path';
 import { buildFingerprint } from '../core/build-info.js';
 import { bumpIntentDistribution } from '../eval/stats.js';
 import { planConstraintNoticeDetailed } from '../core/notice.js';
+import { guardRequiredText } from '../core/input-guard.js';
 import { mountPreviewRoute, PREVIEW_ROUTE_PREFIX } from './preview-route.js';
 import type { PromptEnhancerRuntime } from '../plugin.js';
 import type { EnhanceResult, ResolvedConfig } from '../types.js';
@@ -100,9 +101,10 @@ const stats = {
   updatedAt: '',
 };
 
-function writeStats(extra?: Partial<typeof stats>): void {
-  if (extra) Object.assign(stats, extra);
-  stats.updatedAt = new Date().toISOString();
+let statsFlushPending = false;
+let statsFlushTimer: ReturnType<typeof setImmediate> | null = null;
+
+function writeStatsNow(): void {
   try {
     const dir = join(homedir(), '.dsh', 'prompt-enhancer');
     mkdirSync(dir, { recursive: true });
@@ -110,6 +112,34 @@ function writeStats(extra?: Partial<typeof stats>): void {
   } catch {
     // 诊断失败不影响插件
   }
+}
+
+/**
+ * C02：回调同步阶段只更新内存计数；异步合并落盘，避免同步磁盘写阻塞 inject 时机。
+ */
+function writeStats(extra?: Partial<typeof stats>): void {
+  if (extra) Object.assign(stats, extra);
+  stats.updatedAt = new Date().toISOString();
+  statsFlushPending = true;
+  if (statsFlushTimer) return;
+  statsFlushTimer = setImmediate(() => {
+    statsFlushTimer = null;
+    if (!statsFlushPending) return;
+    statsFlushPending = false;
+    writeStatsNow();
+  });
+  statsFlushTimer.unref?.();
+}
+
+/** 卸载时尽力把尚未合并落盘的计数刷掉；只在有 pending 时写盘。 */
+function flushStatsOnUnmount(): void {
+  if (!statsFlushPending) return;
+  statsFlushPending = false;
+  if (statsFlushTimer) {
+    clearImmediate(statsFlushTimer);
+    statsFlushTimer = null;
+  }
+  writeStatsNow();
 }
 
 /** 只记 intent/tier/route 枚举，不记录用户原文；每次真实提交记一次。 */
@@ -147,54 +177,161 @@ interface MessageLike {
   [key: string]: unknown;
 }
 
-/** 已改写过的消息 id，保证多步循环里只增强一次 */
-const REWRITTEN = new Set<string>();
-const REWRITTEN_LIMIT = 500;
+const RECENT_NOTICE_LIMIT = 16;
+const NOTICE_REPEAT_WINDOW_MS = 5 * 60 * 1000;
+const SESSION_BUCKET_LIMIT = 32;
+const SESSION_MESSAGE_LIMIT = 200;
 
-function rememberOnce(id: string): boolean {
-  if (REWRITTEN.has(id)) return false;
-  REWRITTEN.add(id);
-  if (REWRITTEN.size > REWRITTEN_LIMIT) {
-    const oldest = REWRITTEN.values().next().value;
-    if (oldest) REWRITTEN.delete(oldest);
+/** C06：挂载实例内的会话级有界去重/notice 窗口，不再使用模块级全局键。 */
+interface SessionDedupBuckets {
+  injectIds: Map<string, Set<string>>;
+  preStepIds: Map<string, Set<string>>;
+  recentNotices: Map<string, Map<string, number>>;
+  agentKeys: WeakMap<object, string>;
+  agentSeq: number;
+  fallbackSessionId: string;
+}
+
+function createSessionBuckets(): SessionDedupBuckets {
+  return {
+    injectIds: new Map(),
+    preStepIds: new Map(),
+    recentNotices: new Map(),
+    agentKeys: new WeakMap(),
+    agentSeq: 0,
+    fallbackSessionId: `session-${randomUUID().slice(0, 8)}`,
+  };
+}
+
+function sessionHint(value: unknown): string | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const record = value as Record<string, unknown>;
+  for (const field of ['sessionId', 'conversationId', 'sessionKey']) {
+    const raw = record[field];
+    if (typeof raw === 'string' && raw.trim().length > 0) return raw.trim();
   }
+  const session = record.session;
+  if (typeof session === 'string' && session.trim().length > 0) return session.trim();
+  if (session && typeof session === 'object') {
+    const id = (session as Record<string, unknown>).id;
+    if (typeof id === 'string' && id.trim().length > 0) return id.trim();
+  }
+  return undefined;
+}
+
+function agentScopeKey(
+  buckets: SessionDedupBuckets,
+  payload: object | undefined,
+  agent: object | undefined,
+  message: object | undefined,
+): string {
+  // 会话标识优先级：宿主 payload → agent → message；缺省时按 agent 隔离，禁止全进程共用键
+  const hint = sessionHint(payload) ?? sessionHint(agent) ?? sessionHint(message);
+  if (hint) return hint;
+  if (agent) {
+    const id = (agent as Record<string, unknown>).id;
+    if (typeof id === 'string' && id.trim().length > 0) return `agent:${id.trim()}`;
+    const existing = buckets.agentKeys.get(agent);
+    if (existing) return existing;
+    buckets.agentSeq += 1;
+    const key = `agent-${buckets.agentSeq}`;
+    buckets.agentKeys.set(agent, key);
+    return key;
+  }
+  return buckets.fallbackSessionId;
+}
+
+function getSessionSet(
+  map: Map<string, Set<string>>,
+  sessionKey: string,
+): Set<string> {
+  let bucket = map.get(sessionKey);
+  if (bucket) {
+    // 触及即刷新 LRU 次序
+    map.delete(sessionKey);
+    map.set(sessionKey, bucket);
+    return bucket;
+  }
+  bucket = new Set<string>();
+  map.set(sessionKey, bucket);
+  while (map.size > SESSION_BUCKET_LIMIT) {
+    const oldest = map.keys().next().value as string | undefined;
+    if (!oldest) break;
+    map.delete(oldest);
+  }
+  return bucket;
+}
+
+function addSessionValue(map: Map<string, Set<string>>, sessionKey: string, value: string): void {
+  const bucket = getSessionSet(map, sessionKey);
+  if (bucket.has(value)) return;
+  bucket.add(value);
+  while (bucket.size > SESSION_MESSAGE_LIMIT) {
+    const oldest = bucket.values().next().value as string | undefined;
+    if (!oldest) break;
+    bucket.delete(oldest);
+  }
+}
+
+function hasSessionValue(map: Map<string, Set<string>>, sessionKey: string, value: string): boolean {
+  const bucket = map.get(sessionKey);
+  if (!bucket) return false;
+  // 不存在的会话不创建空桶；命中时刷新 LRU
+  if (!bucket.has(value)) return false;
+  map.delete(sessionKey);
+  map.set(sessionKey, bucket);
   return true;
 }
 
-/**
- * 同一句话的重复注入抑制。
- *
- * 按 message.id 去重只能挡住“同一条消息被多步循环看到”，挡不住用户连发两次、
- * 或客户端重试后生成新 id 的同一条内容。那种情况下会注入两条一模一样的约束，
- * 模型会读成“用户在强调”，回答反而更啰嗦。
- *
- * 作用域按 agent 实例隔离（WeakMap）：新会话是新的 agent，同样的文本仍应正常增强。
- */
-const RECENT_NOTICE_LIMIT = 16;
-const NOTICE_REPEAT_WINDOW_MS = 5 * 60 * 1000;
-const recentNotices = new WeakMap<object, Map<string, number>>();
+function getNoticeBucket(buckets: SessionDedupBuckets, sessionKey: string): Map<string, number> {
+  let bucket = buckets.recentNotices.get(sessionKey);
+  if (bucket) {
+    buckets.recentNotices.delete(sessionKey);
+    buckets.recentNotices.set(sessionKey, bucket);
+    return bucket;
+  }
+  bucket = new Map<string, number>();
+  buckets.recentNotices.set(sessionKey, bucket);
+  while (buckets.recentNotices.size > SESSION_BUCKET_LIMIT) {
+    const oldest = buckets.recentNotices.keys().next().value as string | undefined;
+    if (!oldest) break;
+    buckets.recentNotices.delete(oldest);
+  }
+  return bucket;
+}
 
-function isRepeatedNotice(agent: object, fingerprint: string, now = Date.now()): boolean {
-  let window = recentNotices.get(agent);
-  if (!window) {
-    window = new Map<string, number>();
-    recentNotices.set(agent, window);
+function purgeNoticeBucket(bucket: Map<string, number>, now: number): void {
+  for (const [key, at] of bucket) {
+    if (now - at > NOTICE_REPEAT_WINDOW_MS) bucket.delete(key);
   }
-  for (const [key, at] of window) {
-    if (now - at > NOTICE_REPEAT_WINDOW_MS) window.delete(key);
+}
+
+function hasRecentNotice(buckets: SessionDedupBuckets, sessionKey: string, fingerprint: string, now = Date.now()): boolean {
+  const existing = buckets.recentNotices.get(sessionKey);
+  if (!existing) return false;
+  purgeNoticeBucket(existing, now);
+  if (existing.size === 0) {
+    buckets.recentNotices.delete(sessionKey);
+    return false;
   }
-  const seen = window.get(fingerprint);
-  if (seen !== undefined) {
-    // 命中后刷新时间：连续重试不应该在窗口边界上突然又注入一次
-    window.set(fingerprint, now);
-    return true;
+  const seen = existing.get(fingerprint);
+  if (seen === undefined) return false;
+  // 命中后刷新时间：连续重试不应该在窗口边界上突然又注入一次
+  existing.delete(fingerprint);
+  existing.set(fingerprint, now);
+  return true;
+}
+
+function rememberRecentNotice(buckets: SessionDedupBuckets, sessionKey: string, fingerprint: string, now = Date.now()): void {
+  const bucket = getNoticeBucket(buckets, sessionKey);
+  purgeNoticeBucket(bucket, now);
+  bucket.delete(fingerprint);
+  bucket.set(fingerprint, now);
+  while (bucket.size > RECENT_NOTICE_LIMIT) {
+    const oldest = bucket.keys().next().value as string | undefined;
+    if (!oldest) break;
+    bucket.delete(oldest);
   }
-  window.set(fingerprint, now);
-  if (window.size > RECENT_NOTICE_LIMIT) {
-    const oldest = window.keys().next().value;
-    if (oldest) window.delete(oldest);
-  }
-  return false;
 }
 
 /** 只处理纯用户文本：role=user、来源=user、至少一个文本块 */
@@ -444,52 +581,94 @@ export function mountRealHost(options: RealHostOptions): RealHostReport {
   // ---------- 2. inject：保留原话，另注入一条 notice（实验模式） ----------
   // 必须同步执行：inject 只有在用户消息进入 inbox、驱动 claim() 之前推进 next-step，
   // 才能被本轮第 1 步认领。这里不做任何 await（notice 走纯函数，不含云端）。
-  const injectedIds = new Set<string>();
+  const buckets = createSessionBuckets();
   let expectAdmitted = false;
   const onEventForInject = read(() => ctx.on);
 
-  /** 分桶计数：每次未注入都留一个可统计的原因 */
+  /** 分桶计数：每次未注入都留一个可统计的原因（只更新内存，异步落盘） */
   const bumpInjectSkip = (reason: string): void => {
     const next = { ...stats.injectSkips };
     next[reason] = (next[reason] ?? 0) + 1;
     writeStats({ injectSkips: next, lastReason: `inject_skip:${reason}` });
   };
 
-  if (config.values.interactionMode === 'inject' && typeof onEventForInject === 'function') {
+  const cleanupSessionBuckets = (sessionId: string): Record<string, number> => {
+    const keys = new Set([sessionId, `agent:${sessionId}`]);
+    let injectDedup = 0;
+    let preStepDedup = 0;
+    let recentNotices = 0;
+    for (const key of keys) {
+      const injected = buckets.injectIds.get(key);
+      if (injected) {
+        injectDedup += injected.size;
+        buckets.injectIds.delete(key);
+      }
+      const preStep = buckets.preStepIds.get(key);
+      if (preStep) {
+        preStepDedup += preStep.size;
+        buckets.preStepIds.delete(key);
+      }
+      const notices = buckets.recentNotices.get(key);
+      if (notices) {
+        recentNotices += notices.size;
+        buckets.recentNotices.delete(key);
+      }
+    }
+    return { injectDedup, preStepDedup, recentNotices };
+  };
+  disposers.push(runtime.registerSessionCleanup(cleanupSessionBuckets));
+
+  // C02：注册不再依赖挂载时的 interactionMode；回调内同步读取当前模式与策略。
+  if (typeof onEventForInject === 'function') {
     try {
       const dispose = onEventForInject.call(
         ctx,
         'agent/inbox/inserted',
-        (payload: { agent?: { inject?: (message: unknown) => void }; message?: MessageLike }) => {
+        (payload: { agent?: { inject?: (message: unknown) => void }; message?: MessageLike; sessionId?: unknown }) => {
           try {
             const agent = payload?.agent;
             const message = payload?.message;
             if (!agent || typeof agent.inject !== 'function') return;
-            // C01：策略拒绝先于 notice 生成/去重/injectedIds/expectAdmitted；只记原因类别
+            // 1) 实时策略与模式：拒绝先于抽取/notice/去重/计数消费，只记原因类别
             const policy = runtime.effectivePolicy();
             if (!policy.allowed) {
               runtime.logAccessDenied('inject', policy);
               bumpInjectSkip(`policy_${policy.reason}`);
               return;
             }
+            if (config.values.interactionMode !== 'inject') {
+              bumpInjectSkip(`mode_${config.values.interactionMode}`);
+              return;
+            }
+            // 2) 抽取并校验文本：非用户事件直接忽略，不消费任何去重状态
             const text = extractUserText(message ?? {});
-            if (!text) return;
-            const id = message?.id ?? '';
-            if (id && injectedIds.has(id)) return;
-
+            if (text === null) return;
+            const textGuard = guardRequiredText('text', text, config.values.maxInputChars);
+            if (!textGuard.ok) {
+              log(`[prompt-enhancer] input blocked entry=inject field=text reason=${textGuard.code}`);
+              bumpInjectSkip(textGuard.code === 'field_too_long' ? 'too_long' : textGuard.code);
+              return;
+            }
+            const sessionKey = agentScopeKey(buckets, payload, agent, message);
+            // 3) 消息 ID 去重（同编号最多注入 1 条）
+            const id = typeof message?.id === 'string' ? message.id : '';
+            if (id && hasSessionValue(buckets.injectIds, sessionKey, id)) {
+              bumpInjectSkip('duplicate_id');
+              return;
+            }
+            // 4) 内容级去重（换编号同内容仍受控；此阶段只读不写入）
+            const fingerprint = normalizeWhitespace(text).toLowerCase();
+            if (hasRecentNotice(buckets, sessionKey, fingerprint)) {
+              writeStats({ repeats: stats.repeats + 1, lastReason: 'inject_repeat' });
+              return;
+            }
+            // 5) 生成 notice
             const decision = planConstraintNoticeDetailed(text, config);
             if (!decision.plan) {
               bumpInjectSkip(decision.reason);
               return;
             }
             const plan = decision.plan;
-
-            // 内容级去重：同一条消息重试、或用户连发两次，不应该叠两条相同约束
-            if (isRepeatedNotice(agent, normalizeWhitespace(text).toLowerCase())) {
-              writeStats({ repeats: stats.repeats + 1, lastReason: 'inject_repeat' });
-              return;
-            }
-
             const notice = deepFreeze(
               structuredClone({
                 id: randomUUID(),
@@ -499,8 +678,10 @@ export function mountRealHost(options: RealHostOptions): RealHostReport {
                 source: { kind: 'prompt-enhancer', form: 'notice', summary: `提示词增强 · ${plan.tier}` },
               }),
             );
+            // 6) 注入成功后才消费消息/内容去重并更新内存统计
             agent.inject(notice);
-            if (id) injectedIds.add(id);
+            if (id) addSessionValue(buckets.injectIds, sessionKey, id);
+            rememberRecentNotice(buckets, sessionKey, fingerprint);
             expectAdmitted = true;
             writeStats({ injected: stats.injected + 1, lastReason: `inject:${plan.tier}` });
           } catch (error) {
@@ -520,14 +701,17 @@ export function mountRealHost(options: RealHostOptions): RealHostReport {
   if (typeof onEvent === 'function') {
     try {
       const listener = async (...args: unknown[]): Promise<unknown> => {
-        const payload = args[0] as { messages?: readonly MessageLike[]; turn?: number; step?: number } | undefined;
+        const payload = args[0] as
+          | { messages?: readonly MessageLike[]; turn?: number; step?: number; sessionId?: unknown; session?: unknown; agent?: unknown }
+          | undefined;
         const next = args[1] as (() => Promise<unknown>) | undefined;
         if (typeof next !== 'function') return undefined;
         const decision = (await next()) as { kind?: string; messages?: readonly MessageLike[] } | undefined;
         try {
           stats.steps += 1;
           const policy = runtime.effectivePolicy();
-          if (config.values.interactionMode === 'inject') {
+          const mode = config.values.interactionMode;
+          if (mode === 'inject') {
             if (!policy.allowed) {
               runtime.logAccessDenied('pre-step', policy);
               writeStats({ skipped: stats.skipped + 1, lastReason: `disabled:${policy.reason}` });
@@ -552,41 +736,66 @@ export function mountRealHost(options: RealHostOptions): RealHostReport {
             writeStats({ skipped: stats.skipped + 1, lastReason: `disabled:${policy.reason}` });
             return decision;
           }
-          if (config.values.interactionMode !== 'auto') {
-            writeStats({ skipped: stats.skipped + 1, lastReason: `mode:${config.values.interactionMode}` });
+          if (mode !== 'auto') {
+            writeStats({ skipped: stats.skipped + 1, lastReason: `mode:${mode}` });
             return decision;
           }
           if (!decision || decision.kind !== 'enter') return decision;
           const messages = Array.isArray(decision.messages) ? decision.messages : [];
           if (messages.length === 0) return decision;
 
+          // C06：会话标识取宿主 payload/message/agent，缺省用本次挂载实例的回退键
+          const messageHint = messages.map((item) => sessionHint(item)).find((item) => item !== undefined);
+          const sessionId =
+            sessionHint(payload) ??
+            sessionHint(payload?.session) ??
+            sessionHint(payload?.agent) ??
+            messageHint ??
+            buckets.fallbackSessionId;
           let changed = false;
           const nextMessages: MessageLike[] = [];
           for (const message of messages) {
             const text = extractUserText(message);
-            if (!text) {
+            if (text === null) {
+              nextMessages.push(message);
+              continue;
+            }
+            // C03/C06：空白/超长/敏感在入口拦截，原文不动且不消费去重键
+            const textGuard = guardRequiredText('text', text, config.values.maxInputChars);
+            if (!textGuard.ok) {
+              log(`[prompt-enhancer] input blocked entry=pre-step field=text reason=${textGuard.code}`);
               nextMessages.push(message);
               continue;
             }
             const compact = normalizeWhitespace(text);
-            if (compact.length < 12 || text.length > config.values.maxInputChars) {
+            if (compact.length < 12) {
               nextMessages.push(message);
               continue;
             }
             const key = message.id ?? `${payload?.turn ?? 0}:${payload?.step ?? 0}:${compact.slice(0, 64)}`;
-            if (!rememberOnce(key)) {
+            if (hasSessionValue(buckets.preStepIds, sessionId, key)) {
               nextMessages.push(message);
               continue;
             }
             const outcome = await runtime.submit({
               text,
-              sessionId: 'pre-step',
+              sessionId,
               turnId: key,
               apply: false,
             });
             recordIntentDistribution(outcome.result);
             const enhanced = outcome.result.enhancedText;
-            if (!enhanced || enhanced.trim().length === 0 || enhanced === text) {
+            const processed =
+              (outcome.result.status === 'success' || outcome.result.status === 'preview') &&
+              typeof enhanced === 'string' &&
+              enhanced.trim().length > 0;
+            // 关闭态/拒绝/异常/跳过不消费去重键
+            if (!processed) {
+              nextMessages.push(message);
+              continue;
+            }
+            addSessionValue(buckets.preStepIds, sessionId, key);
+            if (enhanced === text) {
               nextMessages.push(message);
               continue;
             }
@@ -655,6 +864,9 @@ export function mountRealHost(options: RealHostOptions): RealHostReport {
       version: buildFingerprint().version,
       policy: () => runtime.effectivePolicy(),
       onAccessDenied: (entry, policy) => runtime.logAccessDenied(entry, policy),
+      onInputBlocked: (entry, issue) =>
+        log(`[prompt-enhancer] input blocked entry=${entry} field=${issue.field} reason=${issue.code}`),
+      closeSession: (sessionId) => runtime.closeSession(sessionId),
       snapshot: () => ({
         steps: stats.steps,
         injected: stats.injected,
@@ -795,6 +1007,7 @@ export function mountRealHost(options: RealHostOptions): RealHostReport {
         // 卸载失败不影响宿主
       }
     }
+    flushStatsOnUnmount();
   });
 
   log(
