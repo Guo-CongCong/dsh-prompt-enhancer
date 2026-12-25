@@ -45,6 +45,79 @@ window.__ModuleLoader__.load({
     const RETENTION_NOTICE_KEY = 'pe.retentionNoticeSeen';
     const REWRITE_VERSION_PREFIX = 'pe.rewriteVersions.';
 
+    /** C3-fix-1 D1：判断 /state 是否要求按当前宿主观测值重绑 trace（仅内存判断）。 */
+    function traceRebindPlan(value) {
+      const traceState = value && value.trace && typeof value.trace === 'object' ? value.trace : null;
+      const traceEnabled = Boolean(traceState && traceState.enabled);
+      const observedHost = value && typeof value.hostSessionId === 'string' ? value.hostSessionId.trim() : '';
+      const needed = Boolean(
+        traceEnabled &&
+        observedHost &&
+        (!traceState ||
+          traceState.hostSessionId !== observedHost ||
+          traceState.hostBound === false ||
+          traceState.hostStale === true),
+      );
+      return { needed, traceEnabled, observedHost };
+    }
+
+    /** C3-fix-1 D1：重绑响应校验；失败返回 accepted:false，调用方不得宣称已绑定。 */
+    function traceRebindOutcome(observedHost, responseOk, payload) {
+      const host = typeof observedHost === 'string' ? observedHost.trim() : '';
+      const accepted = Boolean(
+        host &&
+        responseOk === true &&
+        payload &&
+        payload.ok === true &&
+        payload.trace === true &&
+        payload.hostBound === true,
+      );
+      if (!accepted) {
+        return { accepted: false, hostBound: false, hostSessionId: null, errorKey: 'traceToggleFailed' };
+      }
+      const returnedHost =
+        typeof payload.hostSessionId === 'string' && payload.hostSessionId.trim()
+          ? payload.hostSessionId.trim()
+          : host;
+      return { accepted: true, hostBound: true, hostSessionId: returnedHost, errorKey: '' };
+    }
+
+    /** C3-fix-1 D2：仅 HTTP 2xx + ok:true + trace 布尔且等于 desired 才接受；失败保持切换前状态。 */
+    function traceToggleOutcome(desired, responseOk, payload, previousEnabled) {
+      const next = desired === true;
+      const previous = previousEnabled === true;
+      const accepted = Boolean(
+        responseOk === true &&
+        payload &&
+        payload.ok === true &&
+        typeof payload.trace === 'boolean' &&
+        payload.trace === next,
+      );
+      if (!accepted) {
+        return {
+          accepted: false,
+          changed: false,
+          enabled: previous,
+          hostBound: null,
+          hostSessionId: null,
+          errorKey: 'traceToggleFailed',
+        };
+      }
+      const hostSessionId =
+        typeof payload.hostSessionId === 'string' && payload.hostSessionId.trim()
+          ? payload.hostSessionId.trim()
+          : null;
+      const hostBound = next === true && payload.hostBound === true;
+      return {
+        accepted: true,
+        changed: true,
+        enabled: next,
+        hostBound,
+        hostSessionId,
+        errorKey: next && !hostBound ? 'traceHostUnbound' : '',
+      };
+    }
+
     function sourceHeightMax() {
       const viewport = typeof window !== 'undefined' && Number.isFinite(window.innerHeight) ? window.innerHeight : 900;
       return Math.min(SOURCE_MAX_H, Math.max(SOURCE_MIN_H, Math.round(viewport * 0.56)));
@@ -5166,6 +5239,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         const persistenceAllowedRef = React.useRef(true);
         const windowTraceRef = React.useRef(false);
         const hostSessionIdRef = React.useRef(null);
+        const traceRebindInFlightRef = React.useRef(null);
         const [traceOn, setTraceOn] = React.useState(false);
         const [traceHostBound, setTraceHostBound] = React.useState(false);
         const [retentionInfo, setRetentionInfo] = React.useState(null);
@@ -5263,6 +5337,67 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         widthRef.current = width;
         sourceHeightRef.current = sourceHeight;
 
+        /** C3-fix-1 D1：trace 开启期间宿主 session 变化时单飞重绑；失败保持 trace 开启但不宣称已绑定。 */
+        const runTraceRebind = React.useCallback((observedHost) => {
+          const host = typeof observedHost === 'string' ? observedHost.trim() : '';
+          if (!host) return Promise.resolve(null);
+          if (traceRebindInFlightRef.current) return traceRebindInFlightRef.current;
+          const pending = fetch(`${API}/session/trace`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              sessionId: WINDOW_SESSION_ID,
+              trace: true,
+              hostSessionId: host,
+            }),
+          })
+            .then(async (response) => {
+              const payload = await response.json().catch(() => null);
+              const outcome = traceRebindOutcome(host, response.ok === true, payload);
+              if (!outcome.accepted) {
+                setTraceHostBound(false);
+                setRewriteError(t(outcome.errorKey || 'traceToggleFailed'));
+                return null;
+              }
+              const boundHost = outcome.hostSessionId || host;
+              hostSessionIdRef.current = boundHost;
+              setTraceHostBound(true);
+              setRewriteError((prev) =>
+                prev === t('traceToggleFailed') || prev === t('traceHostUnbound') ? '' : prev,
+              );
+              // 按重绑返回的 state 刷新界面 trace 状态，不重新请求 /state 形成循环
+              const returnedState =
+                payload && payload.state && typeof payload.state === 'object' ? payload.state : null;
+              setRuntime((prev) => {
+                if (!prev || typeof prev !== 'object') return prev;
+                return {
+                  ...prev,
+                  hostSessionId: boundHost,
+                  trace: {
+                    ...(prev.trace && typeof prev.trace === 'object' ? prev.trace : {}),
+                    ...(returnedState || {}),
+                    enabled: true,
+                    hostBound: true,
+                    hostSessionId: boundHost,
+                    hostStale: false,
+                    windowSessionId: WINDOW_SESSION_ID,
+                  },
+                };
+              });
+              return payload;
+            })
+            .catch(() => {
+              setTraceHostBound(false);
+              setRewriteError(t('traceToggleFailed'));
+              return null;
+            })
+            .finally(() => {
+              traceRebindInFlightRef.current = null;
+            });
+          traceRebindInFlightRef.current = pending;
+          return pending;
+        }, [t]);
+
         const loadState = React.useCallback((titlebar) => {
           const suffix = typeof titlebar === 'number' ? `&titlebar=${titlebar}` : '';
           const projectParam = projectIdRef.current ? `&projectId=${encodeURIComponent(projectIdRef.current)}` : '';
@@ -5283,11 +5418,14 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                 persistenceAllowedRef.current = persistenceEnabled;
                 const traceState = value.trace && typeof value.trace === 'object' ? value.trace : null;
                 const traceEnabled = Boolean(traceState && traceState.enabled);
+                const rebindPlan = traceRebindPlan(value);
+                const observedHost =
+                  typeof value.hostSessionId === 'string' && value.hostSessionId.trim() ? value.hostSessionId.trim() : '';
                 windowTraceRef.current = traceEnabled;
                 WINDOW_TRACE.enabled = traceEnabled;
                 setTraceOn(traceEnabled);
-                setTraceHostBound(Boolean(traceState && traceState.hostBound));
-                hostSessionIdRef.current = typeof value.hostSessionId === 'string' && value.hostSessionId ? value.hostSessionId : null;
+                setTraceHostBound(Boolean(traceState && traceState.hostBound) && !rebindPlan.needed);
+                hostSessionIdRef.current = observedHost || null;
                 if (nextProject.length > 0 && nextProject !== prevProject) {
                   projectIdRef.current = nextProject;
                   setVersions(
@@ -5301,12 +5439,17 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                 setRuntime(value);
                 setRuntimeAt(Date.now());
                 setApiReady(true);
+                if (rebindPlan.needed) {
+                  setTraceHostBound(false);
+                  return runTraceRebind(rebindPlan.observedHost).then(() => value);
+                }
               }
+              return value;
             })
             .catch(() => {
               // 保持上一次挂载状态；真正 404 已在上面标成 down
             });
-        }, []);
+        }, [runTraceRebind]);
 
         /** 手动重挂只尝试一次；失败后保持「接口未就绪」，不弹错误堆栈。 */
         const retryMount = React.useCallback(() => {
@@ -5351,15 +5494,24 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
             setResultsLoading(false);
             return Promise.resolve();
           }
+          const projectId = projectIdRef.current;
+          // C3-fix-1 D3：projectId 缺失时 fail-closed，不发送无项目作用域的 /results 请求
+          if (!projectId) {
+            setResults([]);
+            setResultCounts({ matched: 0, total: 0 });
+            setResultsLoading(false);
+            return Promise.resolve();
+          }
           const params = new URLSearchParams();
           params.set('limit', '20');
-          params.set('sessionId', WINDOW_SESSION_ID);
-          if (projectIdRef.current) params.set('projectId', projectIdRef.current);
+          params.set('projectId', projectId);
+          params.set('viewerSessionId', WINDOW_SESSION_ID);
           const keyword = String(current.q || '').trim();
           if (keyword.length >= 2) params.set('q', keyword);
           if (current.stage && current.stage !== 'all') params.set('stage', current.stage);
           if (current.applied === 'yes') params.set('applied', 'true');
           if (current.applied === 'no') params.set('applied', 'false');
+          if (current.since) params.set('since', String(current.since));
           setResultsLoading(true);
           setResultsError('');
           return fetch(`${API}/results?${params.toString()}`, { headers: { accept: 'application/json' } })
@@ -5434,7 +5586,14 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           const timer = setTimeout(() => {
             if (bodyRef.current) bodyRef.current.focus();
           }, 40);
-          return () => clearTimeout(timer);
+          // C3-fix-1 D1：面板打开期间轻量轮询 /state，及时感知 hostSessionId 变化并触发单飞重绑
+          const traceWatch = setInterval(() => {
+            if (windowTraceRef.current) void loadState();
+          }, 5000);
+          return () => {
+            clearTimeout(timer);
+            clearInterval(traceWatch);
+          };
         }, [open, tab, overlay, loadState]);
 
         // C07：首次使用显示留存层清单与清除方式；仅写非正文布尔标记 pe.retentionNoticeSeen
@@ -5592,6 +5751,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         /** C07：切换窗口 trace：先取 /state.hostSessionId，再登记 /session/trace；状态仅内存，不写 localStorage。 */
         async function toggleWindowTrace(next) {
           const desired = next === true;
+          const previous = windowTraceRef.current === true;
           try {
             const stateResponse = await fetch(
               `${API}/state?source=client&sessionId=${encodeURIComponent(WINDOW_SESSION_ID)}`,
@@ -5602,7 +5762,6 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
               stateValue && typeof stateValue.hostSessionId === 'string' && stateValue.hostSessionId.trim().length > 0
                 ? stateValue.hostSessionId.trim()
                 : '';
-            if (observedHost) hostSessionIdRef.current = observedHost;
             const requestBody = {
               sessionId: WINDOW_SESSION_ID,
               trace: desired,
@@ -5614,24 +5773,41 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
               body: JSON.stringify(requestBody),
             });
             const payload = await response.json().catch(() => null);
-            const enabled =
-              payload && payload.ok && typeof payload.trace === 'boolean' ? payload.trace === true : desired;
-            windowTraceRef.current = enabled;
-            WINDOW_TRACE.enabled = enabled;
-            setTraceOn(enabled);
-            setTraceHostBound(Boolean(payload && payload.hostBound));
-            if (payload && typeof payload.hostSessionId === 'string' && payload.hostSessionId) {
-              hostSessionIdRef.current = payload.hostSessionId;
+            const outcome = traceToggleOutcome(desired, response.ok === true, payload, previous);
+            // C3-fix-1 D2：HTTP 非 2xx、非 JSON、ok:false、trace 缺失/不符时保持切换前状态，不虚报成功
+            if (!outcome.accepted) {
+              setRewriteError(t(outcome.errorKey || 'traceToggleFailed'));
+              return null;
             }
-            // 切换即清空当前窗口内存版本；trace 期间不读不复用版本/历史/缓存
+            windowTraceRef.current = outcome.enabled;
+            WINDOW_TRACE.enabled = outcome.enabled;
+            setTraceOn(outcome.enabled);
+            setTraceHostBound(outcome.hostBound === true);
+            if (outcome.hostSessionId) {
+              hostSessionIdRef.current = outcome.hostSessionId;
+            } else if (observedHost) {
+              hostSessionIdRef.current = observedHost;
+            }
+            setRewriteError((prev) =>
+              outcome.errorKey
+                ? t(outcome.errorKey)
+                : prev === t('traceToggleFailed') || prev === t('traceHostUnbound')
+                  ? ''
+                  : prev,
+            );
+            // 仅在确认成功后清空当前窗口内存版本；trace 期间不读不复用版本/历史/缓存
             setVersions([]);
-            if (enabled) {
+            if (outcome.enabled) {
               setHistory([]);
               setResults([]);
               setResultCounts({ matched: 0, total: 0 });
             }
             return payload;
           } catch {
+            // 网络/解析异常：保持切换前状态，不清空版本/历史冒充成功
+            windowTraceRef.current = previous;
+            WINDOW_TRACE.enabled = previous;
+            setTraceOn(previous);
             setRewriteError(t('traceToggleFailed'));
             return null;
           }
@@ -5923,12 +6099,15 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           setUndo({ text: previous, value, recordId: appliedRecordId });
           setApplied(true);   // 替换成功后 primary 立即消失，避免重复点击
           flash(t('applied'));
-          if (appliedRecordId.length > 0) {
-            fetch(`${API}/results/${encodeURIComponent(appliedRecordId)}/applied`, {
-              method: 'POST',
-              headers: { 'content-type': 'application/json' },
-              body: JSON.stringify({ applied: true }),
-            })
+          if (appliedRecordId.length > 0 && !windowTraceRef.current) {
+            fetch(
+              `${API}/results/${encodeURIComponent(appliedRecordId)}/applied?viewerSessionId=${encodeURIComponent(WINDOW_SESSION_ID)}`,
+              {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ applied: true }),
+              },
+            )
               .then((response) => response.json())
               .then((payload) => {
                 if (payload && payload.ok) {
@@ -6988,11 +7167,20 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         /** 结果列表只拿摘要；点开时再取全文，避免一次渲染 16KB × 20。 */
         function openResultDetail(item) {
           if (!item || typeof item.id !== 'string') return;
+          // C3-fix-1 D3：trace 窗口早退，不发详情请求；服务端同样按 viewerSessionId/sessionId 阻断
+          if (windowTraceRef.current) {
+            setResultDetail(null);
+            setResultDetailLoading(false);
+            return;
+          }
           setResultDetail(null);
           setResultDetailView('sections');
           setResultDetailLoading(true);
           setResultsError('');
-          fetch(`${API}/results/${encodeURIComponent(item.id)}`, { headers: { accept: 'application/json' } })
+          fetch(
+            `${API}/results/${encodeURIComponent(item.id)}?viewerSessionId=${encodeURIComponent(WINDOW_SESSION_ID)}`,
+            { headers: { accept: 'application/json' } },
+          )
             .then((response) => response.json())
             .then((value) => {
               if (value && value.ok && value.item) setResultDetail(value.item);
@@ -7267,13 +7455,16 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           setUndo(null);
           setApplied(false);
           flash(t('undo'));
-          if (recordId.length > 0) {
-            // 撤销不只改本地按钮：把结果记录同步回“未写入”，否则记录页会继续显示旧徽标。
-            fetch(`${API}/results/${encodeURIComponent(recordId)}/applied`, {
-              method: 'POST',
-              headers: { 'content-type': 'application/json' },
-              body: JSON.stringify({ applied: false }),
-            })
+          if (recordId.length > 0 && !windowTraceRef.current) {
+            // 撤销不只改本地按钮：把结果记录同步回“未写入”，否则记录页会继续显示旧徽标；trace 窗口不发写标记请求。
+            fetch(
+              `${API}/results/${encodeURIComponent(recordId)}/applied?viewerSessionId=${encodeURIComponent(WINDOW_SESSION_ID)}`,
+              {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ applied: false }),
+              },
+            )
               .then((response) => response.json())
               .then((payload) => {
                 if (payload && payload.ok) {
@@ -11021,6 +11212,9 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         buildRewriteVersion,
         sliceGraphemes: sliceGraphemesClient,
         displaySummaryFor,
+        traceRebindPlan,
+        traceRebindOutcome,
+        traceToggleOutcome,
       },
       apply(ctx) {
         ctx.effect(() => {

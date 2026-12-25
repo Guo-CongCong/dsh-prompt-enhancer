@@ -3693,6 +3693,20 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
         }
         const projectId = resolveProjectId();
         const traced = querySession.length > 0 && traceRegistry.isTraced(querySession);
+        // C3-fix-1 D1：trace 绑定值必须取当前窗口条目，不能沿用 traceStateFor 的当前宿主回落值
+        const traceState = traceRegistry.traceStateFor(querySession || undefined);
+        const traceEntry = querySession.length > 0 ? traceRegistry.getWindow(querySession) : undefined;
+        const traceEnabled = Boolean(traceEntry && traceState.enabled);
+        const entryHost = traceEntry?.hostSessionId ?? null;
+        const currentHost = readHostSessionId();
+        const hostStale = Boolean(traceEnabled && entryHost !== null && currentHost !== null && entryHost !== currentHost);
+        const traceInfo = {
+          enabled: traceEnabled,
+          hostBound: Boolean(traceEnabled && entryHost && !hostStale),
+          hostSessionId: entryHost,
+          hostStale,
+          windowSessionId: querySession || null,
+        };
         const persistenceEnabled = config.values.persistenceEnabled !== false;
         if (source === 'client' && !traced && persistenceEnabled) {
           touchClientProbe(source, titlebar);
@@ -3728,9 +3742,9 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
           tier: config.values.defaultTier,
           // C07/C09：项目隔离、宿主 session 与无痕状态（无痕状态仅内存，不写盘）
           projectId,
-          hostSessionId: readHostSessionId(),
+          hostSessionId: currentHost,
           persistenceEnabled,
-          trace: traceRegistry.traceStateFor(querySession || undefined),
+          trace: traceInfo,
           stats: {
             steps: stats.steps ?? 0,
             injected: stats.injected ?? 0,
@@ -4105,8 +4119,12 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
             const since = sinceRaw.length > 0 && Number.isFinite(Date.parse(sinceRaw)) ? sinceRaw : undefined;
             const querySession = (url.searchParams.get('sessionId') ?? '').trim();
             const queryProject = (url.searchParams.get('projectId') ?? '').trim();
-            // C07：无痕窗口不读旧结果
-            if (querySession.length > 0 && traceRegistry.isTraced(querySession)) {
+            const viewerSession = (url.searchParams.get('viewerSessionId') ?? '').trim();
+            // C07/C3-fix-1 D3：viewerSessionId 仅参与 trace 阻断，不参与项目过滤
+            if (
+              (querySession.length > 0 && traceRegistry.isTraced(querySession)) ||
+              (viewerSession.length > 0 && traceRegistry.isTraced(viewerSession))
+            ) {
               json(res, 200, { ok: true, items: [], limit, matched: 0, total: 0, trace: true });
               return;
             }
@@ -4149,8 +4167,12 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
           return;
         }
         const traceQuery = (url.searchParams.get('sessionId') ?? '').trim();
-        if (traceQuery.length > 0 && traceRegistry.isTraced(traceQuery)) {
-          // C07：无痕窗口不读、不改写旧结果（逐条读取与已写入标记同样阻断）
+        const viewerTraceQuery = (url.searchParams.get('viewerSessionId') ?? '').trim();
+        if (
+          (traceQuery.length > 0 && traceRegistry.isTraced(traceQuery)) ||
+          (viewerTraceQuery.length > 0 && traceRegistry.isTraced(viewerTraceQuery))
+        ) {
+          // C07/C3-fix-1 D3：无痕窗口不读、不改写旧结果（逐条读取与已写入标记同样阻断，含 viewerSessionId）
           json(res, 404, { ok: false, error: 'not_found', trace: true });
           return;
         }

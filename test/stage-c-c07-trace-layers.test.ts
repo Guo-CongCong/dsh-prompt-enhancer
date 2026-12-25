@@ -12,6 +12,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import vm from 'node:vm';
 import { resolveConfig } from '../src/config.js';
 import { computeAccessPolicy } from '../src/core/access-policy.js';
 import { runPipeline } from '../src/core/pipeline.js';
@@ -920,4 +921,379 @@ test('C07 trace/persistenceAllowed=false 时 pipeline 不读不写缓存', async
   } finally {
     cache.clear();
   }
+});
+
+interface ClientModuleDefinition {
+  id?: string;
+  factory(require: (name: string) => unknown): {
+    apply(ctx: unknown): void;
+    __test?: Record<string, (...args: any[]) => any>;
+  };
+}
+
+function loadClientHelpers(): {
+  source: string;
+  helpers: Record<string, (...args: any[]) => any>;
+} {
+  const source = readFileSync(join(process.cwd(), 'client', 'index.js'), 'utf8');
+  let captured: ClientModuleDefinition | undefined;
+  const context = vm.createContext({
+    window: {
+      __ModuleLoader__: {
+        load(definition: ClientModuleDefinition) {
+          captured = definition;
+        },
+      },
+    },
+    console,
+    setTimeout,
+    clearTimeout,
+    TextDecoder,
+    URL,
+    URLSearchParams,
+  });
+  vm.runInContext(source, context, { filename: 'client/index.js' });
+  assert.ok(captured, 'client bundle 应通过 __ModuleLoader__.load 注册');
+  const definition = captured as ClientModuleDefinition;
+  const react = { createElement: (...args: unknown[]) => args };
+  const client = definition.factory((name: string) => {
+    if (name === 'react') return react;
+    if (name === 'react-dom') return {};
+    throw new Error(`unexpected client require: ${name}`);
+  });
+  return { source, helpers: client.__test ?? {} };
+}
+
+test('C07 C3-fix-1 D1 /state hostStale 与显式重绑：旧宿主释放、多窗口旧宿主边界、trace 0 留存', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'pe-c07-fix1-host-'));
+  const projectCwd = mkdtempSync(join(tmpdir(), 'pe-c07-fix1-cwd-'));
+  const sentinel = 'SENTINEL_C07_FIX1_HOST_正文';
+  const server = makeWebServer();
+  const host = makeEventHost({ webServer: server });
+  const logs: string[] = [];
+  let llmCalls = 0;
+  const runtime = createPromptEnhancer({
+    ctx: host.ctx as never,
+    cwd: projectCwd,
+    stateDir: dir,
+    bindAbstractHost: false,
+    logger: { info: (line: string) => logs.push(line) } as never,
+    llm: {
+      complete: async () => {
+        llmCalls += 1;
+        return { text: `你是一名资深工程师。\n\n${SAMPLE_WRITING}\n\n先给结论。` };
+      },
+    },
+    layers: {
+      profile: {
+        interaction: { mode: 'auto' },
+        cloud: { enabled: true },
+        channel: { hostModel: true },
+      },
+    },
+  });
+  const report = mountRealHost({
+    ctx: host.ctx as never,
+    runtime,
+    config: runtime.resolvedConfig,
+    stateDir: dir,
+    probeDir: dir,
+    log: (line: string) => logs.push(line),
+  });
+  const originalFetch = globalThis.fetch;
+  let fetchCalls = 0;
+  globalThis.fetch = (async () => {
+    fetchCalls += 1;
+    throw new Error('trace 不授予外连');
+  }) as unknown as typeof fetch;
+  try {
+    assert.equal(report.preStep, true);
+    const preStep = host.listeners.get('agent/pre-step');
+    const inbox = host.listeners.get('agent/inbox/inserted');
+    assert.ok(preStep);
+    assert.ok(inbox);
+    const runStep = async (payload: any, messages: any[]) => {
+      const next = async () => ({ kind: 'enter', messages });
+      return (await preStep(payload, next)) as { kind?: string; messages: any[] };
+    };
+
+    // 观测 host-2a 并显式绑定窗口 winA 到 host-2a
+    await runStep({ turn: 1, step: 1, sessionId: 'host-2a', messages: [] }, []);
+    const winA = 'window-fix1-A';
+    const bindA = await call(server, 'POST', '/session/trace', {
+      sessionId: winA,
+      trace: true,
+      hostSessionId: 'host-2a',
+    });
+    assert.equal(bindA.body.hostBound, true);
+    assert.equal(bindA.body.hostSessionId, 'host-2a');
+    assert.equal(runtime.traceRegistry.isTraced('host-2a'), true);
+
+    // 宿主切到 host-2b：entry 仍为 host-2a，但当前宿主已变，/state 必须暴露 stale，不得回落到新宿主
+    await runStep({ turn: 2, step: 1, sessionId: 'host-2b', messages: [] }, []);
+    const stateStale = await call(server, 'GET', `/state?sessionId=${encodeURIComponent(winA)}`);
+    assert.equal(stateStale.body.hostSessionId, 'host-2b');
+    assert.equal(stateStale.body.trace.enabled, true);
+    assert.equal(stateStale.body.trace.hostBound, false, '宿主切换后不得继续宣称已绑定');
+    assert.equal(stateStale.body.trace.hostStale, true);
+    assert.equal(stateStale.body.trace.hostSessionId, 'host-2a', 'hostSessionId 必须是窗口旧绑定，不是当前 host-2b');
+    assert.equal(stateStale.body.trace.windowSessionId, winA);
+    assert.equal(stateStale.body.trace.hostSessionId === stateStale.body.hostSessionId, false);
+    const stateNoQuery = await call(server, 'GET', '/state');
+    assert.equal(stateNoQuery.body.trace.enabled, false, '无 query 时 trace.enabled=false');
+    assert.equal(stateNoQuery.body.trace.hostSessionId, null, '无 query 时 trace.hostSessionId=null');
+    assert.equal(runtime.traceRegistry.isTraced('host-2a'), true);
+    assert.equal(runtime.traceRegistry.isTraced('host-2b'), false);
+
+    // 显式重绑到 host-2b：新宿主绑定，旧宿主释放
+    const rebound = await call(server, 'POST', '/session/trace', {
+      sessionId: winA,
+      trace: true,
+      hostSessionId: stateStale.body.hostSessionId,
+    });
+    assert.equal(rebound.body.ok, true);
+    assert.equal(rebound.body.trace, true);
+    assert.equal(rebound.body.hostBound, true);
+    assert.equal(rebound.body.hostSessionId, 'host-2b');
+    assert.equal(runtime.traceRegistry.isTraced('host-2b'), true);
+    assert.equal(runtime.traceRegistry.isTraced('host-2a'), false, '显式重绑释放旧宿主');
+    const stateBound = await call(server, 'GET', `/state?sessionId=${encodeURIComponent(winA)}`);
+    assert.equal(stateBound.body.trace.enabled, true);
+    assert.equal(stateBound.body.trace.hostBound, true);
+    assert.equal(stateBound.body.trace.hostStale, false);
+    assert.equal(stateBound.body.trace.hostSessionId, 'host-2b');
+
+    // 重绑后的 host pre-step/submit/inject 全部 0 留存
+    const step = await runStep(
+      {
+        turn: 3,
+        step: 1,
+        sessionId: 'host-2b',
+        messages: [userMessage('fix-u1', `${sentinel} ${SECRET}`)],
+      },
+      [userMessage('fix-u1', `${sentinel} ${SECRET}`)],
+    );
+    assert.equal(step.kind, 'enter');
+    assert.equal(runtime.lastSnapshot(), undefined);
+    const submitted = await runtime.submit({
+      text: `${sentinel} ${SAMPLE_WRITING}`,
+      sessionId: 'host-2b',
+      turnId: 'fix1-trace-submit',
+      apply: true,
+    });
+    assert.equal(submitted.applied, true);
+    assert.equal(runtime.lastSnapshot(), undefined, 'trace 宿主 submit 不写 SessionStore');
+    runtime.resolvedConfig.values.interactionMode = 'inject';
+    const injected: unknown[] = [];
+    const agent = { inject: (notice: unknown) => injected.push(notice) };
+    const msg = userMessage('fix-inject-1', `${sentinel} ${SAMPLE_WRITING}`);
+    inbox.call(host.ctx, { sessionId: 'host-2b', agent, message: msg });
+    inbox.call(host.ctx, { sessionId: 'host-2b', agent, message: msg });
+    assert.equal(injected.length, 2, 'trace 注入不消费去重');
+    runtime.resolvedConfig.values.interactionMode = 'auto';
+    assert.equal(existsSync(join(dir, 'results.jsonl')), false);
+    assert.equal(existsSync(join(dir, 'feedback.jsonl')), false);
+    assert.equal(existsSync(join(dir, 'audit.jsonl')), false);
+    assert.equal(existsSync(join(dir, 'idempotency.json')), false);
+    assert.deepEqual(
+      scanDirFor(dir, [sentinel, SENTINEL_HOST, SECRET, projectCwd, projectCwd.replace(/\\/g, '/')]),
+      [],
+      '重绑后 trace 仍不得在 stateDir 留下正文/密钥/真实路径',
+    );
+    assert.ok(llmCalls >= 1, 'stub 授权路径正常生成，未调用真实模型');
+
+    // 多窗口共用旧宿主：A 重绑到新宿主不得释放 B 仍绑定的旧宿主，直到 B 关闭
+    const closedA = await call(server, 'POST', '/session/close', { sessionId: winA });
+    assert.equal(closedA.body.ok, true);
+    assert.equal(runtime.traceRegistry.isTraced('host-2b'), false);
+    await call(server, 'POST', '/session/trace', {
+      sessionId: 'win-B1',
+      trace: true,
+      hostSessionId: 'host-shared-old',
+    });
+    await call(server, 'POST', '/session/trace', {
+      sessionId: 'win-B2',
+      trace: true,
+      hostSessionId: 'host-shared-old',
+    });
+    assert.equal(runtime.traceRegistry.isTraced('host-shared-old'), true);
+    const rebindB1 = await call(server, 'POST', '/session/trace', {
+      sessionId: 'win-B1',
+      trace: true,
+      hostSessionId: 'host-shared-new',
+    });
+    assert.equal(rebindB1.body.hostBound, true);
+    assert.equal(runtime.traceRegistry.isTraced('host-shared-new'), true);
+    assert.equal(
+      runtime.traceRegistry.isTraced('host-shared-old'),
+      true,
+      'window B 仍绑定旧宿主时，A 重绑不得释放旧宿主',
+    );
+    const closeB2 = await call(server, 'POST', '/session/close', { sessionId: 'win-B2' });
+    assert.equal(closeB2.body.ok, true);
+    assert.equal(
+      runtime.traceRegistry.isTraced('host-shared-old'),
+      false,
+      'B 关闭后旧宿主才释放',
+    );
+    assert.equal(runtime.traceRegistry.isTraced('host-shared-new'), true);
+    await call(server, 'POST', '/session/close', { sessionId: 'win-B1' });
+    assert.equal(runtime.traceRegistry.isTraced('host-shared-new'), false);
+    assert.equal(fetchCalls, 0, '0 真实外连');
+  } finally {
+    globalThis.fetch = originalFetch;
+    runtime.dispose();
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(projectCwd, { recursive: true, force: true });
+  }
+});
+
+test('C07 C3-fix-1 D1 客户端 loadState trace 重绑与失败不虚报（VM + 静态契约）', () => {
+  const { source, helpers } = loadClientHelpers();
+  const planFn = helpers.traceRebindPlan;
+  const outcomeFn = helpers.traceRebindOutcome;
+  assert.equal(typeof planFn, 'function');
+  assert.equal(typeof outcomeFn, 'function');
+  const request = (value: unknown) => planFn!(value);
+
+  // 三类触发条件：hostSessionId 不一致 / hostBound=false / hostStale=true
+  const mismatch = request({
+    ok: true,
+    hostSessionId: 'host-2b',
+    trace: { enabled: true, hostBound: true, hostSessionId: 'host-2a', hostStale: false },
+  });
+  assert.equal(mismatch.needed, true);
+  assert.equal(mismatch.observedHost, 'host-2b');
+  const unbound = request({
+    ok: true,
+    hostSessionId: 'host-2b',
+    trace: { enabled: true, hostBound: false, hostSessionId: 'host-2b', hostStale: false },
+  });
+  assert.equal(unbound.needed, true);
+  const stale = request({
+    ok: true,
+    hostSessionId: 'host-2b',
+    trace: { enabled: true, hostBound: true, hostSessionId: 'host-2b', hostStale: true },
+  });
+  assert.equal(stale.needed, true);
+  const consistent = request({
+    ok: true,
+    hostSessionId: 'host-2b',
+    trace: { enabled: true, hostBound: true, hostSessionId: 'host-2b', hostStale: false },
+  });
+  assert.equal(consistent.needed, false, '绑定一致不重复重绑');
+  assert.equal(
+    request({ ok: true, hostSessionId: 'host-2b', trace: { enabled: false, hostBound: false, hostSessionId: null } })
+      .needed,
+    false,
+    'trace 关闭不触发重绑',
+  );
+  assert.equal(
+    request({ ok: true, hostSessionId: '', trace: { enabled: true, hostBound: false, hostSessionId: null } }).needed,
+    false,
+    '无宿主观测值不触发重绑',
+  );
+
+  // 重绑响应失败不得宣称已绑定
+  const failed = outcomeFn!('host-2b', true, { ok: false });
+  assert.equal(failed.accepted, false);
+  assert.equal(failed.hostBound, false);
+  assert.equal(failed.errorKey, 'traceToggleFailed');
+  const httpFailed = outcomeFn!('host-2b', false, { ok: true, trace: true, hostBound: true, hostSessionId: 'host-2b' });
+  assert.equal(httpFailed.accepted, false);
+  assert.equal(httpFailed.hostBound, false);
+  const reboundOk = outcomeFn!('host-2b', true, {
+    ok: true,
+    trace: true,
+    hostBound: true,
+    hostSessionId: 'host-2b',
+  });
+  assert.equal(reboundOk.accepted, true);
+  assert.equal(reboundOk.hostBound, true);
+  assert.equal(reboundOk.hostSessionId, 'host-2b');
+  assert.equal(reboundOk.errorKey, '');
+
+  // loadState 静态接线：使用 traceRebindPlan，经 runTraceRebind 单飞 POST /session/trace，并更新 state
+  const rebindBlock = source.slice(
+    source.indexOf('const runTraceRebind = React.useCallback'),
+    source.indexOf('const loadState = React.useCallback'),
+  );
+  const loadStateBlock = source.slice(
+    source.indexOf('const loadState = React.useCallback'),
+    source.indexOf('/** 手动重挂只尝试一次'),
+  );
+  assert.match(loadStateBlock, /traceRebindPlan\(value\)/);
+  assert.match(loadStateBlock, /runTraceRebind\(rebindPlan\.observedHost\)/);
+  assert.match(rebindBlock, /if \(traceRebindInFlightRef\.current\) return traceRebindInFlightRef\.current;/);
+  assert.match(rebindBlock, /fetch\(`\$\{API\}\/session\/trace`/);
+  assert.match(rebindBlock, /sessionId: WINDOW_SESSION_ID/);
+  assert.match(rebindBlock, /trace: true/);
+  assert.match(rebindBlock, /hostSessionId: host/);
+  assert.match(rebindBlock, /if \(!outcome\.accepted\) \{[\s\S]{0,160}setTraceHostBound\(false\)/);
+  assert.match(rebindBlock, /setTraceHostBound\(true\)/);
+  assert.match(rebindBlock, /setRuntime\(\(prev\) =>/);
+  assert.match(source, /const traceWatch = setInterval\(\(\) => \{[\s\S]{0,120}if \(windowTraceRef\.current\) void loadState\(\);[\s\S]{0,40}\}, 5000\)/);
+  const traceConstBlock = source.slice(source.indexOf('const WINDOW_TRACE'), source.indexOf('const RETENTION_NOTICE_KEY'));
+  assert.equal(traceConstBlock.includes('localStorage'), false, '重绑状态不写 localStorage');
+});
+
+test('C07 C3-fix-1 D2 toggleWindowTrace 失败保持切换前状态（VM + 静态契约）', () => {
+  const { source, helpers } = loadClientHelpers();
+  const outcomeFn = helpers.traceToggleOutcome;
+  assert.equal(typeof outcomeFn, 'function');
+
+  const toggleBlock = source.slice(
+    source.indexOf('async function toggleWindowTrace'),
+    source.indexOf('function confirmRetentionNotice'),
+  );
+  assert.match(toggleBlock, /traceToggleOutcome\(desired, response\.ok === true, payload, previous\)/);
+  assert.match(toggleBlock, /if \(!outcome\.accepted\) \{[\s\S]{0,160}setRewriteError\(t\(outcome\.errorKey \|\| 'traceToggleFailed'\)\);[\s\S]{0,80}return null;/);
+  assert.equal(toggleBlock.includes('? payload.trace === true : desired'), false, '不得对非法响应回落 desired');
+  const rejectedIdx = toggleBlock.indexOf('if (!outcome.accepted)');
+  const clearIdx = toggleBlock.indexOf('setVersions([])');
+  assert.ok(rejectedIdx >= 0 && clearIdx > rejectedIdx, '失败必须在清空版本/history 之前返回');
+
+  // 失败分支：{ok:false}、HTTP 500/非 JSON、trace 缺失/不符均保持原状态并提示错误
+  const failureCases: Array<[string, boolean, unknown, unknown]> = [
+    ['ok:false', true, { ok: false }, { ok: false }],
+    ['http500', false, { ok: true, trace: true, hostBound: true }, { ok: true, trace: false, hostBound: false }],
+    ['non-json', true, null, null],
+    ['trace-missing', true, { ok: true }, { ok: true }],
+    ['trace-mismatch', true, { ok: true, trace: false, hostBound: false }, { ok: true, trace: true, hostBound: true }],
+  ];
+  for (const [label, responseOk, onPayload, offPayload] of failureCases) {
+    const offToOn = outcomeFn!(true, responseOk, onPayload, false);
+    assert.equal(offToOn.accepted, false, `${label}: desired on 失败`);
+    assert.equal(offToOn.changed, false, `${label}: 状态不变`);
+    assert.equal(offToOn.enabled, false, `${label}: 目标开失败仍保持关`);
+    assert.equal(offToOn.errorKey, 'traceToggleFailed', `${label}: 失败提示`);
+    const onToOff = outcomeFn!(false, responseOk, offPayload, true);
+    assert.equal(onToOff.accepted, false, `${label}: desired off 失败`);
+    assert.equal(onToOff.changed, false, `${label}: 状态不变`);
+    assert.equal(onToOff.enabled, true, `${label}: 目标关失败仍保持开`);
+    assert.equal(onToOff.errorKey, 'traceToggleFailed', `${label}: 失败提示`);
+  }
+
+  // 成功路径与未绑定不虚报
+  const onOk = outcomeFn!(true, true, {
+    ok: true,
+    trace: true,
+    hostBound: true,
+    hostSessionId: 'host-2b',
+  }, false);
+  assert.equal(onOk.accepted, true);
+  assert.equal(onOk.changed, true);
+  assert.equal(onOk.enabled, true);
+  assert.equal(onOk.hostBound, true);
+  assert.equal(onOk.hostSessionId, 'host-2b');
+  assert.equal(onOk.errorKey, '');
+  const offOk = outcomeFn!(false, true, { ok: true, trace: false, hostBound: false }, true);
+  assert.equal(offOk.accepted, true);
+  assert.equal(offOk.enabled, false);
+  assert.equal(offOk.hostBound, false);
+  const onUnbound = outcomeFn!(true, true, { ok: true, trace: true, hostBound: false }, false);
+  assert.equal(onUnbound.accepted, true);
+  assert.equal(onUnbound.enabled, true);
+  assert.equal(onUnbound.hostBound, false, 'trace 开启但未绑定不得宣称已绑定');
+  assert.equal(onUnbound.errorKey, 'traceHostUnbound');
 });

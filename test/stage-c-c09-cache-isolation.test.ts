@@ -20,6 +20,7 @@ import {
 import { runPipeline, type EnhanceEngine, type LocalDraft } from '../src/core/pipeline.js';
 import { mountPreviewRoute, PREVIEW_ROUTE_PREFIX, modelListCacheSize, clearModelListCache } from '../src/host/preview-route.js';
 import { mountRealHost } from '../src/host/real-host.js';
+import { appendResult } from '../src/host/results-store.js';
 import { createPromptEnhancer } from '../src/plugin.js';
 import { CLOUD_CACHE_SCHEMA, CloudCache } from '../src/runtime/cache.js';
 import { testConfig } from '../src/testing/mock-host.js';
@@ -87,7 +88,17 @@ async function call(
 ): Promise<{ status: number; raw: string; body: any }> {
   const url = `${PREVIEW_ROUTE_PREFIX}${path}`;
   const pathname = new URL(url, 'http://127.0.0.1').pathname;
-  const handler = server.routes.get(pathname);
+  let handler = server.routes.get(pathname);
+  if (!handler) {
+    // prefix 路由（如 /results/:id）在测试替身中按最长前缀匹配
+    let best = '';
+    for (const candidate of server.routes.keys()) {
+      if ((pathname === candidate || pathname.startsWith(`${candidate}/`)) && candidate.length > best.length) {
+        best = candidate;
+        handler = server.routes.get(candidate);
+      }
+    }
+  }
   assert.ok(handler, `route not mounted: ${method} ${url}`);
   const res = makeRes();
   await handler(makeReq(method, url, payload), res);
@@ -717,11 +728,181 @@ test('C09 history/state 按 sessionId/projectId 过滤、无 query 兼容旧全�
     assert.match(source, /window\.localStorage\.setItem\(key, JSON\.stringify\(list\.slice\(0, 5\)\)\)/);
     assert.equal(source.includes("localStorage.getItem('pe.rewriteVersions')"), false, '不读旧全局版本键');
     assert.match(source, /\/history\?sessionId=/);
-    assert.match(source, /params\.set\('sessionId', WINDOW_SESSION_ID\)/);
-    assert.match(source, /params\.set\('projectId', projectIdRef\.current\)/);
-    assert.match(source, /\/results\?\$\{params\.toString\(\)\}/);
+    const loadResultsBlock = source.slice(
+      source.indexOf('const loadResults = React.useCallback'),
+      source.indexOf('// 搜索防抖'),
+    );
+    assert.equal(
+      loadResultsBlock.includes("params.set('sessionId'"),
+      false,
+      'C3-fix-1：/results 不再发送瞬时 sessionId，跨窗口按 projectId 可见',
+    );
+    assert.match(loadResultsBlock, /const projectId = projectIdRef\.current;/);
+    assert.match(
+      loadResultsBlock,
+      /if \(!projectId\) \{[\s\S]{0,180}setResults\(\[\]\);[\s\S]{0,180}return Promise\.resolve\(\);/,
+      'projectId 为空 fail-closed，不发 /results 请求',
+    );
+    assert.match(loadResultsBlock, /params\.set\('projectId', projectId\);/);
+    assert.match(loadResultsBlock, /params\.set\('viewerSessionId', WINDOW_SESSION_ID\);/);
+    assert.match(loadResultsBlock, /if \(current\.since\) params\.set\('since', String\(current\.since\)\);/);
+    assert.match(loadResultsBlock, /\/results\?\$\{params\.toString\(\)\}/);
   } finally {
     globalThis.fetch = originalFetch;
+    env.cleanup();
+  }
+});
+
+test('C09 C3-fix-1 D3 /results 跨窗口按项目可见、projectB 隔离、trace viewer 阻断；客户端不传 sessionId 且 projectId 为空 fail-closed', async () => {
+  const env = mountRoute({ projectIdRef: { value: PROJECT_A } });
+  try {
+    const recordId = 'res-fix1-project-a';
+    const written = appendResult(env.dir, {
+      id: recordId,
+      stage: 'expand',
+      provider: 'local',
+      model: 'template',
+      durationMs: 1,
+      text: `跨窗口结果 ${SAMPLE_WRITING}`,
+      applied: false,
+      projectId: PROJECT_A,
+      sessionId: 'session-A',
+    });
+    assert.equal(written.ok, true, JSON.stringify(written));
+
+    // 不同 sessionId、同 projectA：结果页跨窗口可见（viewerSessionId 不参与过滤）
+    const crossWindow = await call(
+      env.server,
+      'GET',
+      `/results?projectId=${PROJECT_A}&viewerSessionId=session-B`,
+    );
+    assert.equal(crossWindow.status, 200);
+    assert.equal(crossWindow.body.ok, true);
+    assert.equal(crossWindow.body.items.length, 1);
+    assert.equal(crossWindow.body.items[0].id, recordId);
+    assert.equal(crossWindow.body.trace, undefined);
+    assert.equal(crossWindow.body.matched, 1);
+    assert.equal(crossWindow.body.total, 1);
+
+    // 显式 sessionId 仍保持 API scoped 过滤（旧能力不放宽）
+    const scopedWrong = await call(
+      env.server,
+      'GET',
+      `/results?projectId=${PROJECT_A}&sessionId=session-B`,
+    );
+    assert.equal(scopedWrong.body.items.length, 0);
+    const scopedRight = await call(
+      env.server,
+      'GET',
+      `/results?projectId=${PROJECT_A}&sessionId=session-A`,
+    );
+    assert.equal(scopedRight.body.items.length, 1);
+    assert.equal(scopedRight.body.items[0].id, recordId);
+
+    // 其它项目不可见
+    const otherProject = await call(
+      env.server,
+      'GET',
+      `/results?projectId=${PROJECT_B}&viewerSessionId=session-B`,
+    );
+    assert.equal(otherProject.body.items.length, 0);
+
+    // trace viewer：列表、详情、applied 标记均阻断，且不修改旧记录
+    const viewer = 'viewer-traced-fix1';
+    const bound = await call(env.server, 'POST', '/session/trace', { sessionId: viewer, trace: true });
+    assert.equal(bound.body.ok, true);
+    assert.equal(bound.body.trace, true);
+    const blockedList = await call(
+      env.server,
+      'GET',
+      `/results?projectId=${PROJECT_A}&viewerSessionId=${viewer}`,
+    );
+    assert.equal(blockedList.status, 200);
+    assert.equal(blockedList.body.ok, true);
+    assert.deepEqual(blockedList.body.items, []);
+    assert.equal(blockedList.body.matched, 0);
+    assert.equal(blockedList.body.total, 0);
+    assert.equal(blockedList.body.trace, true);
+    const blockedListBySession = await call(
+      env.server,
+      'GET',
+      `/results?projectId=${PROJECT_A}&sessionId=${viewer}`,
+    );
+    assert.deepEqual(blockedListBySession.body.items, []);
+    assert.equal(blockedListBySession.body.trace, true);
+    const blockedDetail = await call(
+      env.server,
+      'GET',
+      `/results/${recordId}?viewerSessionId=${viewer}`,
+    );
+    assert.equal(blockedDetail.status, 404);
+    assert.equal(blockedDetail.body.ok, false);
+    assert.equal(blockedDetail.body.trace, true);
+    const blockedDetailBySession = await call(
+      env.server,
+      'GET',
+      `/results/${recordId}?sessionId=${viewer}`,
+    );
+    assert.equal(blockedDetailBySession.status, 404);
+    assert.equal(blockedDetailBySession.body.trace, true);
+    const blockedApplied = await call(
+      env.server,
+      'POST',
+      `/results/${recordId}/applied?viewerSessionId=${viewer}`,
+      { applied: true },
+    );
+    assert.equal(blockedApplied.status, 404);
+    assert.equal(blockedApplied.body.trace, true);
+    const unchanged = await call(env.server, 'GET', `/results/${recordId}?sessionId=session-A`);
+    assert.equal(unchanged.status, 200);
+    assert.equal(unchanged.body.item.applied, false, 'trace viewer 不得改写旧记录 applied 标记');
+
+    // trace 关闭后同项目恢复可见
+    await call(env.server, 'POST', '/session/close', { sessionId: viewer });
+    const afterClose = await call(
+      env.server,
+      'GET',
+      `/results?projectId=${PROJECT_A}&viewerSessionId=${viewer}`,
+    );
+    assert.equal(afterClose.body.items.length, 1);
+    assert.equal(afterClose.body.items[0].id, recordId);
+
+    // 客户端静态契约：不设置 sessionId；projectId 缺失 fail-closed；设置 projectId/viewerSessionId/since
+    const source = readFileSync(join(process.cwd(), 'client', 'index.js'), 'utf8');
+    const loadResultsBlock = source.slice(
+      source.indexOf('const loadResults = React.useCallback'),
+      source.indexOf('// 搜索防抖'),
+    );
+    assert.equal(loadResultsBlock.includes("params.set('sessionId'"), false, '/results 不发送瞬时 sessionId');
+    assert.match(loadResultsBlock, /const projectId = projectIdRef\.current;/);
+    assert.match(
+      loadResultsBlock,
+      /if \(!projectId\) \{[\s\S]{0,180}setResults\(\[\]\);[\s\S]{0,180}return Promise\.resolve\(\);/,
+      'projectId 为空 fail-closed，不发请求',
+    );
+    assert.match(loadResultsBlock, /params\.set\('projectId', projectId\);/);
+    assert.match(loadResultsBlock, /params\.set\('viewerSessionId', WINDOW_SESSION_ID\);/);
+    assert.match(loadResultsBlock, /if \(current\.since\) params\.set\('since', String\(current\.since\)\);/);
+    assert.match(
+      source,
+      /function openResultDetail\(item\) \{[\s\S]{0,330}if \(windowTraceRef\.current\) \{[\s\S]{0,130}setResultDetailLoading\(false\);[\s\S]{0,50}return;/,
+      'trace 下详情早退不发请求',
+    );
+    assert.match(
+      source,
+      /function openResultDetail\(item\) \{[\s\S]{0,950}\?viewerSessionId=\$\{encodeURIComponent\(WINDOW_SESSION_ID\)\}/,
+    );
+    assert.match(
+      source,
+      /if \(appliedRecordId\.length > 0 && !windowTraceRef\.current\) \{[\s\S]{0,420}applied\?viewerSessionId=\$\{encodeURIComponent\(WINDOW_SESSION_ID\)\}/,
+      'trace 下 applied 标记早退不发请求',
+    );
+    assert.match(
+      source,
+      /if \(recordId\.length > 0 && !windowTraceRef\.current\) \{[\s\S]{0,430}applied\?viewerSessionId=\$\{encodeURIComponent\(WINDOW_SESSION_ID\)\}/,
+      'trace 下撤销 applied 标记早退不发请求',
+    );
+  } finally {
     env.cleanup();
   }
 });
