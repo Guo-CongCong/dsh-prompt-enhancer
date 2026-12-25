@@ -64,14 +64,23 @@ import {
 import { normalizeRewriteQuestions, primaryQuestions } from '../core/questions.js';
 import {
   HEALTH_FILE,
+  findModelHealth,
   healthKey,
   isModelCooling,
   loadModelHealth,
   markModelHealth,
   resetModelHealth,
+  resetModelHealthFile,
   updateModelHealth,
   type ModelHealthStatus,
 } from '../core/model-health.js';
+import {
+  RETENTION_LAYERS,
+  SessionTraceRegistry,
+  buildRetentionInfo,
+  projectIdForCwd,
+  sanitizeDiagnosticText,
+} from '../core/retention.js';
 import { baselineFor, baselineMatch, exactBaselineFor, latencyStats, latencyTargetP50 } from '../core/model-baseline.js';
 import {
   appendResult,
@@ -80,6 +89,7 @@ import {
   queryResultSummaries,
   markResultApplied,
   readResultRecords,
+  RESULT_TEXT_LIMIT,
   type ResultStage,
 } from './results-store.js';
 import {
@@ -417,11 +427,11 @@ async function readJsonBody(req: RouteRequestLike): Promise<PreviewBody> {
   }
 }
 
-/**
- * 状态目录。测试通过 DSH_PROMPT_ENHANCER_STATE_DIR 指向临时目录，
- * 否则反馈与探针会写进用户的 ~/.dsh。
- */
+/** C07：mountPreviewRoute 注入的目录优先，其次测试 env，最后生产默认；不再固定写死。 */
+let mountedStateDir: string | null = null;
+
 function stateDir(): string {
+  if (mountedStateDir && mountedStateDir.trim().length > 0) return mountedStateDir.trim();
   const override = process.env.DSH_PROMPT_ENHANCER_STATE_DIR;
   if (typeof override === 'string' && override.trim().length > 0) return override.trim();
   return join(homedir(), '.dsh', 'prompt-enhancer');
@@ -556,22 +566,29 @@ export interface PreviewHistoryItem {
   inject: boolean;
   noop: boolean;
   noticeItems: number;
-  /** C06：可选会话归属，closeSession 时清除对应历史 */
+  /** C06：可选会话归属，closeSession 时清除对应历史；C09：项目归属 */
   sessionId?: string;
+  projectId?: string;
 }
 
 /** 进程内环形历史；重启清空，避免把用户原文留在磁盘上 */
 const history: PreviewHistoryItem[] = [];
 
 function remember(item: PreviewHistoryItem): void {
-  history.unshift({ ...item, text: item.text.slice(0, HISTORY_TEXT_LIMIT) });
+  history.unshift({
+    ...item,
+    text: item.text.slice(0, HISTORY_TEXT_LIMIT),
+    ...(item.projectId ? { projectId: item.projectId } : {}),
+  });
   if (history.length > HISTORY_LIMIT) history.length = HISTORY_LIMIT;
 }
 
-function clearHistorySession(sessionId: string): number {
+function clearHistorySession(sessionId: string, _projectId?: string): number {
   let removed = 0;
   for (let index = history.length - 1; index >= 0; index -= 1) {
-    if (history[index]!.sessionId === sessionId) {
+    const item = history[index]!;
+    // C07/C09：窗口关闭按会话一次性清理（含项目切换前同窗口留下的 scoped 条目），避免残留正文
+    if (item.sessionId === sessionId) {
       history.splice(index, 1);
       removed += 1;
     }
@@ -850,9 +867,10 @@ async function recordModelHealth(
   status: ModelHealthStatus,
   latencyMs?: number,
   errorCode?: string,
+  projectId?: string,
 ): Promise<void> {
   await updateModelHealth(modelHealthPath(), (store) =>
-    markModelHealth(store, { profileId, model, status, latencyMs, errorCode }),
+    markModelHealth(store, { profileId, model, status, latencyMs, errorCode, ...(projectId ? { projectId } : {}) }),
   );
 }
 
@@ -1171,8 +1189,15 @@ function rememberModelIds(key: string, ids: Set<string>): void {
 }
 
 /** 记录一次成功拉取的模型列表 id；只做有界内存缓存，不落盘、不触发网络。 */
-function rememberModelList(baseURL: string, apiKey: string, ids: Iterable<string>): void {
-  rememberModelIds(`${baseURL.trim().replace(/\/+$/, '')}|${apiKey.slice(-6)}`, new Set(ids));
+function rememberModelList(
+  baseURL: string,
+  apiKey: string,
+  ids: Iterable<string>,
+  scope: { projectId?: string; providerFingerprint?: string } = {},
+): void {
+  const project = String(scope.projectId ?? '').trim();
+  const fingerprint = String(scope.providerFingerprint ?? '').trim();
+  rememberModelIds(`${project}|${fingerprint}|${baseURL.trim().replace(/\/+$/, '')}|${apiKey.slice(-6)}`, new Set(ids));
 }
 
 /** 连通性测试：发一条最小请求，只判断「能不能通」 */async function probeProvider(profile: { baseURL: string; apiKey: string; model: string }): Promise<{
@@ -1514,11 +1539,14 @@ interface LastRewriteInfo {
   model: string;
   at: string;
   durationMs: number;
+  /** C09：作用域归属 */
+  sessionId?: string;
+  projectId?: string;
   /** 0.49 T4：本次样本能否计入模型基线（profile + 有模型名 + 非降级 + 非 partial） */
   validSample?: boolean;
 }
 
-type LastFailureInfo = FailureReport & { at: string; channel: string };
+type LastFailureInfo = FailureReport & { at: string; channel: string; sessionId?: string; projectId?: string };
 
 interface PreparedRewrite {
   text: string;
@@ -1653,6 +1681,8 @@ async function runRewriteChannels(args: {
   sink: RewriteSink;
   /** 请求开始时间 + 总预算 */
   deadline: number;
+  /** C09：健康状态按项目隔离 */
+  projectId?: string;
 }): Promise<{
   finalOutcome: RewriteOutcome;
   failure: FailureReport | undefined;
@@ -1661,7 +1691,7 @@ async function runRewriteChannels(args: {
   /** 是否已向客户端发出过增量；已出字时不能再做 underMin 重试，避免拼出两段开头。 */
   visibleStarted: boolean;
 }> {
-  const { prepared, llm, config, channels, signal, sink, deadline } = args;
+  const { prepared, llm, config, channels, signal, sink, deadline, projectId } = args;
   const { messages, model, stage, sourceText, constraintText, classification } = prepared;
   const language = classification.language;
   const errors: string[] = [];
@@ -1759,9 +1789,9 @@ async function runRewriteChannels(args: {
       if (isClientCancelled(signal)) throw new CancelledError();
       if (deltasStarted) break;
       const modelName = candidates[index];
-      const entry = health.entries[healthKey(active.id, modelName)];
+      const entry = findModelHealth(health, active.id, modelName, projectId);
       if (isModelCooling(entry, healthNow)) {
-        const status = entry.status === 'ok' ? 'rate' : entry.status;
+        const status = entry!.status === 'ok' ? 'rate' : entry!.status;
         const code = status === 'quota' ? 'QUOTA_EXCEEDED' : status === 'rate' ? 'HTTP_429' : 'MODEL_NOT_FOUND';
         const hint = status === 'quota' ? explainFailure(code, '', language).label : '模型冷却中';
         poolAttempts.push({ model: modelName, code, hint, health: status, skipped: true, providerId: active.id, providerName: active.name, scope: 'active' });
@@ -1799,7 +1829,7 @@ async function runRewriteChannels(args: {
           onRetry,
           attempt: async (timeoutMs) => generate(modelName, timeoutMs, attemptMeta),
         });
-        await recordModelHealth(active.id, modelName, 'ok', Date.now() - startedAt);
+        await recordModelHealth(active.id, modelName, 'ok', Date.now() - startedAt, undefined, projectId);
         poolAttempts.push({
           model: modelName,
           code: 'OK',
@@ -1837,7 +1867,7 @@ async function runRewriteChannels(args: {
         const code = failureCode(detail);
         const explanation = explainFailure(code, detail, language);
         const healthStatus = healthStatusFor(explanation.primary);
-        await recordModelHealth(active.id, modelName, healthStatus, Date.now() - startedAt, code);
+        await recordModelHealth(active.id, modelName, healthStatus, Date.now() - startedAt, code, projectId);
         poolAttempts.push({
           model: modelName,
           code,
@@ -1872,7 +1902,7 @@ async function runRewriteChannels(args: {
       }
       const after = readModelHealth();
       const retryTimes = allCandidates
-        .map((modelName) => after.entries[healthKey(active.id, modelName)]?.until)
+        .map((modelName) => findModelHealth(after, active.id, modelName, projectId)?.until)
         .filter((value): value is string => typeof value === 'string' && Number.isFinite(Date.parse(value)))
         .sort();
       poolRetryAt = retryTimes[0];
@@ -1914,9 +1944,9 @@ async function runRewriteChannels(args: {
         if (isClientCancelled(signal)) throw new CancelledError();
         if (deltasStarted || partialFailure !== undefined) break outer;
         if (Date.now() >= deadline - 1_000) break outer;
-        const health = readModelHealth().entries[healthKey(profile.id, modelName)];
+        const health = findModelHealth(readModelHealth(), profile.id, modelName, projectId);
         if (isModelCooling(health, Date.now())) {
-          const status = health.status === 'ok' ? 'rate' : health.status;
+          const status = health!.status === 'ok' ? 'rate' : health!.status;
           const code = status === 'quota' ? 'QUOTA_EXCEEDED' : status === 'rate' ? 'HTTP_429' : 'MODEL_NOT_FOUND';
           poolAttempts.push({
             model: modelName,
@@ -1955,7 +1985,7 @@ async function runRewriteChannels(args: {
             signal,
             attemptMeta,
           );
-          await recordModelHealth(profile.id, modelName, 'ok', Date.now() - startedAt);
+          await recordModelHealth(profile.id, modelName, 'ok', Date.now() - startedAt, undefined, projectId);
           crossAttempts += 1;
           poolAttempts.push({
             model: modelName,
@@ -1997,7 +2027,7 @@ async function runRewriteChannels(args: {
           const code = failureCode(detail);
           const explanation = explainFailure(code, detail, language);
           const healthStatus = healthStatusFor(explanation.primary);
-          await recordModelHealth(profile.id, modelName, healthStatus, Date.now() - startedAt, code);
+          await recordModelHealth(profile.id, modelName, healthStatus, Date.now() - startedAt, code, projectId);
           poolAttempts.push({
             model: modelName,
             code,
@@ -2760,6 +2790,11 @@ function finalizeRewrite(args: {
   signal: AbortSignal;
   setLastRewrite: (info: LastRewriteInfo) => void;
   setLastFailure: (info: LastFailureInfo) => void;
+  /** C07/C09：归属与留存门控 */
+  sessionId?: string;
+  projectId?: string;
+  traced?: boolean;
+  persistenceEnabled?: boolean;
 }): Record<string, unknown> {
   const { prepared, finalOutcome, failure, poolAttempts, retryEvents, compression, underMinFailure, version, started, signal } = args;
   const retries = retryEvents?.length ?? 0;
@@ -2807,30 +2842,44 @@ function finalizeRewrite(args: {
   const finishedAt = new Date().toISOString();
   // 0.53.27 P0-1：响应与落盘记录都带同一份构建指纹
   const build = buildFingerprint();
-  args.setLastRewrite({
-    provider: finalOutcome.provider ?? '',
-    name: finalOutcome.provider === 'profile' ? finalOutcome.profileName ?? '' : '',
-    model: finalOutcome.model ?? model ?? '',
-    at: finishedAt,
-    durationMs,
-    // 0.49 T4：只读标记，不参与提示词；local-template / 空模型 / 降级压缩都不算有效样本。
-    validSample:
-      finalOutcome.provider === 'profile' &&
-      String(finalOutcome.model ?? '').trim().length > 0 &&
-      finalOutcome.partial !== true &&
-      compression?.shortCapDegraded !== true &&
-      underMinFailure === undefined,
-  });
-  if (failure) {
-    const failedChannel =
-      failure.channels.find((channel) => channel.code !== 'NO_ACTIVE') ?? failure.channels[0];
-    args.setLastFailure({ ...failure, at: finishedAt, channel: failedChannel?.name ?? '' });
+  const persistAllowed = args.persistenceEnabled !== false && args.traced !== true;
+  if (persistAllowed) {
+    args.setLastRewrite({
+      provider: finalOutcome.provider ?? '',
+      name: finalOutcome.provider === 'profile' ? finalOutcome.profileName ?? '' : '',
+      model: finalOutcome.model ?? model ?? '',
+      at: finishedAt,
+      durationMs,
+      ...(args.sessionId ? { sessionId: args.sessionId } : {}),
+      ...(args.projectId ? { projectId: args.projectId } : {}),
+      // 0.49 T4：只读标记，不参与提示词；local-template / 空模型 / 降级压缩都不算有效样本。
+      validSample:
+        finalOutcome.provider === 'profile' &&
+        String(finalOutcome.model ?? '').trim().length > 0 &&
+        finalOutcome.partial !== true &&
+        compression?.shortCapDegraded !== true &&
+        underMinFailure === undefined,
+    });
+    if (failure) {
+      const failedChannel =
+        failure.channels.find((channel) => channel.code !== 'NO_ACTIVE') ?? failure.channels[0];
+      args.setLastFailure({
+        ...failure,
+        at: finishedAt,
+        channel: failedChannel?.name ?? '',
+        ...(args.sessionId ? { sessionId: args.sessionId } : {}),
+        ...(args.projectId ? { projectId: args.projectId } : {}),
+      });
+    }
   }
   // 只有第二段扩写与 refine 进入“改写结果”；第一段另由 /constraints 写入。
   // 直接 /rewrite 的 raw 路径是预览能力，不落盘，避免把半成品当成历史结果。
   // refine 按计划新增一条 stage=expand 记录，不覆盖原结果；partial 不落盘。
   const resultId = `rw-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
   let persisted = false;
+  let persistError: string | undefined;
+  let persistMax: number | undefined;
+  let persistActual: number | undefined;
   if (
     (stage === 'expand' || stage === 'refine') &&
     !finalOutcome.partial &&
@@ -2839,33 +2888,45 @@ function finalizeRewrite(args: {
   ) {
     // 生成结束与落盘之间仍可能断开；落盘前再确认一次，取消的记录不进历史。
     if (isClientCancelled(signal)) throw new CancelledError();
-    const stored = appendResult(stateDir(), {
-      id: resultId,
-      at: new Date().toISOString(),
-      startedAt: new Date(started).toISOString(),
-      stage: 'expand',
-      provider: finalOutcome.provider ?? '',
-      model: finalOutcome.model ?? model ?? '',
-      durationMs,
-      text: finalText,
-      intent: classification.intent,
-      questions: shownQuestions,
-      assumptions: questionBundle.assumptions,
-      fallbackHint: failure && typeof failure.hint === 'string' && failure.hint.trim().length > 0 ? failure.hint : null,
-      ...(poolAttempts && poolAttempts.length > 0 ? { poolAttempts } : {}),
-      timings: {
-        totalMs: durationMs,
-        outChars: finalText.length,
+    if (!persistAllowed) {
+      persistError = args.traced === true ? 'trace' : 'persistence_disabled';
+    } else {
+      const stored = appendResult(stateDir(), {
+        id: resultId,
+        at: new Date().toISOString(),
+        startedAt: new Date(started).toISOString(),
+        stage: 'expand',
         provider: finalOutcome.provider ?? '',
         model: finalOutcome.model ?? model ?? '',
-        version,
-        buildVersion: build.buildVersion,
-        stage,
-      },
-    });
-    persisted = stored.ok;
-    if (!stored.ok) {
-      console.warn(`[prompt-enhancer] 扩写结果未落盘：${stored.error ?? 'unknown'}`);
+        durationMs,
+        text: finalText,
+        intent: classification.intent,
+        ...(args.sessionId ? { sessionId: args.sessionId } : {}),
+        ...(args.projectId ? { projectId: args.projectId } : {}),
+        questions: shownQuestions,
+        assumptions: questionBundle.assumptions,
+        fallbackHint: failure && typeof failure.hint === 'string' && failure.hint.trim().length > 0 ? failure.hint : null,
+        ...(poolAttempts && poolAttempts.length > 0 ? { poolAttempts } : {}),
+        timings: {
+          totalMs: durationMs,
+          outChars: finalText.length,
+          provider: finalOutcome.provider ?? '',
+          model: finalOutcome.model ?? model ?? '',
+          version,
+          buildVersion: build.buildVersion,
+          stage,
+        },
+      });
+      persisted = stored.ok;
+      if (!stored.ok) {
+        persistError = stored.code ?? stored.error ?? 'persist_failed';
+        if (stored.code === 'result_too_large') {
+          persistMax = stored.max ?? RESULT_TEXT_LIMIT;
+          persistActual = stored.actual ?? Buffer.byteLength(finalText, 'utf8');
+        }
+        // 只记失败类别，不把正文/路径写入诊断或日志
+        console.warn(`[prompt-enhancer] result not persisted: ${sanitizeDiagnosticText(persistError)}`);
+      }
     }
   }
 
@@ -2874,6 +2935,15 @@ function finalizeRewrite(args: {
     ok: finalOutcome.provider !== 'none' && underMinFailure === undefined,
     id: resultId,
     persisted,
+    ...(persistError ? { persistError } : {}),
+    ...(persistError === 'result_too_large'
+      ? {
+          error: 'result_too_large',
+          code: 'result_too_large',
+          max: persistMax ?? RESULT_TEXT_LIMIT,
+          actual: persistActual ?? Buffer.byteLength(finalText, 'utf8'),
+        }
+      : {}),
     schemaVersion: 2,
     stage,
     build,
@@ -2988,6 +3058,11 @@ async function executeRewrite(args: {
   setLastFailure: (info: LastFailureInfo) => void;
   /** C06：同会话同阶段的新请求或 closeSession 后，旧请求迟到完成不得落库 */
   generationCheck?: () => boolean;
+  /** C07/C09：会话/项目归属与留存门控 */
+  sessionId?: string;
+  projectId?: string;
+  traced?: boolean;
+  persistenceEnabled?: boolean;
 }): Promise<Record<string, unknown>> {
   const startPolicy = args.policy();
   if (!startPolicy.allowed) throw new AccessDeniedError(startPolicy.reason);
@@ -3005,6 +3080,7 @@ async function executeRewrite(args: {
     signal: args.signal,
     sink: args.sink,
     deadline,
+    projectId: args.projectId,
   });
   if (args.generationCheck && !args.generationCheck()) return staleRewritePayload(prepared.stage, args.started);
   const compressed = await compressRefineOutcome({
@@ -3045,6 +3121,7 @@ async function executeRewrite(args: {
             signal: args.signal,
             sink: args.sink,
             deadline,
+            projectId: args.projectId,
           });
         }
       } catch (error) {
@@ -3105,6 +3182,10 @@ async function executeRewrite(args: {
     signal: args.signal,
     setLastRewrite: args.setLastRewrite,
     setLastFailure: args.setLastFailure,
+    sessionId: args.sessionId,
+    projectId: args.projectId,
+    traced: args.traced,
+    persistenceEnabled: args.persistenceEnabled,
   });
 }
 
@@ -3137,6 +3218,16 @@ export interface PreviewRouteDeps {
   onInputBlocked?: (entry: string, issue: InputGuardIssue) => void;
   /** C06：关闭单个会话时同步释放运行时快照/previews/宿主去重，返回计数摘要 */
   closeSession?: (sessionId: string) => Record<string, number>;
+  /** C07/C09：统一状态/探针目录、内存无痕登记、项目归属与缓存失效桥 */
+  stateDir?: string;
+  probeDir?: string;
+  trace?: SessionTraceRegistry;
+  hostSessionId?: () => string | null | undefined;
+  getHostSessionId?: () => string | null | undefined;
+  fallbackHostSessionId?: () => string | null | undefined;
+  projectId?: string;
+  cwd?: string;
+  invalidateCaches?: (reason: string, scope?: { sessionId?: string; projectId?: string }) => void;
 }
 
 export interface PreviewRouteReport {
@@ -3245,8 +3336,67 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
   }
 
   const { config } = deps;
+  // C07：stateDir/probeDir 由挂载方注入；测试使用临时目录，生产默认 ~/.dsh/prompt-enhancer
+  const injectedStateDir = deps.stateDir ?? deps.probeDir ?? null;
+  mountedStateDir =
+    typeof injectedStateDir === 'string' && injectedStateDir.trim().length > 0 ? injectedStateDir.trim() : null;
+  const traceRegistry = deps.trace ?? new SessionTraceRegistry();
+  const resolveProjectId = (): string => {
+    const explicit = typeof deps.projectId === 'string' ? deps.projectId.trim() : '';
+    return explicit.length > 0 ? explicit : projectIdForCwd(deps.cwd ?? process.cwd());
+  };
+  const readHostSessionId = (): string | null => {
+    try {
+      const getter = deps.getHostSessionId ?? deps.hostSessionId;
+      const observed = getter?.();
+      if (typeof observed === 'string' && observed.trim().length > 0) return observed.trim();
+    } catch {
+      // 宿主观测失败时回落到内存登记
+    }
+    return traceRegistry.getCurrentHostSessionId() ?? null;
+  };
+  const invalidateBridge = (
+    reason: string,
+    scope?: { sessionId?: string; projectId?: string },
+    healthScope?: { profileId?: string; model?: string; projectId?: string },
+    clearModelList = true,
+  ): void => {
+    // C09/A-67：缓存失效桥：清模型列表缓存，必要时 reset 对应 scope model-health，并通知运行时清 CloudCache/递增 epoch
+    if (clearModelList) clearModelListCache();
+    if (healthScope) {
+      try {
+        resetModelHealthFile(modelHealthPath(), healthScope);
+      } catch {
+        // 诊断性重置失败不得阻断路由
+      }
+    }
+    try {
+      deps.invalidateCaches?.(reason, scope);
+    } catch {
+      // 桥接失败不影响主流程
+    }
+  };
   let lastChannelKey = '';
+  let lastPolicyKey = '';
+  let lastProjectIdSeen = '';
   const currentPolicy = (): EffectiveAccessPolicy => {
+    const projectId = resolveProjectId();
+    if (lastProjectIdSeen.length === 0) {
+      lastProjectIdSeen = projectId;
+    } else if (projectId !== lastProjectIdSeen) {
+      const previousProject = lastProjectIdSeen;
+      lastProjectIdSeen = projectId;
+      lastChannelKey = '';
+      lastPolicyKey = '';
+      // 项目切换：同时清理旧项目与本项目的健康 scope，并全量清 CloudCache/modelListCache（避免切回时命中旧项）
+      try {
+        resetModelHealthFile(modelHealthPath(), { projectId: previousProject });
+        resetModelHealthFile(modelHealthPath(), { projectId });
+      } catch {
+        // 诊断性重置失败不得阻断路由
+      }
+      invalidateBridge('project_change');
+    }
     const policy =
       typeof deps.policy === 'function'
         ? deps.policy()
@@ -3274,8 +3424,19 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
       policy.channels.direct,
       policy.channels.profiles,
     ]);
-    if (lastChannelKey.length > 0 && channelKey !== lastChannelKey) clearModelListCache();
+    const policyKey = JSON.stringify([
+      policy.allowed,
+      policy.reason,
+      policy.revision ?? null,
+      policy.providerFingerprint ?? null,
+      channelKey,
+    ]);
+    const changed =
+      (lastChannelKey.length > 0 && channelKey !== lastChannelKey) ||
+      (lastPolicyKey.length > 0 && policyKey !== lastPolicyKey);
+    if (changed) invalidateBridge('policy_change', undefined, { projectId });
     lastChannelKey = channelKey;
+    lastPolicyKey = policyKey;
     return policy;
   };
   const deny = (res: RouteResponseLike, entry: string, policy: EffectiveAccessPolicy, extra: Record<string, unknown> = {}): void => {
@@ -3345,9 +3506,9 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
   };
   const disposers: Array<() => void> = [];
   /** 仅进程内存：供诊断显示“最近一次失败”，不落盘、不带原文。 */
-  let lastFailure: (FailureReport & { at: string; channel: string }) | undefined;
+  let lastFailure: (FailureReport & { at: string; channel: string; sessionId?: string; projectId?: string }) | undefined;
   let lastRewrite:
-    | { provider: string; name?: string; model: string; at: string; durationMs: number; validSample?: boolean }
+    | { provider: string; name?: string; model: string; at: string; durationMs: number; validSample?: boolean; sessionId?: string; projectId?: string }
     | undefined;
 
   /**
@@ -3374,12 +3535,13 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
     const candidates = modelCandidates(active);
     const health = readModelHealth();
     const now = Date.now();
+    const projectId = resolveProjectId();
     const cooling: Array<{ model: string; until: string }> = [];
     let healthy = 0;
     for (const modelName of candidates) {
-      const entry = health.entries[healthKey(active.id, modelName)];
+      const entry = findModelHealth(health, active.id, modelName, projectId);
       if (isModelCooling(entry, now)) {
-        if (entry.until) cooling.push({ model: modelName, until: entry.until });
+        if (entry!.until) cooling.push({ model: modelName, until: entry!.until });
       } else {
         healthy += 1;
       }
@@ -3432,6 +3594,10 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
     const baseline = baselineFor(configured?.model ?? lastRewrite?.model ?? null);
     const effectiveBaseline = effective ? exactBaselineFor(effective.model) : null;
     const records = readResultRecords(stateDir());
+    const currentProjectId = resolveProjectId();
+    const scopedRecords = records.filter(
+      (record) => !record.projectId || record.projectId === currentProjectId,
+    );
     const fingerprintVersion = buildFingerprint().version;
     const sameWindow = (record: (typeof records)[number]): boolean => {
       const timings = record.timings;
@@ -3442,7 +3608,7 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
         String(timings.model ?? '').toLowerCase() === String(sampleModel ?? '').toLowerCase()
       );
     };
-    const currentRows = records.filter(sameWindow);
+    const currentRows = scopedRecords.filter(sameWindow);
     const recent = currentRows.slice(-20);
     const latency = latencyStats(recent.map((record) => record.timings?.totalMs ?? record.durationMs));
     const targetP50 = latencyTargetP50(sampleModel);
@@ -3497,7 +3663,7 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
       byStage,
       history: {
         folded: true,
-        sample: records.length - currentRows.length,
+        sample: scopedRecords.length - currentRows.length,
         note: '仅统计当前版本+当前模型；旧版本/旧模型样本保留但已剔除',
       },
     };
@@ -3512,14 +3678,35 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
           json(res, 405, { ok: false, error: 'method not allowed' });
           return;
         }
+        let querySession = '';
+        let queryProject = '';
+        let source = '';
+        let titlebar: string | null = null;
         try {
           const url = new URL(req.url ?? '/', 'http://local');
-          if (url.searchParams.get('source') === 'client') {
-            touchClientProbe('state', url.searchParams.get('titlebar'));
-          }
+          querySession = (url.searchParams.get('sessionId') ?? '').trim();
+          queryProject = (url.searchParams.get('projectId') ?? '').trim();
+          source = url.searchParams.get('source') ?? '';
+          titlebar = url.searchParams.get('titlebar');
         } catch {
-          // URL 解析失败不影响只读状态返回
+          // URL 解析失败按无 query 处理
         }
+        const projectId = resolveProjectId();
+        const traced = querySession.length > 0 && traceRegistry.isTraced(querySession);
+        const persistenceEnabled = config.values.persistenceEnabled !== false;
+        if (source === 'client' && !traced && persistenceEnabled) {
+          touchClientProbe(source, titlebar);
+        }
+        const scoped = querySession.length > 0 || queryProject.length > 0;
+        const matchesScope = (item: { sessionId?: string; projectId?: string } | undefined): boolean => {
+          if (!item) return false;
+          if (querySession.length > 0 && item.sessionId !== querySession) return false;
+          if (queryProject.length > 0 && item.projectId !== queryProject) return false;
+          return true;
+        };
+        const scopedHistory = scoped
+          ? history.filter((item) => matchesScope(item))
+          : history;
         const stats = deps.snapshot();
         const build = buildFingerprint();
         const policy = currentPolicy();
@@ -3539,6 +3726,11 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
           fallbackPolicy: config.values.fallbackPolicy,
           style: config.values.style,
           tier: config.values.defaultTier,
+          // C07/C09：项目隔离、宿主 session 与无痕状态（无痕状态仅内存，不写盘）
+          projectId,
+          hostSessionId: readHostSessionId(),
+          persistenceEnabled,
+          trace: traceRegistry.traceStateFor(querySession || undefined),
           stats: {
             steps: stats.steps ?? 0,
             injected: stats.injected ?? 0,
@@ -3550,15 +3742,94 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
           },
           skips: { ...(stats.injectSkips ?? {}) },
           feedback: feedbackSnapshot(),
-          historySize: history.length,
-          lastRewrite: lastRewrite ?? null,
-          lastFailure: lastFailure ?? null,
+          historySize: traced ? 0 : scopedHistory.length,
+          lastRewrite: traced ? null : scoped ? (matchesScope(lastRewrite) ? lastRewrite : null) : lastRewrite ?? null,
+          lastFailure: traced ? null : scoped ? (matchesScope(lastFailure) ? lastFailure : null) : lastFailure ?? null,
           model: modelDiagnostics(),
           pool: poolDiagnostics(),
         });
       },
     });
     disposers.push(offState);
+
+    // C07：留存层清单与首次使用说明；策略拒绝态仍只读放行，不触发生成/模型/外连
+    const offRetention = webServer.register({
+      kind: 'exact',
+      path: `${PREVIEW_ROUTE_PREFIX}/retention`,
+      handler: (req, res) => {
+        if ((req.method ?? 'GET').toUpperCase() !== 'GET') {
+          json(res, 405, { ok: false, error: 'method not allowed' });
+          return;
+        }
+        const info = buildRetentionInfo({
+          persistenceEnabled: config.values.persistenceEnabled !== false,
+          telemetryEnabled: config.values.telemetryEnabled !== false,
+        });
+        json(res, 200, { ...info, layerCount: RETENTION_LAYERS.length });
+      },
+    });
+    disposers.push(offRetention);
+
+    // C07：会话无痕开关（仅内存；不写盘、不写 localStorage、不触发模型或外连）
+    const offSessionTrace = webServer.register({
+      kind: 'exact',
+      path: `${PREVIEW_ROUTE_PREFIX}/session/trace`,
+      handler: async (req, res) => {
+        if ((req.method ?? '').toUpperCase() !== 'POST') {
+          json(res, 405, { ok: false, error: 'method not allowed' });
+          return;
+        }
+        try {
+          const raw = await readJsonBody(req);
+          if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+            denyInput(res, 'session/trace', {
+              ok: false, code: 'invalid_field', error: 'invalid_field', reason: 'invalid_field', field: 'body',
+            });
+            return;
+          }
+          const body = raw as { sessionId?: unknown; trace?: unknown; hostSessionId?: unknown };
+          const sessionId = typeof body.sessionId === 'string' ? body.sessionId.trim() : '';
+          if (sessionId.length === 0 || sessionId.length > 256) {
+            denyInput(res, 'session/trace', {
+              ok: false, code: 'invalid_field', error: 'invalid_field', reason: 'invalid_field', field: 'sessionId',
+            });
+            return;
+          }
+          if (typeof body.trace !== 'boolean') {
+            denyInput(res, 'session/trace', {
+              ok: false, code: 'invalid_field', error: 'invalid_field', reason: 'invalid_field', field: 'trace',
+            });
+            return;
+          }
+          let explicitHost: string | undefined;
+          if (body.hostSessionId !== undefined && body.hostSessionId !== null) {
+            if (typeof body.hostSessionId !== 'string' || body.hostSessionId.trim().length > 256) {
+              denyInput(res, 'session/trace', {
+                ok: false, code: 'invalid_field', error: 'invalid_field', reason: 'invalid_field', field: 'hostSessionId',
+              });
+              return;
+            }
+            const trimmed = body.hostSessionId.trim();
+            if (trimmed.length > 0) explicitHost = trimmed;
+          }
+          const observedCurrent = readHostSessionId() ?? undefined;
+          const result = traceRegistry.setTrace({
+            sessionId,
+            trace: body.trace,
+            ...(explicitHost ? { hostSessionId: explicitHost } : {}),
+            ...(observedCurrent ? { currentHostSessionId: observedCurrent } : {}),
+          });
+          json(res, 200, { ...result, state: traceRegistry.traceStateFor(sessionId) });
+        } catch (error) {
+          if (error instanceof InputGuardError) {
+            denyInput(res, 'session/trace', error.issue);
+            return;
+          }
+          json(res, 200, { ok: false, error: 'session_trace_failed' });
+        }
+      },
+    });
+    disposers.push(offSessionTrace);
 
     const offPreview = webServer.register({
       kind: 'exact',
@@ -3589,19 +3860,25 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
           const payload =
             view === 'full' ? await buildFullView(text, tier, config) : buildNoticeView(text, tier, config);
           const id = `pv-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-          remember({
-            id,
-            at: new Date().toISOString(),
-            text,
-            tier: payload.appliedTier,
-            intent: payload.intent,
-            inject: payload.decision.inject,
-            noop: 'noop' in payload ? Boolean(payload.noop) : false,
-            noticeItems: payload.noticeText
-              ? payload.noticeText.split('\n').filter((line) => line.trim().startsWith('-')).length
-              : 0,
-            ...(sessionId ? { sessionId } : {}),
-          });
+          // C07/C09：无痕或关闭持久化时不写入进程内预览历史
+          const traced = sessionId !== undefined && traceRegistry.isTraced(sessionId);
+          const persistAllowed = config.values.persistenceEnabled !== false && !traced;
+          if (persistAllowed) {
+            remember({
+              id,
+              at: new Date().toISOString(),
+              text,
+              tier: payload.appliedTier,
+              intent: payload.intent,
+              inject: payload.decision.inject,
+              noop: 'noop' in payload ? Boolean(payload.noop) : false,
+              noticeItems: payload.noticeText
+                ? payload.noticeText.split('\n').filter((line) => line.trim().startsWith('-')).length
+                : 0,
+              ...(sessionId ? { sessionId } : {}),
+              projectId: resolveProjectId(),
+            });
+          }
           json(res, 200, {
             ok: true,
             id,
@@ -3609,6 +3886,8 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
             mode: config.values.interactionMode,
             view,
             ...payload,
+            ...(traced ? { trace: true } : {}),
+            ...(persistAllowed ? {} : { persisted: false, persistError: traced ? 'trace' : 'persistence_disabled' }),
           });
         } catch (error) {
           if (error instanceof InputGuardError) {
@@ -3659,42 +3938,71 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
           }
           const id = `pc-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
           const at = new Date().toISOString();
-          remember({
-            id,
-            at,
-            text,
-            tier: 'deep',
-            intent: pack.intent,
-            inject: true,
-            noop: false,
-            noticeItems: pack.items.length,
-            ...(sessionId ? { sessionId } : {}),
-          });
+          const projectId = resolveProjectId();
+          const traced = sessionId !== undefined && traceRegistry.isTraced(sessionId);
+          const persistAllowed = config.values.persistenceEnabled !== false && !traced;
+          if (persistAllowed) {
+            remember({
+              id,
+              at,
+              text,
+              tier: 'deep',
+              intent: pack.intent,
+              inject: true,
+              noop: false,
+              noticeItems: pack.items.length,
+              ...(sessionId ? { sessionId } : {}),
+              projectId,
+            });
+          }
           const durationMs = Date.now() - started;
           const fingerprintVersion = buildFingerprint().version;
-          const stored = appendResult(stateDir(), {
-            id,
-            at,
-            stage: 'constraint',
-            provider: 'local-template',
-            model: '',
-            durationMs,
-            text: pack.constraintText,
-            intent: pack.intent,
-            questions: [],
-            assumptions: [],
-            fallbackHint: null,
-            timings: {
-              totalMs: durationMs,
-              outChars: pack.constraintText.length,
+          let stored: { ok: boolean; error?: string; code?: string; max?: number; actual?: number } = {
+            ok: false,
+            error: traced ? 'trace' : 'persistence_disabled',
+          };
+          if (persistAllowed) {
+            stored = appendResult(stateDir(), {
+              id,
+              at,
+              stage: 'constraint',
               provider: 'local-template',
               model: '',
-              version: fingerprintVersion,
-              stage: 'constraint',
-            },
-          });
-          if (!stored.ok) {
-            console.warn(`[prompt-enhancer] 约束结果未落盘：${stored.error ?? 'unknown'}`);
+              durationMs,
+              text: pack.constraintText,
+              intent: pack.intent,
+              ...(sessionId ? { sessionId } : {}),
+              projectId,
+              questions: [],
+              assumptions: [],
+              fallbackHint: null,
+              timings: {
+                totalMs: durationMs,
+                outChars: pack.constraintText.length,
+                provider: 'local-template',
+                model: '',
+                version: fingerprintVersion,
+                stage: 'constraint',
+              },
+            });
+          }
+          if (stored.ok === false && stored.code === 'result_too_large') {
+            // C07：>16KiB 不截断、不追加、不伪装成功
+            json(res, 200, {
+              ok: false,
+              error: 'result_too_large',
+              code: 'result_too_large',
+              max: stored.max ?? 16384,
+              actual: stored.actual ?? Buffer.byteLength(pack.constraintText, 'utf8'),
+              persisted: false,
+              persistError: 'result_too_large',
+              id,
+              durationMs,
+            });
+            return;
+          }
+          if (persistAllowed && stored.ok === false) {
+            console.warn(`[prompt-enhancer] result not persisted: ${sanitizeDiagnosticText(stored.error ?? 'persist_failed')}`);
           }
           json(res, 200, {
             ok: true,
@@ -3716,6 +4024,8 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
             language: pack.language,
             durationMs,
             persisted: stored.ok,
+            ...(stored.ok ? {} : { persistError: traced ? 'trace' : !persistAllowed ? 'persistence_disabled' : stored.error }),
+            ...(traced ? { trace: true } : {}),
           });
         } catch (error) {
           if (error instanceof InputGuardError) {
@@ -3736,7 +4046,30 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
           json(res, 405, { ok: false, error: 'method not allowed' });
           return;
         }
-        json(res, 200, { ok: true, items: history, limit: HISTORY_LIMIT });
+        let querySession = '';
+        let queryProject = '';
+        try {
+          const url = new URL(req.url ?? '/', 'http://local');
+          querySession = (url.searchParams.get('sessionId') ?? '').trim();
+          queryProject = (url.searchParams.get('projectId') ?? '').trim();
+        } catch {
+          // 无 query 维持旧全局读兼容
+        }
+        // C07：无痕窗口不读历史（不复用旧内容）
+        if (querySession.length > 0 && traceRegistry.isTraced(querySession)) {
+          json(res, 200, { ok: true, items: [], limit: HISTORY_LIMIT, trace: true });
+          return;
+        }
+        // C09：带 query 时仅返回匹配项目/会话记录
+        const items =
+          querySession.length > 0 || queryProject.length > 0
+            ? history.filter(
+                (item) =>
+                  (querySession.length === 0 || item.sessionId === querySession) &&
+                  (queryProject.length === 0 || item.projectId === queryProject),
+              )
+            : history;
+        json(res, 200, { ok: true, items, limit: HISTORY_LIMIT });
       },
     });
     disposers.push(offHistory);
@@ -3770,7 +4103,22 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
             const applied = appliedRaw === 'true' ? true : appliedRaw === 'false' ? false : undefined;
             const sinceRaw = url.searchParams.get('since') ?? '';
             const since = sinceRaw.length > 0 && Number.isFinite(Date.parse(sinceRaw)) ? sinceRaw : undefined;
-            const page = queryResultSummaries(stateDir(), { q, stage, applied, since, limit });
+            const querySession = (url.searchParams.get('sessionId') ?? '').trim();
+            const queryProject = (url.searchParams.get('projectId') ?? '').trim();
+            // C07：无痕窗口不读旧结果
+            if (querySession.length > 0 && traceRegistry.isTraced(querySession)) {
+              json(res, 200, { ok: true, items: [], limit, matched: 0, total: 0, trace: true });
+              return;
+            }
+            const page = queryResultSummaries(stateDir(), {
+              q,
+              stage,
+              applied,
+              since,
+              limit,
+              ...(querySession.length > 0 ? { sessionId: querySession } : {}),
+              ...(queryProject.length > 0 ? { projectId: queryProject } : {}),
+            });
             json(res, 200, { ok: true, items: page.items, limit, matched: page.matched, total: page.total });
             return;
           }
@@ -3798,6 +4146,12 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
             .map((part) => decodeURIComponent(part));
         } catch {
           json(res, 404, { ok: false, error: 'not_found' });
+          return;
+        }
+        const traceQuery = (url.searchParams.get('sessionId') ?? '').trim();
+        if (traceQuery.length > 0 && traceRegistry.isTraced(traceQuery)) {
+          // C07：无痕窗口不读、不改写旧结果（逐条读取与已写入标记同样阻断）
+          json(res, 404, { ok: false, error: 'not_found', trace: true });
           return;
         }
         if (parts.length === 1 && parts[0].length > 0 && method === 'GET') {
@@ -3851,17 +4205,22 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
             json(res, 200, { ok: false, error: 'invalid_verdict' });
             return;
           }
-          appendFeedback({
-            verdict,
-            id: typeof body.id === 'string' ? body.id : undefined,
-            intent: typeof body.intent === 'string' ? body.intent : undefined,
-            tier: typeof body.tier === 'string' ? body.tier : undefined,
-            noop: body.noop === true,
-          });
-          if (feedbackCounts === null) feedbackCounts = loadFeedbackCounts();
-          if (verdict === 'up') feedbackCounts.up += 1;
-          else feedbackCounts.down += 1;
-          json(res, 200, { ok: true, feedback: feedbackSnapshot() });
+          const sessionId = typeof body.sessionId === 'string' ? body.sessionId.trim() : '';
+          // C07：无痕或关闭持久化时不追加 feedback.jsonl
+          const persisted = config.values.persistenceEnabled !== false && !(sessionId.length > 0 && traceRegistry.isTraced(sessionId));
+          if (persisted) {
+            appendFeedback({
+              verdict,
+              id: typeof body.id === 'string' ? body.id : undefined,
+              intent: typeof body.intent === 'string' ? body.intent : undefined,
+              tier: typeof body.tier === 'string' ? body.tier : undefined,
+              noop: body.noop === true,
+            });
+            if (feedbackCounts === null) feedbackCounts = loadFeedbackCounts();
+            if (verdict === 'up') feedbackCounts.up += 1;
+            else feedbackCounts.down += 1;
+          }
+          json(res, 200, { ok: true, ...(persisted ? {} : { skipped: true, persisted: false }), feedback: feedbackSnapshot() });
         } catch (error) {
           json(res, 200, { ok: false, error: (error as Error)?.message ?? 'feedback_failed' });
         }
@@ -3930,8 +4289,13 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
       const requestId =
         typeof body.requestId === 'string' && body.requestId.trim().length > 0 ? body.requestId.trim() : '';
       const stageKey = body.stage === 'expand' ? 'expand' : body.stage === 'refine' ? 'refine' : 'raw';
+      const projectId = resolveProjectId();
+      const traced = sessionId.length > 0 && traceRegistry.isTraced(sessionId);
+      const persistenceEnabled = config.values.persistenceEnabled !== false;
+      const persistAllowed = persistenceEnabled && !traced;
       let idemKey = '';
-      if (requestId.length > 0 || sessionId.length > 0) {
+      // C07：无痕或关闭持久化时不读不写幂等表（内存+落盘），也不消费去重
+      if (persistAllowed && (requestId.length > 0 || sessionId.length > 0)) {
         const scope = sessionId || 'global';
         if (requestId.length > 0) {
           idemKey = `${scope}\u0000rid:${requestId}`;
@@ -3977,6 +4341,10 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
           sink: args.sink,
           ...rewriteRuntime,
           generationCheck,
+          ...(sessionId.length > 0 ? { sessionId } : {}),
+          projectId,
+          traced,
+          persistenceEnabled,
         });
       if (idemKey.length === 0) return execute();
 
@@ -4032,14 +4400,30 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
       for (const key of [...rewriteGenerations.keys()]) {
         if (key.startsWith(prefix)) rewriteGenerations.delete(key);
       }
-      const historyCleared = clearHistorySession(sessionId);
+      // C07/C09：同步清除窗口无痕登记、宿主绑定、当前会话对应的 last 记录与 scoped history
+      const projectId = resolveProjectId();
+      const traceCleared = traceRegistry.clearSession(sessionId);
+      let lastCleared = 0;
+      if (lastRewrite?.sessionId === sessionId) {
+        lastRewrite = undefined;
+        lastCleared += 1;
+      }
+      if (lastFailure?.sessionId === sessionId) {
+        lastFailure = undefined;
+        lastCleared += 1;
+      }
+      const historyCleared = clearHistorySession(sessionId, projectId);
       let hostCounts: Record<string, number> = {};
       try {
         hostCounts = deps.closeSession?.(sessionId) ?? {};
       } catch {
         hostCounts = {};
       }
+      // 桥接：清对应 scope 的 CloudCache/modelListCache；单独挂载无 runtime 时也能失效
+      invalidateBridge('session_close', { sessionId, projectId });
       const summary: Record<string, number> = { history: historyCleared, rewriteRequests, rewriteIdempotency };
+      if (traceCleared > 0) summary.trace = traceCleared;
+      if (lastCleared > 0) summary.last = lastCleared;
       for (const [key, value] of Object.entries(hostCounts)) {
         if (typeof value === 'number' && Number.isFinite(value)) {
           summary[key] = (summary[key] ?? 0) + value;
@@ -4305,8 +4689,8 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
               return;
             }
             saveProviders(merged.store);
-            // C05：保存/更新 profile 后模型列表缓存立即失效
-            clearModelListCache();
+            // C05/C09：保存/更新 profile 后模型列表缓存立即失效，并通知跨模块缓存失效桥
+            invalidateBridge('provider_save');
             json(res, 200, {
               ok: true,
               item: toPublic(merged.item),
@@ -4328,7 +4712,8 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
           }
           const next = removeProfile(loadProviders(), id);
           saveProviders(next);
-          clearModelListCache();
+          // C09：删除 profile 时清对应模型健康与缓存
+          invalidateBridge('provider_delete', undefined, { profileId: id });
           const policy = currentPolicy();
           json(res, 200, {
             ok: true,
@@ -4361,6 +4746,7 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
           }
           const next = setActive(loadProviders(), id);
           saveProviders(next);
+          invalidateBridge('provider_active');
           const policy = currentPolicy();
           const active = next.items.find((item) => item.id === next.activeId);
           const activeAllowed = active ? isProfileAuthorized(policy.channels, active.id) : false;
@@ -4402,6 +4788,7 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
             return;
           }
           saveProviders(result.store);
+          invalidateBridge('provider_fallback');
           const policy = currentPolicy();
           json(res, 200, {
             ok: true,
@@ -4431,19 +4818,23 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
         }
         const now = Date.now();
         const store = readModelHealth();
+        const currentProject = resolveProjectId();
         json(res, 200, {
           ok: true,
           checkedAt: new Date(now).toISOString(),
-          items: Object.values(store.entries).map((entry) => ({
-            profileId: entry.profileId,
-            model: entry.model,
-            status: entry.status,
-            checkedAt: entry.checkedAt,
-            until: entry.until,
-            cooling: isModelCooling(entry, now),
-            ...(entry.latencyMs === undefined ? {} : { latencyMs: entry.latencyMs }),
-            ...(entry.errorCode === undefined ? {} : { errorCode: entry.errorCode }),
-          })),
+          items: Object.values(store.entries)
+            .filter((entry) => !entry.projectId || entry.projectId === currentProject)
+            .map((entry) => ({
+              profileId: entry.profileId,
+              model: entry.model,
+              ...(entry.projectId ? { projectId: entry.projectId } : {}),
+              status: entry.status,
+              checkedAt: entry.checkedAt,
+              until: entry.until,
+              cooling: isModelCooling(entry, now),
+              ...(entry.latencyMs === undefined ? {} : { latencyMs: entry.latencyMs }),
+              ...(entry.errorCode === undefined ? {} : { errorCode: entry.errorCode }),
+            })),
         });
       },
     });
@@ -4461,12 +4852,14 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
           const body = await readJsonBody(req);
           const profileId = typeof body.profileId === 'string' ? body.profileId.trim() : '';
           const model = typeof body.model === 'string' ? body.model.trim() : '';
+          const rawProject = (body as unknown as { projectId?: unknown }).projectId;
+          const projectId = typeof rawProject === 'string' ? rawProject.trim() : '';
           if (profileId.length === 0 && model.length > 0) {
             json(res, 200, { ok: false, error: '按模型重置时也要给 profileId' });
             return;
           }
           const next = await updateModelHealth(modelHealthPath(), (store) =>
-            resetModelHealth(store, profileId || undefined, model || undefined),
+            resetModelHealth(store, profileId || undefined, model || undefined, projectId || undefined),
           );
           json(res, 200, { ok: true, remaining: Object.keys(next.entries).length });
         } catch (error) {
@@ -4532,7 +4925,14 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
             return;
           }
           const result = await fetchModels(baseURL, apiKey);
-          if (result.ok) rememberModelList(baseURL, apiKey, result.items.map((item) => item.id));
+          if (result.ok) {
+            // C09：模型列表刷新触发失效桥（保留刚写入的模型列表缓存，只清运行时 CloudCache/健康）；随后写入带项目/授权指纹的缓存
+            invalidateBridge('models_refresh', undefined, undefined, false);
+            rememberModelList(baseURL, apiKey, result.items.map((item) => item.id), {
+              projectId: resolveProjectId(),
+              providerFingerprint: policy.providerFingerprint ?? '',
+            });
+          }
           // 只回传 id 列表与推荐项；fetchModels 的结果不含 key，也没有落盘。
           json(res, 200, {
             ...(result.ok ? result : { ok: false, error: result.error }),
@@ -4726,7 +5126,7 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
           }
 
           saveProviders(nextStore);
-          clearModelListCache();
+          invalidateBridge('provider_auto');
           json(res, 200, {
             ok: true,
             item: toPublic(saved),
@@ -4764,6 +5164,9 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
         } catch {
           // 同上
         }
+      }
+      if (mountedStateDir === (injectedStateDir && injectedStateDir.trim().length > 0 ? injectedStateDir.trim() : null)) {
+        mountedStateDir = null;
       }
     },
   };

@@ -30,6 +30,8 @@ export interface EffectiveAccessPolicy {
   readonly pathDisabled: boolean;
   /** 策略版本：每次运行时开关切换递增，用于丢弃已进入但策略已变的在途结果 */
   readonly revision: number;
+  /** C09：授权/通道配置指纹（不含密钥明文） */
+  readonly providerFingerprint?: string;
   readonly channels: EffectiveChannelPolicy;
 }
 
@@ -44,6 +46,7 @@ export interface AccessPolicyInput {
   channelOwnKey: boolean;
   channelAllowedProviders: readonly string[];
   revision?: number;
+  providerFingerprint?: string;
 }
 
 export function computeAccessPolicy(input: AccessPolicyInput): EffectiveAccessPolicy {
@@ -84,6 +87,9 @@ export function computeAccessPolicy(input: AccessPolicyInput): EffectiveAccessPo
     managedLocked: input.managedLocked === true,
     pathDisabled: input.pathDisabled === true,
     revision: Number.isFinite(input.revision) ? Number(input.revision) : 0,
+    ...(typeof input.providerFingerprint === 'string' && input.providerFingerprint.length > 0
+      ? { providerFingerprint: input.providerFingerprint }
+      : {}),
     channels,
   });
 }
@@ -99,6 +105,7 @@ export function copyAccessPolicy(policy: EffectiveAccessPolicy): EffectiveAccess
     managedLocked: policy.managedLocked,
     pathDisabled: policy.pathDisabled,
     revision: policy.revision,
+    ...(policy.providerFingerprint ? { providerFingerprint: policy.providerFingerprint } : {}),
     channels: {
       cloudEnabled: channels.cloudEnabled,
       localTemplate: channels.localTemplate,

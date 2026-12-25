@@ -13,6 +13,8 @@ export type ModelHealthStatus = 'ok' | 'quota' | 'rate' | 'error';
 export interface ModelHealthEntry {
   profileId: string;
   model: string;
+  /** C09：项目作用域；旧条目可缺省（兼容两参 healthKey） */
+  projectId?: string;
   status: ModelHealthStatus;
   /** 最近一次状态时间 */
   checkedAt: string;
@@ -55,8 +57,24 @@ export function emptyModelHealth(): ModelHealthStore {
   return { version: 1, entries: {} };
 }
 
-export function healthKey(profileId: string, model: string): string {
-  return `${profileId}::${model}`;
+export function healthKey(profileId: string, model: string, projectId?: string): string {
+  const project = String(projectId ?? '').trim();
+  return project.length > 0 ? `${project}::${profileId}::${model}` : `${profileId}::${model}`;
+}
+
+/** 读取某项目/模型的健康条目；项目键优先，旧两参全局条目作为兼容回退。 */
+export function findModelHealth(
+  store: ModelHealthStore,
+  profileId: string,
+  model: string,
+  projectId?: string,
+): ModelHealthEntry | undefined {
+  const project = String(projectId ?? '').trim();
+  if (project.length > 0) {
+    const scoped = store.entries[healthKey(profileId, model, project)];
+    if (scoped) return scoped;
+  }
+  return store.entries[healthKey(profileId, model)];
 }
 
 function safeString(value: unknown, max: number): string {
@@ -81,9 +99,11 @@ function sanitizeEntry(value: unknown): ModelHealthEntry | null {
   const until = status === 'ok' ? null : parseTime(raw.until);
   if (status !== 'ok' && until === null) return null;
   const latency = Number(raw.latencyMs);
+  const projectId = safeString(raw.projectId, 32);
   return {
     profileId,
     model,
+    ...(projectId.length > 0 ? { projectId } : {}),
     status,
     checkedAt: new Date(checkedAt).toISOString(),
     until: until === null ? null : new Date(until).toISOString(),
@@ -103,7 +123,7 @@ export function loadModelHealth(file: string): ModelHealthStore {
     if (parsed && typeof parsed === 'object' && parsed.entries && typeof parsed.entries === 'object') {
       for (const value of Object.values(parsed.entries as Record<string, unknown>)) {
         const entry = sanitizeEntry(value);
-        if (entry) entries[healthKey(entry.profileId, entry.model)] = entry;
+        if (entry) entries[healthKey(entry.profileId, entry.model, entry.projectId)] = entry;
       }
     }
     return { version: 1, entries };
@@ -177,6 +197,7 @@ export function markModelHealth(
   input: {
     profileId: string;
     model: string;
+    projectId?: string;
     status: ModelHealthStatus;
     now?: number;
     latencyMs?: number;
@@ -185,9 +206,10 @@ export function markModelHealth(
 ): ModelHealthStore {
   const profileId = String(input.profileId ?? '').trim();
   const model = String(input.model ?? '').trim();
+  const projectId = String(input.projectId ?? '').trim();
   if (profileId.length === 0 || model.length === 0) return store;
   const now = Number.isFinite(input.now) ? Number(input.now) : Date.now();
-  const key = healthKey(profileId, model);
+  const key = healthKey(profileId, model, projectId);
   const existing = store.entries[key];
   const existingCooling = existing !== undefined && isModelCooling(existing, now);
 
@@ -211,6 +233,7 @@ export function markModelHealth(
   const entry: ModelHealthEntry = {
     profileId,
     model,
+    ...(projectId.length > 0 ? { projectId } : {}),
     status: input.status,
     checkedAt: new Date(now).toISOString(),
     until: ttl > 0 ? new Date(now + ttl).toISOString() : null,
@@ -226,16 +249,43 @@ export function isModelCooling(entry: ModelHealthEntry | undefined, now = Date.n
   return Number.isFinite(until) && until > now;
 }
 
-/** 重置整表，或只清一条配置/一个模型；返回新对象，方便调用方继续原子写 */
-export function resetModelHealth(store: ModelHealthStore, profileId?: string, model?: string): ModelHealthStore {
+/** 重置整表，或只清一条配置/一个模型/一个项目；返回新对象，方便调用方继续原子写 */
+export function resetModelHealth(
+  store: ModelHealthStore,
+  profileId?: string,
+  model?: string,
+  projectId?: string,
+): ModelHealthStore {
   const targetProfile = String(profileId ?? '').trim();
   const targetModel = String(model ?? '').trim();
-  if (targetProfile.length === 0) return emptyModelHealth();
+  const targetProject = projectId === undefined ? undefined : String(projectId ?? '').trim();
+  if (targetProfile.length === 0 && targetProject === undefined) return emptyModelHealth();
   const entries = { ...store.entries };
   for (const [key, entry] of Object.entries(entries)) {
-    if (entry.profileId !== targetProfile) continue;
+    if (targetProfile.length > 0 && entry.profileId !== targetProfile) continue;
     if (targetModel.length > 0 && entry.model !== targetModel) continue;
+    if (targetProject !== undefined && String(entry.projectId ?? '').trim() !== targetProject) continue;
     delete entries[key];
   }
   return { version: 1, entries };
+}
+
+/** 同步重置指定 scope 的健康条目；仅在确实删除条目时落盘（供缓存失效桥调用）。 */
+export function resetModelHealthFile(
+  file: string,
+  scope: { profileId?: string; model?: string; projectId?: string } = {},
+): ModelHealthStore {
+  if (!existsSync(file)) return emptyModelHealth();
+  const current = loadModelHealth(file);
+  const next = resetModelHealth(current, scope.profileId, scope.model, scope.projectId);
+  const changed =
+    Object.keys(next.entries).length !== Object.keys(current.entries).length;
+  if (changed) {
+    try {
+      saveModelHealth(file, next);
+    } catch {
+      // 诊断性重置失败不得阻断主流程
+    }
+  }
+  return next;
 }

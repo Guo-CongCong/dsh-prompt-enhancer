@@ -20,6 +20,7 @@ import { bumpIntentDistribution } from '../eval/stats.js';
 import { planConstraintNoticeDetailed } from '../core/notice.js';
 import { guardRequiredText } from '../core/input-guard.js';
 import { mountPreviewRoute, PREVIEW_ROUTE_PREFIX } from './preview-route.js';
+import { diagnosticErrorCategory, sanitizeDiagnosticText } from '../core/retention.js';
 import type { PromptEnhancerRuntime } from '../plugin.js';
 import type { EnhanceResult, ResolvedConfig } from '../types.js';
 
@@ -63,6 +64,8 @@ export interface RealHostOptions {
   log?: (line: string) => void;
   /** mount.json 输出目录；自检脚本用临时目录，生产省略 */
   probeDir?: string;
+  /** C07：诊断/统计目录；测试注入临时目录，缺省回落 probeDir 或生产 ~/.dsh/prompt-enhancer */
+  stateDir?: string;
 }
 
 /** 重试桥只依赖 webServer 的最小注册面；与 preview-route 的内部类型解耦 */
@@ -103,10 +106,12 @@ const stats = {
 
 let statsFlushPending = false;
 let statsFlushTimer: ReturnType<typeof setImmediate> | null = null;
+/** C07：诊断目录覆盖；生产省略时回落 ~/.dsh/prompt-enhancer，测试注入临时目录 */
+let statsDirOverride: string | null = null;
 
 function writeStatsNow(): void {
   try {
-    const dir = join(homedir(), '.dsh', 'prompt-enhancer');
+    const dir = statsDirOverride ?? join(homedir(), '.dsh', 'prompt-enhancer');
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, 'stats.json'), JSON.stringify(stats, null, 2), 'utf8');
   } catch {
@@ -371,7 +376,15 @@ export function mountRealHost(options: RealHostOptions): RealHostReport {
     reasons: [],
   };
   const disposers: Array<() => void> = [];
-  const probeDir = options.probeDir ?? join(homedir(), '.dsh', 'prompt-enhancer');
+  const envStateDir =
+    process.env.DSH_PROMPT_ENHANCER_STATE_DIR && process.env.DSH_PROMPT_ENHANCER_STATE_DIR.trim().length > 0
+      ? process.env.DSH_PROMPT_ENHANCER_STATE_DIR.trim()
+      : null;
+  const stateDir = options.stateDir ?? options.probeDir ?? envStateDir ?? null;
+  statsDirOverride = stateDir;
+  const probeDir = options.probeDir ?? options.stateDir ?? envStateDir ?? join(homedir(), '.dsh', 'prompt-enhancer');
+  // C07：当前观测到的宿主 sessionId；供 /state 与 /session/trace 绑定，不落盘
+  let currentHostSessionId: string | undefined;
   let previewMounted = false;
   let previewReason = '';
   let lastPreviewFailure = '';
@@ -397,7 +410,7 @@ export function mountRealHost(options: RealHostOptions): RealHostReport {
             pid: process.pid,
             command: report.command,
             preStep: report.preStep,
-            reasons: report.reasons,
+            reasons: report.reasons.map((reason) => sanitizeDiagnosticText(reason)),
             interactionMode: config.values.interactionMode,
             style: config.values.style,
             tier: config.values.defaultTier,
@@ -551,10 +564,10 @@ export function mountRealHost(options: RealHostOptions): RealHostReport {
         commandTimer = null;
       }
       return true;
-    } catch (error) {
-      report.reasons.push(`command: ${(error as Error)?.message ?? 'register failed'}`);
-      return false;
-    }
+    } catch {
+        report.reasons.push('command: register_failed');
+        return false;
+      }
   };
 
   if (!tryRegisterCommand()) {
@@ -584,6 +597,19 @@ export function mountRealHost(options: RealHostOptions): RealHostReport {
   const buckets = createSessionBuckets();
   let expectAdmitted = false;
   const onEventForInject = read(() => ctx.on);
+
+  /** C07/A-67：观测宿主 sessionId（payload/message/agent，缺省 fallback），更新无痕自动延伸。 */
+  const observeHostSession = (hint: string | undefined): string => {
+    const observed =
+      typeof hint === 'string' && hint.trim().length > 0 ? hint.trim() : buckets.fallbackSessionId;
+    currentHostSessionId = observed;
+    try {
+      runtime.observeHostSessionId(observed, buckets.fallbackSessionId);
+    } catch {
+      // fail-open：无痕登记失败不影响宿主
+    }
+    return observed;
+  };
 
   /** 分桶计数：每次未注入都留一个可统计的原因（只更新内存，异步落盘） */
   const bumpInjectSkip = (reason: string): void => {
@@ -630,6 +656,8 @@ export function mountRealHost(options: RealHostOptions): RealHostReport {
             if (config.values.interactionMode !== 'inject') return;
             const agent = payload?.agent;
             const message = payload?.message;
+            // A-67：在策略拒绝前先观测宿主 sessionId（仅无痕登记，不读正文）
+            observeHostSession(sessionHint(payload) ?? sessionHint(agent) ?? sessionHint(message));
             if (!agent || typeof agent.inject !== 'function') return;
             // 1) inject 模式下实时策略：拒绝先于抽取/notice/去重/计数消费，只记原因类别
             const policy = runtime.effectivePolicy();
@@ -648,15 +676,17 @@ export function mountRealHost(options: RealHostOptions): RealHostReport {
               return;
             }
             const sessionKey = agentScopeKey(buckets, payload, agent, message);
+            // C07：trace 会话不读不消费消息/内容去重表
+            const injectTraced = runtime.isSessionTraced(sessionKey) || runtime.isSessionTraced(currentHostSessionId);
             // 3) 消息 ID 去重（同编号最多注入 1 条）
             const id = typeof message?.id === 'string' ? message.id : '';
-            if (id && hasSessionValue(buckets.injectIds, sessionKey, id)) {
+            if (!injectTraced && id && hasSessionValue(buckets.injectIds, sessionKey, id)) {
               bumpInjectSkip('duplicate_id');
               return;
             }
             // 4) 内容级去重（换编号同内容仍受控；此阶段只读不写入）
             const fingerprint = normalizeWhitespace(text).toLowerCase();
-            if (hasRecentNotice(buckets, sessionKey, fingerprint)) {
+            if (!injectTraced && hasRecentNotice(buckets, sessionKey, fingerprint)) {
               writeStats({ repeats: stats.repeats + 1, lastReason: 'inject_repeat' });
               return;
             }
@@ -678,19 +708,21 @@ export function mountRealHost(options: RealHostOptions): RealHostReport {
             );
             // 6) 注入成功后才消费消息/内容去重并更新内存统计
             agent.inject(notice);
-            if (id) addSessionValue(buckets.injectIds, sessionKey, id);
-            rememberRecentNotice(buckets, sessionKey, fingerprint);
-            expectAdmitted = true;
+            if (!injectTraced) {
+              if (id) addSessionValue(buckets.injectIds, sessionKey, id);
+              rememberRecentNotice(buckets, sessionKey, fingerprint);
+              expectAdmitted = true;
+            }
             writeStats({ injected: stats.injected + 1, lastReason: `inject:${plan.tier}` });
           } catch (error) {
-            // fail-open：注入失败就当没注入，不影响用户提交
-            writeStats({ lastReason: `inject_failed:${(error as Error)?.message ?? 'unknown'}` });
+            // fail-open：只记分类，不把 message/路径/正文写进诊断
+            writeStats({ lastReason: `inject_failed:${diagnosticErrorCategory(error)}` });
           }
         },
       );
       if (typeof dispose === 'function') disposers.push(dispose as () => void);
-    } catch (error) {
-      report.reasons.push(`inject: ${(error as Error)?.message ?? 'on failed'}`);
+    } catch {
+      report.reasons.push('inject: register_failed');
     }
   }
 
@@ -707,6 +739,17 @@ export function mountRealHost(options: RealHostOptions): RealHostReport {
         const decision = (await next()) as { kind?: string; messages?: readonly MessageLike[] } | undefined;
         try {
           stats.steps += 1;
+          // A-67：先从宿主 payload/message/agent 观测 sessionId，缺省 fallback；无痕自动延伸与后续 submit 共用此键。
+          const decisionMessages = Array.isArray(decision?.messages) ? decision.messages : [];
+          const observedMessageHint = decisionMessages
+            .map((item) => sessionHint(item))
+            .find((item) => item !== undefined);
+          const observedSessionHint =
+            sessionHint(payload) ??
+            sessionHint(payload?.session) ??
+            sessionHint(payload?.agent) ??
+            observedMessageHint;
+          const sessionId = observeHostSession(observedSessionHint);
           const policy = runtime.effectivePolicy();
           const mode = config.values.interactionMode;
           if (mode === 'inject') {
@@ -742,14 +785,7 @@ export function mountRealHost(options: RealHostOptions): RealHostReport {
           const messages = Array.isArray(decision.messages) ? decision.messages : [];
           if (messages.length === 0) return decision;
 
-          // C06：会话标识取宿主 payload/message/agent，缺省用本次挂载实例的回退键
-          const messageHint = messages.map((item) => sessionHint(item)).find((item) => item !== undefined);
-          const sessionId =
-            sessionHint(payload) ??
-            sessionHint(payload?.session) ??
-            sessionHint(payload?.agent) ??
-            messageHint ??
-            buckets.fallbackSessionId;
+          // C06/A-67：sessionId 已在上方从宿主 payload/message/agent 观测（缺省 fallback），此处直接复用
           let changed = false;
           const nextMessages: MessageLike[] = [];
           for (const message of messages) {
@@ -771,7 +807,9 @@ export function mountRealHost(options: RealHostOptions): RealHostReport {
               continue;
             }
             const key = message.id ?? `${payload?.turn ?? 0}:${payload?.step ?? 0}:${compact.slice(0, 64)}`;
-            if (hasSessionValue(buckets.preStepIds, sessionId, key)) {
+            // C07：trace 会话不读不消费 pre-step 去重表
+            const preStepTraced = runtime.isSessionTraced(sessionId);
+            if (!preStepTraced && hasSessionValue(buckets.preStepIds, sessionId, key)) {
               nextMessages.push(message);
               continue;
             }
@@ -792,7 +830,7 @@ export function mountRealHost(options: RealHostOptions): RealHostReport {
               nextMessages.push(message);
               continue;
             }
-            addSessionValue(buckets.preStepIds, sessionId, key);
+            if (!preStepTraced) addSessionValue(buckets.preStepIds, sessionId, key);
             if (enhanced === text) {
               nextMessages.push(message);
               continue;
@@ -807,17 +845,18 @@ export function mountRealHost(options: RealHostOptions): RealHostReport {
           writeStats({ rewritten: stats.rewritten + 1, lastReason: 'ok' });
           return { ...decision, messages: nextMessages };
         } catch (error) {
-          // fail-open：预处理失败就按原决策继续
-          writeStats({ skipped: stats.skipped + 1, lastReason: `error:${(error as Error)?.message ?? 'unknown'}` });
-          log(`[prompt-enhancer] pre-step 已跳过：${(error as Error)?.message ?? 'unknown'}`);
+          // fail-open：预处理失败就按原决策继续；诊断只留分类/脱敏文本
+          const category = diagnosticErrorCategory(error);
+          writeStats({ skipped: stats.skipped + 1, lastReason: `error:${category}` });
+          log(`[prompt-enhancer] pre-step 已跳过：${sanitizeDiagnosticText(category)}`);
           return decision;
         }
       };
       const dispose = onEvent.call(ctx, 'agent/pre-step', listener);
       if (typeof dispose === 'function') disposers.push(dispose as () => void);
       report.preStep = true;
-    } catch (error) {
-      report.reasons.push(`preStep: ${(error as Error)?.message ?? 'on failed'}`);
+    } catch {
+      report.reasons.push('preStep: register_failed');
     }
   } else {
     report.reasons.push('preStep: ctx.on 不可用');
@@ -861,6 +900,15 @@ export function mountRealHost(options: RealHostOptions): RealHostReport {
       config,
       version: buildFingerprint().version,
       policy: () => runtime.effectivePolicy(),
+      stateDir: options.stateDir ?? runtime.stateDir,
+      probeDir,
+      trace: runtime.traceRegistry,
+      hostSessionId: () => currentHostSessionId,
+      getHostSessionId: () => currentHostSessionId,
+      fallbackHostSessionId: () => buckets.fallbackSessionId,
+      projectId: runtime.projectId,
+      cwd: runtime.cwd,
+      invalidateCaches: (reason, scope) => runtime.invalidateCaches(reason, scope),
       onAccessDenied: (entry, policy) => runtime.logAccessDenied(entry, policy),
       onInputBlocked: (entry, issue) =>
         log(`[prompt-enhancer] input blocked entry=${entry} field=${issue.field} reason=${issue.code}`),

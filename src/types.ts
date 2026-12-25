@@ -144,6 +144,9 @@ export interface PolicyFlags {
   projectDisabled: boolean;
   sensitiveHit: boolean;
   subagent: boolean;
+  /** C09：访问策略 revision 与当前 provider/授权指纹，用于缓存失效兜底 */
+  revision?: number;
+  providerFingerprint?: string;
 }
 
 /** 增强请求对象 */
@@ -158,6 +161,14 @@ export interface EnhanceRequest {
   /** 用户是否确认把上下文标签用于本次增强 */
   contextApproved?: boolean;
   policy: PolicyFlags;
+  /** C09：项目作用域（规范化 cwd 的 sha256 前 16 位） */
+  projectId?: string;
+  /** C09：当前 provider 激活态/回退链/授权指纹（已脱敏摘要） */
+  providerFingerprint?: string;
+  /** C07：无痕会话不读不写缓存，也不做幂等去重 */
+  trace?: boolean;
+  /** C07：persistence.enabled；false 时不读写 CloudCache 与幂等表 */
+  persistenceAllowed?: boolean;
 }
 
 /** 增强结果对象 */
@@ -185,6 +196,9 @@ export interface EnhanceResult {
   field?: string;
   max?: number;
   actual?: number;
+  /** C07：结果落盘状态与失败类别（不截断、不伪装成功） */
+  persisted?: boolean;
+  persistError?: string;
 }
 
 /** 混合策略的运行指标，面板可读、审计不落 */

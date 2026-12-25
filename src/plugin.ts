@@ -66,6 +66,7 @@ import {
   validateSubmitInput,
   type InputGuardIssue,
 } from './core/input-guard.js';
+import { SessionTraceRegistry, diagnosticErrorCategory, projectIdForCwd } from './core/retention.js';
 
 const SYSTEM_PROMPT_SECTION = [
   '【提示词增强器已启用】用户消息可能包含【任务】【交付要求】【约束】等结构，',
@@ -119,6 +120,10 @@ export class PromptEnhancerRuntime {
   readonly config: ResolvedConfig;
   readonly cwd: string;
   readonly profile: 'web' | 'headless';
+  /** C07/C09：状态目录、项目 ID 与共享的无痕内存登记表 */
+  readonly stateDir: string;
+  readonly projectId: string;
+  readonly traceRegistry = new SessionTraceRegistry();
 
   private readonly clock: Clock;
   private readonly budgets?: Partial<Budgets>;
@@ -174,6 +179,8 @@ export class PromptEnhancerRuntime {
     this.bindAbstractHost = options.bindAbstractHost ?? true;
 
     const stateDir = options.stateDir ?? join(homedir(), '.dsh', 'prompt-enhancer');
+    this.stateDir = stateDir;
+    this.projectId = projectIdForCwd(this.cwd);
     this.idem = new IdempotencyStore({
       enabled: this.config.values.persistenceEnabled,
       path: this.config.values.persistencePath ?? join(stateDir, 'idempotency.json'),
@@ -240,6 +247,19 @@ export class PromptEnhancerRuntime {
     return probeCapabilities(this.ctx, this.binding);
   }
 
+  /** C09：授权/通道配置指纹（不含密钥明文），参与策略变化检测与缓存键兜底 */
+  providerFingerprint(): string {
+    return [
+      'host',
+      this.config.values.cloudModel,
+      this.config.values.cloudSlotsModel,
+      this.config.values.cloudRewriteModel,
+      this.config.values.channelHostModel ? '1' : '0',
+      this.config.values.channelOwnKey ? '1' : '0',
+      this.config.values.channelAllowedProviders.join(','),
+    ].join('|');
+  }
+
   /** C01 统一只读入口策略：所有入口都以本快照为准，不各自读开关。 */
   effectivePolicy(): EffectiveAccessPolicy {
     return computeAccessPolicy({
@@ -253,6 +273,7 @@ export class PromptEnhancerRuntime {
       channelOwnKey: this.config.values.channelOwnKey,
       channelAllowedProviders: this.config.values.channelAllowedProviders,
       revision: this.policyRevision,
+      providerFingerprint: this.providerFingerprint(),
     });
   }
 
@@ -262,6 +283,53 @@ export class PromptEnhancerRuntime {
     return () => {
       this.policyListeners.delete(listener);
     };
+  }
+
+  /** C07：当前会话是否处于无痕状态（宿主 sessionId 或窗口 ID）。 */
+  isSessionTraced(sessionId?: string): boolean {
+    return this.traceRegistry.isTraced(sessionId);
+  }
+
+  /** C07/A-67：real-host 观测到宿主 sessionId 时更新并处理单窗口自动延伸。 */
+  observeHostSessionId(sessionId: string, fallbackSessionId?: string) {
+    return this.traceRegistry.observeHostSessionId(sessionId, fallbackSessionId);
+  }
+
+  /** C07：/session/trace 内存登记入口。 */
+  setSessionTrace(input: {
+    sessionId: string;
+    trace: boolean;
+    hostSessionId?: string;
+    currentHostSessionId?: string;
+  }) {
+    return this.traceRegistry.setTrace(input);
+  }
+
+  /** C09/A-67：缓存失效桥：清 CloudCache（全量或按 scope）并递增代际。 */
+  invalidateCaches(
+    _reason: string,
+    scope?: { sessionId?: string; projectId?: string },
+  ): { epoch: number; cleared: number } {
+    const hasScope =
+      Boolean(scope) &&
+      (scope?.sessionId !== undefined || scope?.projectId !== undefined) &&
+      (String(scope?.sessionId ?? '').trim().length > 0 || String(scope?.projectId ?? '').trim().length > 0);
+    let cleared = 0;
+    if (hasScope) {
+      cleared = this.cache.clearScope({
+        ...(scope?.sessionId !== undefined ? { sessionId: scope.sessionId } : {}),
+        ...(scope?.projectId !== undefined ? { projectId: scope.projectId } : {}),
+      });
+    } else {
+      cleared = this.cache.stats().size;
+      this.cache.clear();
+    }
+    return { epoch: this.cache.epoch, cleared };
+  }
+
+  /** CloudCache 当前失效代际（测试与诊断只读）。 */
+  get cacheEpoch(): number {
+    return this.cache.epoch;
   }
 
   /** C06：真实宿主注册按会话清理钩子（去重/recentNotices），closeSession 时统一调用。 */
@@ -278,7 +346,9 @@ export class PromptEnhancerRuntime {
       snapshots: this.store.clearSession(sessionId),
       previews: this.previews.delete(sessionId) ? 1 : 0,
       idempotency: this.idem.clearSession(sessionId),
+      trace: this.traceRegistry.clearSession(sessionId),
     };
+    this.invalidateCaches('session_close', { sessionId, projectId: this.projectId });
     for (const listener of [...this.sessionCleanupListeners]) {
       try {
         const result = listener(sessionId);
@@ -330,7 +400,10 @@ export class PromptEnhancerRuntime {
         return;
       }
     }
-    if (this.enabledOverride !== enabled) this.policyRevision += 1;
+    if (this.enabledOverride !== enabled) {
+      this.policyRevision += 1;
+      this.invalidateCaches('policy_change');
+    }
     this.enabledOverride = enabled;
     this.logger?.info?.(`[prompt-enhancer] switch -> ${enabled ? 'on' : 'off'}`);
     this.notifyPolicyChange();
@@ -353,6 +426,19 @@ export class PromptEnhancerRuntime {
       (this.config.values.interactionMode === 'auto' || (!modeExplicit && !this.canPreview()));
     this.lastSessionId = sessionId;
     const startPolicy = this.effectivePolicy();
+    // C07：无痕会话；persistence.enabled=false 同时停用 store/preview/idempotency/缓存
+    const traced = this.traceRegistry.isTraced(sessionId);
+    const persistenceEnabled = this.config.values.persistenceEnabled;
+    const persistAllowed = persistenceEnabled && !traced;
+    const providerFingerprint = [
+      'host',
+      this.config.values.cloudModel,
+      this.config.values.cloudSlotsModel,
+      this.config.values.cloudRewriteModel,
+      this.config.values.channelHostModel ? '1' : '0',
+      this.config.values.channelOwnKey ? '1' : '0',
+      this.config.values.channelAllowedProviders.join(','),
+    ].join('|');
 
     const deniedOutcome = (policy: EffectiveAccessPolicy): SubmitOutcome => {
       // C01：策略硬拒绝不写 store/history/idem，也不更新正文；只留结果对象供面板解释
@@ -366,7 +452,7 @@ export class PromptEnhancerRuntime {
         durationMs: 0,
         reasonCode: 'disabled',
       };
-      this.lastResultValue = result;
+      this.lastResultValue = traced ? undefined : result;
       this.logAccessDenied('submit', policy);
       return { text, result, applied: false };
     };
@@ -421,21 +507,23 @@ export class PromptEnhancerRuntime {
         durationMs: 0,
         reasonCode: reason,
       };
-      this.lastResultValue = result;
-      this.store.record({
-        sessionId,
-        turnId,
-        tier,
-        status: 'skipped',
-        originalText: text,
-        enhancedText: null,
-        changes: [],
-        placeholders: [],
-        guard: { ...NEUTRAL_GUARD },
-        createdAt: this.clock.now(),
-        reverted: false,
-        reasonCode: reason,
-      });
+      this.lastResultValue = traced ? undefined : result;
+      if (persistAllowed) {
+        this.store.record({
+          sessionId,
+          turnId,
+          tier,
+          status: 'skipped',
+          originalText: text,
+          enhancedText: null,
+          changes: [],
+          placeholders: [],
+          guard: { ...NEUTRAL_GUARD },
+          createdAt: this.clock.now(),
+          reverted: false,
+          reasonCode: reason,
+        });
+      }
       return { text, result, applied: false };
     };
 
@@ -456,8 +544,8 @@ export class PromptEnhancerRuntime {
 
       this.ensureBound();
 
-      const key = IdempotencyStore.key(sessionId, turnId, text);
-      if (this.idem.has(key)) return skipped('duplicate');
+      const key = persistAllowed ? IdempotencyStore.key(sessionId, turnId, text) : '';
+      if (persistAllowed && key && this.idem.has(key)) return skipped('duplicate');
 
       const request: EnhanceRequest = {
         requestId: `req-${shortHash(`${sessionId}:${turnId}:${this.clock.now()}`, 12)}`,
@@ -467,12 +555,18 @@ export class PromptEnhancerRuntime {
         tier,
         contextApproved: Boolean(input.contextApproved),
         context,
+        projectId: this.projectId,
+        providerFingerprint,
+        trace: traced,
+        persistenceAllowed: persistAllowed,
         policy: {
           // C04：宿主模型推理必须显式 channel.hostModel，再叠加既有敏感/路由门控
           cloudAllowed: startPolicy.channels.hostModel,
           projectDisabled: this.isPathDisabled(),
           sensitiveHit: false,
           subagent: input.origin === 'subagent',
+          revision: startPolicy.revision,
+          providerFingerprint,
         },
       };
 
@@ -498,18 +592,20 @@ export class PromptEnhancerRuntime {
 
       if (result.status === 'success' && result.enhancedText && result.enhancedText.trim().length > 0) {
         if (shouldApply) {
-          this.previews.delete(sessionId);
-          this.lastResultValue = result;
+          if (persistAllowed) this.previews.delete(sessionId);
+          if (!traced) this.lastResultValue = result;
+          else this.lastResultValue = undefined;
           this.afterResult(request, result);
-          this.idem.add(key);
+          if (persistAllowed && key) this.idem.add(key);
           return { text: result.enhancedText, result, applied: true };
         }
         // 预览模式：先出提案，不改写本轮文本；确认后再由宿主提交
-        this.storePreview(request, result);
+        if (persistAllowed) this.storePreview(request, result);
         result = { ...result, status: 'preview' };
       }
 
-      this.lastResultValue = result;
+      if (!traced) this.lastResultValue = result;
+      else this.lastResultValue = undefined;
       this.afterResult(request, result);
       return { text, result, applied: false };
     } catch {
@@ -523,8 +619,10 @@ export class PromptEnhancerRuntime {
         durationMs: 0,
         reasonCode: 'internal_error',
       };
-      this.lastResultValue = result;
-      this.audit.record({ sessionId, tier, status: result.status, durationMs: 0, changeCount: 0 });
+      this.lastResultValue = traced ? undefined : result;
+      if (!traced) {
+        this.audit.record({ sessionId, tier, status: result.status, durationMs: 0, changeCount: 0 });
+      }
       return { text, result, applied: false };
     }
   }
@@ -753,8 +851,11 @@ export class PromptEnhancerRuntime {
 
   private afterResult(request: EnhanceRequest, result: EnhanceResult): void {
     this.recordMetrics(result);
+    const traced = request.trace === true || this.traceRegistry.isTraced(request.sessionId);
+    // C07：persistence=false 下 audit 仍由 telemetry.enabled 控制；无痕会话一律不写 audit。
     const auditable =
-      result.status === 'success' || result.status === 'preview' || result.status === 'degraded' || result.status === 'failed';
+      !traced &&
+      (result.status === 'success' || result.status === 'preview' || result.status === 'degraded' || result.status === 'failed');
     const record = auditable
       ? this.audit.record({
           sessionId: request.sessionId,
@@ -764,6 +865,24 @@ export class PromptEnhancerRuntime {
           changeCount: result.changes.length,
         })
       : null;
+
+    const persistAllowed = this.config.values.persistenceEnabled && !traced;
+    if (!persistAllowed) {
+      if (this.profile === 'headless') {
+        this.stdout(
+          JSON.stringify({
+            event: 'prompt_enhance',
+            session: record?.sessionHash ?? null,
+            tier: result.appliedTier,
+            status: result.status,
+            ms: result.durationMs,
+            changes: result.changes.length,
+            reason: result.reasonCode ?? null,
+          }),
+        );
+      }
+      return;
+    }
 
     if ((result.status === 'success' || result.status === 'preview') && result.enhancedText) {
       this.store.record({
@@ -923,7 +1042,9 @@ export class PromptEnhancerRuntime {
     if (!proposal || proposal.status !== 'pending') return undefined;
     proposal.status = 'accepted';
     this.metrics.previewAccepted += 1;
-    this.idem.add(IdempotencyStore.key(proposal.sessionId, proposal.turnId, proposal.originalText));
+    if (this.config.values.persistenceEnabled && !this.traceRegistry.isTraced(proposal.sessionId)) {
+      this.idem.add(IdempotencyStore.key(proposal.sessionId, proposal.turnId, proposal.originalText));
+    }
     return proposal;
   }
 
@@ -984,7 +1105,8 @@ export class PromptEnhancerRuntime {
     this.extras = [];
     this.store.clear();
     this.previews.clear();
-    this.cache.clear();
+    this.traceRegistry.clearAll();
+    this.invalidateCaches('dispose');
   }
 
   private isPathDisabled(): boolean {
@@ -1118,19 +1240,31 @@ export function apply(ctx: HostContext, config: PromptEnhancerConfig = {}): Prom
       logger: resolveService<Logger>(host, 'logger'),
     });
     // 真实宿主的服务（ctx.commands / ctx.on）不在抽象契约里，单独挂载
+    const mountStarted = Date.now();
     try {
       const report = mountRealHost({
         ctx: ctx as unknown as RealHostContextLike,
         runtime,
         config: runtime.resolvedConfig,
+        stateDir: runtime.stateDir,
+        probeDir: runtime.stateDir,
       });
       runtime.noteHostReport(report);
     } catch (error) {
-      // 真实宿主挂载失败不影响抽象契约路径；调试时落盘便于排查
+      // C07：真实宿主挂载失败不影响抽象契约路径；诊断只留分类与耗时，不含 message/stack/路径。
       try {
+        mkdirSync(runtime.stateDir, { recursive: true });
         writeFileSync(
-          join(homedir(), '.dsh', 'prompt-enhancer', 'real-host-error.json'),
-          JSON.stringify({ at: new Date().toISOString(), message: (error as Error)?.message, stack: (error as Error)?.stack }, null, 2),
+          join(runtime.stateDir, 'real-host-error.json'),
+          JSON.stringify(
+            {
+              at: new Date().toISOString(),
+              category: `real_host_mount_failed:${diagnosticErrorCategory(error)}`,
+              durationMs: Math.max(0, Date.now() - mountStarted),
+            },
+            null,
+            2,
+          ),
           'utf8',
         );
       } catch {
@@ -1141,11 +1275,22 @@ export function apply(ctx: HostContext, config: PromptEnhancerConfig = {}): Prom
   } catch (error) {
     if (process.env.DSH_PROMPT_ENHANCER_DEBUG === '1') {
       try {
-        const dir = join(homedir(), '.dsh', 'prompt-enhancer');
+        const dir =
+          process.env.DSH_PROMPT_ENHANCER_STATE_DIR && process.env.DSH_PROMPT_ENHANCER_STATE_DIR.trim().length > 0
+            ? process.env.DSH_PROMPT_ENHANCER_STATE_DIR.trim()
+            : join(homedir(), '.dsh', 'prompt-enhancer');
         mkdirSync(dir, { recursive: true });
         writeFileSync(
           join(dir, 'apply-error.json'),
-          JSON.stringify({ at: new Date().toISOString(), message: (error as Error)?.message, stack: (error as Error)?.stack }, null, 2),
+          JSON.stringify(
+            {
+              at: new Date().toISOString(),
+              category: `apply_failed:${diagnosticErrorCategory(error)}`,
+              durationMs: 0,
+            },
+            null,
+            2,
+          ),
           'utf8',
         );
       } catch {

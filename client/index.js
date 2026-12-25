@@ -40,6 +40,10 @@ window.__ModuleLoader__.load({
     const SOURCE_MAX_H = 480;
     const SOURCE_DEFAULT_H = 84;
     const FILTER_THRESHOLD = 4;
+    // C07：窗口 privacy/trace 开关仅存进程内存；不随卸载持久化。
+    const WINDOW_TRACE = { enabled: false };
+    const RETENTION_NOTICE_KEY = 'pe.retentionNoticeSeen';
+    const REWRITE_VERSION_PREFIX = 'pe.rewriteVersions.';
 
     function sourceHeightMax() {
       const viewport = typeof window !== 'undefined' && Number.isFinite(window.innerHeight) ? window.innerHeight : 900;
@@ -576,7 +580,18 @@ window.__ModuleLoader__.load({
       resultRestoreBody: '将把 {time} 的结果恢复到面板，聊天框不会改变；撤销只在当前会话有效。',
       resultRestored: '已恢复 {time} 的结果 · 撤销仅在本次会话有效',
       historyResultTag: '历史结果 · {time}',
-      resultTruncated: '正文超过 16KB，已截断。',
+      resultTruncated: '旧记录正文超过 16KB，已截断。',
+      resultTooLargeUnsaved: '结果超过 16KB，未保存（未截断）',
+      traceEnable: '开启隐私模式',
+      traceDisable: '关闭隐私模式',
+      traceOn: '本窗口隐私模式已开启',
+      traceOff: '本窗口隐私模式已关闭',
+      traceHostBound: '已绑定宿主会话（hostBound）',
+      traceHostUnbound: '仅本窗口，未绑定宿主会话',
+      traceToggleFailed: '隐私模式切换失败，请稍后重试',
+      retentionTitle: '本机留存与清除说明',
+      retentionConfirm: '我已了解',
+      retentionClearTitle: '清除方式',
       resultsHint: '结果保存在本机 ~/.dsh/prompt-enhancer/results.jsonl，最多 50 条，每条上限 16KB；清空只删这个文件。',
       clearResults: '清空记录',
       clearResultsConfirmTitle: '清空全部改写结果？',
@@ -1021,7 +1036,18 @@ window.__ModuleLoader__.load({
       resultRestoreBody: 'The {time} result will replace the panel content. The composer is unchanged; undo lasts only this session.',
       resultRestored: 'Restored the {time} result · undo lasts only this session',
       historyResultTag: 'Saved result · {time}',
-      resultTruncated: 'The body exceeds 16KB and was truncated.',
+      resultTruncated: 'Old record body exceeded 16KB and was truncated.',
+      resultTooLargeUnsaved: 'Result exceeds 16KB and was not saved (not truncated)',
+      traceEnable: 'Enable private mode',
+      traceDisable: 'Disable private mode',
+      traceOn: 'Private mode is on for this window',
+      traceOff: 'Private mode is off for this window',
+      traceHostBound: 'Bound to host session (hostBound)',
+      traceHostUnbound: 'This window only; host session not bound',
+      traceToggleFailed: 'Could not toggle private mode. Try again.',
+      retentionTitle: 'Local retention and clearing notice',
+      retentionConfirm: 'Got it',
+      retentionClearTitle: 'How to clear',
       resultsHint: 'Results are stored locally at ~/.dsh/prompt-enhancer/results.jsonl (max 50, 16KB each). Clearing removes only this file.',
       clearResults: 'Clear results',
       clearResultsConfirmTitle: 'Clear all rewrite results?',
@@ -4826,12 +4852,18 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
       return renderBlocks(text, keyPrefix || 'rich', todoLabels);
     }
 
-    const REWRITE_VERSION_KEY = 'pe.rewriteVersions';
+    /** C09：改写版本按 projectId 命名空间存；旧全局键 pe.rewriteVersions 不再读取；trace/关闭持久化不读写 */
+    function rewriteVersionKey(projectId) {
+      const id = String(projectId || '').trim();
+      return id.length > 0 ? `${REWRITE_VERSION_PREFIX}${id}` : '';
+    }
 
-    /** 改写版本：只存文本与来源，最多 5 条；localStorage 不可用时静默退化为内存 */
-    function readRewriteVersions() {
+    function readRewriteVersions(projectId, trace, persistenceAllowed) {
+      if (trace === true || persistenceAllowed === false) return [];
+      const key = rewriteVersionKey(projectId);
+      if (key.length === 0) return [];
       try {
-        const parsed = JSON.parse(window.localStorage.getItem(REWRITE_VERSION_KEY) || '[]');
+        const parsed = JSON.parse(window.localStorage.getItem(key) || '[]');
         if (!Array.isArray(parsed)) return [];
         return parsed
           .filter((item) => item && typeof item.text === 'string' && item.text.length > 0)
@@ -4841,9 +4873,12 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
       }
     }
 
-    function writeRewriteVersions(list) {
+    function writeRewriteVersions(projectId, list, trace, persistenceAllowed) {
+      if (trace === true || persistenceAllowed === false) return;
+      const key = rewriteVersionKey(projectId);
+      if (key.length === 0) return;
       try {
-        window.localStorage.setItem(REWRITE_VERSION_KEY, JSON.stringify(list.slice(0, 5)));
+        window.localStorage.setItem(key, JSON.stringify(list.slice(0, 5)));
       } catch {
         // 隐私模式 / 配额满：只在本次会话里保留
       }
@@ -5076,6 +5111,22 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           if (typeof window === 'undefined') return undefined;
           const closeWindowSession = () => {
             try {
+              // C07：pagehide/beforeunload 同时释放本窗口 trace 登记与临时版本；只清内存，不写 localStorage
+              windowTraceRef.current = false;
+              WINDOW_TRACE.enabled = false;
+              try {
+                setVersions([]);
+              } catch {
+                // 卸载阶段忽略 React 状态更新
+              }
+              const traceBody = { sessionId: WINDOW_SESSION_ID, trace: false };
+              if (hostSessionIdRef.current) traceBody.hostSessionId = hostSessionIdRef.current;
+              fetch(`${API}/session/trace`, {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify(traceBody),
+                keepalive: true,
+              }).catch(() => {});
               fetch(`${API}/session/close`, {
                 method: 'POST',
                 headers: { 'content-type': 'application/json' },
@@ -5109,7 +5160,22 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         const [toastAction, setToastAction] = React.useState(null);
         const [showOriginal, setShowOriginal] = React.useState(false);
         const [rawOpen, setRawOpen] = React.useState(false);
-        const [versions, setVersions] = React.useState(() => readRewriteVersions());
+        const [versions, setVersions] = React.useState([]);
+        // C07/C09：项目作用域、持久化开关、窗口 trace（仅内存）与首次使用留存说明标记
+        const projectIdRef = React.useRef('');
+        const persistenceAllowedRef = React.useRef(true);
+        const windowTraceRef = React.useRef(false);
+        const hostSessionIdRef = React.useRef(null);
+        const [traceOn, setTraceOn] = React.useState(false);
+        const [traceHostBound, setTraceHostBound] = React.useState(false);
+        const [retentionInfo, setRetentionInfo] = React.useState(null);
+        const [retentionSeen, setRetentionSeen] = React.useState(() => {
+          try {
+            return window.localStorage.getItem(RETENTION_NOTICE_KEY) === '1';
+          } catch {
+            return false;
+          }
+        });
         const [refineDraft, setRefineDraft] = React.useState('');
         const [refineSource, setRefineSource] = React.useState('');
         const [reviewOpen, setReviewOpen] = React.useState(false);
@@ -5199,7 +5265,8 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
 
         const loadState = React.useCallback((titlebar) => {
           const suffix = typeof titlebar === 'number' ? `&titlebar=${titlebar}` : '';
-          return fetch(`${API}/state?source=client${suffix}`, { headers: { accept: 'application/json' } })
+          const projectParam = projectIdRef.current ? `&projectId=${encodeURIComponent(projectIdRef.current)}` : '';
+          return fetch(`${API}/state?source=client&sessionId=${encodeURIComponent(WINDOW_SESSION_ID)}${projectParam}${suffix}`, { headers: { accept: 'application/json' } })
             .then((response) => {
               if (!response.ok) {
                 // 只有「路由不存在」才代表挂载失败；网络抖动仍走既有错误态
@@ -5210,6 +5277,27 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
             })
             .then((value) => {
               if (value && value.ok) {
+                const nextProject = typeof value.projectId === 'string' ? value.projectId.trim() : '';
+                const prevProject = projectIdRef.current;
+                const persistenceEnabled = value.persistenceEnabled !== false;
+                persistenceAllowedRef.current = persistenceEnabled;
+                const traceState = value.trace && typeof value.trace === 'object' ? value.trace : null;
+                const traceEnabled = Boolean(traceState && traceState.enabled);
+                windowTraceRef.current = traceEnabled;
+                WINDOW_TRACE.enabled = traceEnabled;
+                setTraceOn(traceEnabled);
+                setTraceHostBound(Boolean(traceState && traceState.hostBound));
+                hostSessionIdRef.current = typeof value.hostSessionId === 'string' && value.hostSessionId ? value.hostSessionId : null;
+                if (nextProject.length > 0 && nextProject !== prevProject) {
+                  projectIdRef.current = nextProject;
+                  setVersions(
+                    traceEnabled || !persistenceEnabled
+                      ? []
+                      : readRewriteVersions(nextProject, traceEnabled, persistenceEnabled),
+                  );
+                } else if (traceEnabled || !persistenceEnabled) {
+                  setVersions([]);
+                }
                 setRuntime(value);
                 setRuntimeAt(Date.now());
                 setApiReady(true);
@@ -5238,9 +5326,16 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         }, [loadState]);
 
         const loadHistory = React.useCallback(() => {
-          fetch(`${API}/history`, { headers: { accept: 'application/json' } })
+          // C07：trace 或关闭持久化时不读历史（不复用旧内容）
+          if (windowTraceRef.current || persistenceAllowedRef.current === false) {
+            setHistory([]);
+            return Promise.resolve();
+          }
+          const projectParam = projectIdRef.current ? `&projectId=${encodeURIComponent(projectIdRef.current)}` : '';
+          return fetch(`${API}/history?sessionId=${encodeURIComponent(WINDOW_SESSION_ID)}${projectParam}`, { headers: { accept: 'application/json' } })
             .then((response) => response.json())
             .then((value) => {
+              if (windowTraceRef.current) return;
               if (value && value.ok) setHistory(Array.isArray(value.items) ? value.items : []);
             })
             .catch(() => {});
@@ -5249,8 +5344,17 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         /** 记录页的持久结果：与内存 /history 分开请求，互不覆盖。 */
         const loadResults = React.useCallback((query) => {
           const current = query || resultQueryRef.current;
+          // C07：trace 或关闭持久化时不读记录（不复用旧结果）
+          if (windowTraceRef.current || persistenceAllowedRef.current === false) {
+            setResults([]);
+            setResultCounts({ matched: 0, total: 0 });
+            setResultsLoading(false);
+            return Promise.resolve();
+          }
           const params = new URLSearchParams();
           params.set('limit', '20');
+          params.set('sessionId', WINDOW_SESSION_ID);
+          if (projectIdRef.current) params.set('projectId', projectIdRef.current);
           const keyword = String(current.q || '').trim();
           if (keyword.length >= 2) params.set('q', keyword);
           if (current.stage && current.stage !== 'all') params.set('stage', current.stage);
@@ -5261,6 +5365,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           return fetch(`${API}/results?${params.toString()}`, { headers: { accept: 'application/json' } })
             .then((response) => response.json())
             .then((value) => {
+              if (windowTraceRef.current) return;
               if (value && value.ok) {
                 const items = Array.isArray(value.items) ? value.items : [];
                 setResults(items);
@@ -5331,6 +5436,21 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           }, 40);
           return () => clearTimeout(timer);
         }, [open, tab, overlay, loadState]);
+
+        // C07：首次使用显示留存层清单与清除方式；仅写非正文布尔标记 pe.retentionNoticeSeen
+        React.useEffect(() => {
+          if (!open || retentionSeen) return undefined;
+          let cancelled = false;
+          fetch(`${API}/retention`, { headers: { accept: 'application/json' } })
+            .then((response) => response.json())
+            .then((value) => {
+              if (!cancelled && value && value.ok) setRetentionInfo(value);
+            })
+            .catch(() => {});
+          return () => {
+            cancelled = true;
+          };
+        }, [open, retentionSeen]);
 
         React.useEffect(
           () => () => {
@@ -5469,6 +5589,64 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           }, 5000);
         }
 
+        /** C07：切换窗口 trace：先取 /state.hostSessionId，再登记 /session/trace；状态仅内存，不写 localStorage。 */
+        async function toggleWindowTrace(next) {
+          const desired = next === true;
+          try {
+            const stateResponse = await fetch(
+              `${API}/state?source=client&sessionId=${encodeURIComponent(WINDOW_SESSION_ID)}`,
+              { headers: { accept: 'application/json' } },
+            );
+            const stateValue = await stateResponse.json().catch(() => null);
+            const observedHost =
+              stateValue && typeof stateValue.hostSessionId === 'string' && stateValue.hostSessionId.trim().length > 0
+                ? stateValue.hostSessionId.trim()
+                : '';
+            if (observedHost) hostSessionIdRef.current = observedHost;
+            const requestBody = {
+              sessionId: WINDOW_SESSION_ID,
+              trace: desired,
+              ...(observedHost ? { hostSessionId: observedHost } : {}),
+            };
+            const response = await fetch(`${API}/session/trace`, {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify(requestBody),
+            });
+            const payload = await response.json().catch(() => null);
+            const enabled =
+              payload && payload.ok && typeof payload.trace === 'boolean' ? payload.trace === true : desired;
+            windowTraceRef.current = enabled;
+            WINDOW_TRACE.enabled = enabled;
+            setTraceOn(enabled);
+            setTraceHostBound(Boolean(payload && payload.hostBound));
+            if (payload && typeof payload.hostSessionId === 'string' && payload.hostSessionId) {
+              hostSessionIdRef.current = payload.hostSessionId;
+            }
+            // 切换即清空当前窗口内存版本；trace 期间不读不复用版本/历史/缓存
+            setVersions([]);
+            if (enabled) {
+              setHistory([]);
+              setResults([]);
+              setResultCounts({ matched: 0, total: 0 });
+            }
+            return payload;
+          } catch {
+            setRewriteError(t('traceToggleFailed'));
+            return null;
+          }
+        }
+
+        function confirmRetentionNotice() {
+          try {
+            // 只写非正文布尔标记，不保存任何正文
+            window.localStorage.setItem(RETENTION_NOTICE_KEY, '1');
+          } catch {
+            // 隐私模式下仅本次会话记住
+          }
+          setRetentionSeen(true);
+        }
+
         /** C06：预览请求体也携带内存会话标识；host 历史条目按 sessionId 归属，closeSession 时清除对应项。 */
         async function requestPreviewSnapshot(seed, view) {
           const value = String(seed || '').trim();
@@ -5481,6 +5659,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
               view: view === 'full' ? 'full' : 'notice',
               tier: OUTPUT_TIER,
               sessionId: WINDOW_SESSION_ID,
+              ...(projectIdRef.current ? { projectId: projectIdRef.current } : {}),
             }),
           });
           return response.json();
@@ -5504,12 +5683,17 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           setFbDone(false);
           setRewriteStale(Boolean(rewrite));
           try {
-            const response = await fetch(`${API}/constraints`, {
+            const response = await fetch(`${API}/constraints${projectIdRef.current ? `?projectId=${encodeURIComponent(projectIdRef.current)}` : ''}`, {
               method: 'POST',
               headers: { 'content-type': 'application/json' },
               body: JSON.stringify({ text: value, sessionId: WINDOW_SESSION_ID }),
             });
             const payload = await response.json();
+            // C07：>16KiB 不截断、不保存，给出明确提示
+            if (payload && (payload.code === 'result_too_large' || payload.persistError === 'result_too_large' || payload.error === 'result_too_large')) {
+              setError(t('resultTooLargeUnsaved'));
+              return;
+            }
             if (!payload || payload.ok === false) throw new Error((payload && payload.error) || t('failed'));
             setNotice(payload);
             setNoticeAt(Date.now());
@@ -5900,6 +6084,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           const sourceText = refine ? resolvedSource : typeof notice.sourceText === 'string' ? notice.sourceText : text;
           const constraintText = refine ? refineCurrent : typeof notice.constraintText === 'string' ? notice.constraintText : '';
           const requestBody = {
+            ...(projectIdRef.current ? { projectId: projectIdRef.current } : {}),
             text: refine ? requirement : base,
             baseText: base,
             stage: refine ? 'refine' : 'expand',
@@ -5938,7 +6123,12 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
 
             setRewriteAt(Date.now());
             setRewriteText(typeof payload.text === 'string' ? payload.text : '');
-            loadResults();
+            // C07：>16KiB 不截断、不保存，保留本次生成文本并明确提示
+            if (payload && (payload.persistError === 'result_too_large' || payload.code === 'result_too_large')) {
+              setRewriteError(t('resultTooLargeUnsaved'));
+            } else if (!windowTraceRef.current) {
+              loadResults();
+            }
             rewriteBaseRef.current = refine ? noticeBase : base;
             setRefineSource(sourceText);
             setRefineDraft('');
@@ -5955,12 +6145,15 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
             setOtherFor('');
             setFocusQuestion('');
             const version = buildRewriteVersion(payload, sourceText, Date.now());
-            if (version.text.length > 0) {
+            // C07/C09：trace、关闭持久化或无项目作用域时不写版本；按 projectId 命名空间存储
+            if (version.text.length > 0 && !windowTraceRef.current && persistenceAllowedRef.current !== false && projectIdRef.current) {
               setVersions((previous) => {
                 const next = [version, ...previous.filter((item) => item.text !== version.text)].slice(0, 5);
-                writeRewriteVersions(next);
+                writeRewriteVersions(projectIdRef.current, next, windowTraceRef.current, persistenceAllowedRef.current);
                 return next;
               });
+            } else if (windowTraceRef.current || persistenceAllowedRef.current === false) {
+              setVersions([]);
             }
           };
 
@@ -7108,6 +7301,8 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
               intent: source && source.intent,
               tier: source && source.appliedTier,
               noop: Boolean(source && source.noop),
+              sessionId: WINDOW_SESSION_ID,
+              ...(projectIdRef.current ? { projectId: projectIdRef.current } : {}),
             }),
           })
             .then((response) => response.json())
@@ -7610,6 +7805,78 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                     .replace('{reason}', policyReasonLabel(policy.reason))
                     .replace('{channels}', policyChannelSummary())
                 : t('policyBannerAllowed').replace('{channels}', policyChannelSummary()),
+            ),
+          );
+        }
+
+        body.push(
+          h(
+            'div',
+            {
+              className: `pe-hint pe-trace-bar${traceOn ? ' is-on' : ''}`,
+              key: 'trace-bar',
+              'data-pe-trace': traceOn ? 'on' : 'off',
+              'data-pe-trace-host-bound': traceOn && traceHostBound ? 'true' : 'false',
+            },
+            h(
+              'button',
+              {
+                type: 'button',
+                className: 'pe-btn pe-btn-sm',
+                'data-pe-action': 'toggle-trace',
+                onClick: () => void toggleWindowTrace(!traceOn),
+              },
+              traceOn ? t('traceDisable') : t('traceEnable'),
+            ),
+            h(
+              'span',
+              { className: 'pe-trace-state' },
+              traceOn ? (traceHostBound ? t('traceHostBound') : t('traceHostUnbound')) : t('traceOff'),
+            ),
+          ),
+        );
+
+        if (!retentionSeen) {
+          const layers = retentionInfo && Array.isArray(retentionInfo.layers) ? retentionInfo.layers : [];
+          const clearSummary = retentionInfo && Array.isArray(retentionInfo.clearSummary) ? retentionInfo.clearSummary : [];
+          body.push(
+            h(
+              'div',
+              { className: 'pe-card pe-retention-notice', key: 'retention-notice', 'data-pe-retention': 'notice' },
+              h('div', { className: 'pe-card-head' }, h('span', { className: 'pe-tag' }, t('retentionTitle'))),
+              retentionInfo
+                ? h('div', { className: 'pe-hint' }, String(retentionInfo.notice || retentionInfo.firstUseNotice || ''))
+                : null,
+              layers.length > 0
+                ? h(
+                    'ul',
+                    { className: 'pe-retention-layers' },
+                    ...layers.map((layer) =>
+                      h(
+                        'li',
+                        { key: String(layer.id) },
+                        `${layer.name}：${layer.location} · ${layer.limit}`,
+                      ),
+                    ),
+                  )
+                : null,
+              clearSummary.length > 0
+                ? h(
+                    'div',
+                    { className: 'pe-hint' },
+                    `${t('retentionClearTitle')}：${clearSummary.join('；')}`,
+                  )
+                : null,
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'pe-btn pe-btn-primary pe-btn-sm',
+                  'data-pe-action': 'retention-seen',
+                  onClick: confirmRetentionNotice,
+                },
+                t('retentionConfirm'),
+              ),
             ),
           );
         }

@@ -115,6 +115,8 @@ export class IdempotencyStore {
   }
 
   has(key: string): boolean {
+    // C07：persistence.enabled=false 时幂等表内存与落盘均停用
+    if (!this.options.enabled) return false;
     this.ensureLoaded();
     const ts = this.entries.get(this.fingerprint(key));
     if (ts === undefined) return false;
@@ -127,6 +129,8 @@ export class IdempotencyStore {
   }
 
   add(key: string): void {
+    // C07：persistence.enabled=false 时不写内存索引也不落盘
+    if (!this.options.enabled) return;
     this.ensureLoaded();
     const fp = this.fingerprint(key);
     this.entries.set(fp, this.now());
