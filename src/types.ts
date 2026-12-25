@@ -12,6 +12,7 @@
  */
 
 import type { EffectiveAccessPolicy } from './core/access-policy.js';
+import type { RewriteOutcome } from './core/outcome.js';
 
 /** 档位：轻改 / 标准 / 深度 */
 export type Tier = 'light' | 'standard' | 'deep';
@@ -203,6 +204,8 @@ export interface EnhanceResult {
   persistError?: string;
   /** C08：清理代际变化导致本次写入被跳过 */
   persistSkipped?: string;
+  /** D01：拆分后的生成/内容/变化/留存/来源/原因（新增可选字段，不改变旧字段语义） */
+  outcome?: RewriteOutcome;
 }
 
 /** 混合策略的运行指标，面板可读、审计不落 */

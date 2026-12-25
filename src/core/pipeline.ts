@@ -19,6 +19,7 @@ import { modelForRoute, resolveRoute } from './route.js';
 import type { RenderOutput } from './render.js';
 import { sha256 } from './text.js';
 import { systemClock, withTimeout, type Clock } from './timeouts.js';
+import { mapChange, mapSource, safeOutcomeCode, type RewriteOutcome, type OutcomeGenerationTerminal } from './outcome.js';
 
 export interface EngineInput {
   request: EnhanceRequest;
@@ -73,7 +74,7 @@ export const EMPTY_GUARD: GuardReport = {
   softFindings: [],
 };
 
-function result(
+function baseResult(
   status: EnhanceResult['status'],
   appliedTier: EnhanceResult['appliedTier'],
   durationMs: number,
@@ -90,6 +91,76 @@ function result(
     durationMs: Math.max(0, Math.round(durationMs)),
     ...extra,
   };
+}
+
+const DENIED_PIPELINE_REASONS = new Set([
+  'disabled',
+  'empty_input',
+  'too_long',
+  'policy_denied',
+  'sensitive_blocked',
+  'invalid_field',
+  'field_too_long',
+  'composed_too_long',
+]);
+
+function pipelineTerminal(status: EnhanceResult['status'], reasonCode?: string, policyDenied = false): OutcomeGenerationTerminal {
+  if (policyDenied || (reasonCode !== undefined && DENIED_PIPELINE_REASONS.has(reasonCode))) return 'denied';
+  if (status === 'success' || status === 'preview') return 'completed';
+  if (status === 'skipped') return 'skipped';
+  return 'failed';
+}
+
+function attachPipelineOutcome(
+  result: EnhanceResult,
+  request: EnhanceRequest,
+  options: { policyDenied?: boolean } = {},
+): EnhanceResult {
+  const terminal = pipelineTerminal(result.status, result.reasonCode, options.policyDenied === true);
+  const generated = result.status === 'success' || result.status === 'preview';
+  const contentVerdict =
+    terminal === 'denied' || terminal === 'skipped'
+      ? 'not_applicable'
+      : result.status === 'success' || result.status === 'preview'
+        ? result.guard.passed
+          ? 'pass'
+          : 'fail'
+        : result.reasonCode === 'guard_rejected' || result.guard?.passed === false
+          ? 'fail'
+          : 'unverified';
+  const changeVerdict = generated && typeof result.enhancedText === 'string'
+    ? mapChange(request.rawText, result.enhancedText)
+    : 'not_applicable';
+  const retention = result.persistSkipped
+    ? { status: 'skipped' as const, reason: safeOutcomeCode(result.persistSkipped, 'skipped') }
+    : result.persistError
+      ? { status: 'failed' as const, reason: safeOutcomeCode(result.persistError, 'persist_failed') }
+      : result.persisted === true
+        ? { status: 'saved' as const }
+        : request.trace === true
+          ? { status: 'skipped' as const, reason: 'trace' }
+          : request.persistenceAllowed === false
+            ? { status: 'skipped' as const, reason: 'persistence_disabled' }
+            : { status: 'skipped' as const, reason: 'not_stored' };
+  const provider = result.source === 'cloud' ? 'host-llm' : result.source === 'local' ? 'local-template' : '';
+  const reasonCode = safeOutcomeCode(
+    result.reasonCode ?? (options.policyDenied ? 'policy_denied' : result.status === 'success' ? 'ok' : result.status),
+    'unknown',
+  );
+  const outcome: RewriteOutcome = {
+    schemaVersion: 1,
+    verified: true,
+    generation: {
+      terminal,
+      ...(result.reasonCode ? { reasonCode } : {}),
+    },
+    content: { verdict: contentVerdict, basis: result.guard.passed ? 'guard' : 'guard' },
+    change: { verdict: changeVerdict },
+    retention,
+    source: mapSource({ provider, model: '', source: result.source }),
+    reason: { code: reasonCode },
+  };
+  return { ...result, outcome };
 }
 
 /**
@@ -159,6 +230,15 @@ export async function runPipeline(request: EnhanceRequest, deps: PipelineDeps): 
   const started = clock.now();
 
   const elapsed = (): number => clock.now() - started;
+
+  // D01：所有返回点统一附带 outcome，并保留全部旧字段
+  const result = (
+    status: EnhanceResult['status'],
+    appliedTier: EnhanceResult['appliedTier'],
+    durationMs: number,
+    guard: GuardReport,
+    extra: Partial<EnhanceResult> = {},
+  ): EnhanceResult => attachPipelineOutcome(baseResult(status, appliedTier, durationMs, guard, extra), request);
 
   try {
     // 1. 策略与空输入：不进入增强
@@ -385,5 +465,9 @@ export async function runPipeline(request: EnhanceRequest, deps: PipelineDeps): 
 }
 
 export function policyDeniedResult(request: EnhanceRequest, reason: ReasonCode = 'policy_denied'): EnhanceResult {
-  return result('skipped', request.tier, 0, EMPTY_GUARD, { reasonCode: reason });
+  return attachPipelineOutcome(
+    baseResult('skipped', request.tier, 0, EMPTY_GUARD, { reasonCode: reason }),
+    request,
+    { policyDenied: true },
+  );
 }

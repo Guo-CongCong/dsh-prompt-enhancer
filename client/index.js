@@ -670,6 +670,14 @@ window.__ModuleLoader__.load({
       historyResultTag: '历史结果 · {time}',
       resultTruncated: '旧记录正文超过 16KB，已截断。',
       resultTooLargeUnsaved: '结果超过 16KB，未保存（未截断）',
+      outcomeUnverified: '未验证',
+      outcomeGen: '生成',
+      outcomeContent: '内容',
+      outcomeChange: '变化',
+      outcomeRetention: '留存',
+      outcomeSource: '来源',
+      outcomeReason: '原因',
+      outcomeLegacyHint: '旧数据缺少 outcome，无法验证内容/变化/来源',
       traceEnable: '开启隐私模式',
       traceDisable: '关闭隐私模式',
       traceOn: '本窗口隐私模式已开启',
@@ -1158,6 +1166,14 @@ window.__ModuleLoader__.load({
       historyResultTag: 'Saved result · {time}',
       resultTruncated: 'Old record body exceeded 16KB and was truncated.',
       resultTooLargeUnsaved: 'Result exceeds 16KB and was not saved (not truncated)',
+      outcomeUnverified: 'Unverified',
+      outcomeGen: 'gen',
+      outcomeContent: 'content',
+      outcomeChange: 'change',
+      outcomeRetention: 'retention',
+      outcomeSource: 'source',
+      outcomeReason: 'reason',
+      outcomeLegacyHint: 'Old data has no outcome; content/change/source cannot be verified',
       traceEnable: 'Enable private mode',
       traceDisable: 'Disable private mode',
       traceOn: 'Private mode is on for this window',
@@ -4641,11 +4657,105 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
       return { visible: true, state: meta.state, hint, title };
     }
 
+    const OUTCOME_TERMINALS = ['completed', 'partial', 'cancelled', 'failed', 'denied', 'skipped', 'stale', 'cleanup_stale'];
+    const OUTCOME_CONTENT = ['pass', 'fail', 'manual', 'unverified', 'not_applicable'];
+    const OUTCOME_CHANGE = ['changed', 'unchanged', 'not_applicable', 'format_only', 'unverified'];
+    const OUTCOME_RETENTION = ['saved', 'skipped', 'failed'];
+    const OUTCOME_SOURCE_KINDS = ['none', 'local', 'cloud'];
+
+    function isValidClientOutcome(value) {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+      if (value.schemaVersion !== 1 || typeof value.verified !== 'boolean') return false;
+      if (!value.generation || !OUTCOME_TERMINALS.includes(value.generation.terminal)) return false;
+      if (!value.content || !OUTCOME_CONTENT.includes(value.content.verdict)) return false;
+      if (!value.change || !OUTCOME_CHANGE.includes(value.change.verdict)) return false;
+      if (!value.retention || !OUTCOME_RETENTION.includes(value.retention.status)) return false;
+      if (!value.source || !OUTCOME_SOURCE_KINDS.includes(value.source.kind)) return false;
+      if (!value.reason || typeof value.reason.code !== 'string' || value.reason.code.length === 0) return false;
+      return true;
+    }
+
+    /** D01：旧包/旧版本/旧记录缺 outcome 时的只读合成；一律未验证，不冒充已保存。 */
+    function legacyClientOutcome(source) {
+      const item = source && typeof source === 'object' ? source : {};
+      const text = typeof item.text === 'string' ? item.text : '';
+      const provider = typeof item.provider === 'string' ? item.provider : '';
+      const model = typeof item.model === 'string' ? item.model : '';
+      const failed = text.length === 0 || item.status === 'failed' || item.status === 'degraded' || item.status === 'skipped';
+      const kind = provider === '' || provider === 'none' ? 'none' : provider === 'local-template' || provider === 'local' ? 'local' : 'cloud';
+      return {
+        schemaVersion: 1,
+        verified: false,
+        unverifiedFields: ['content', 'change', 'source'],
+        generation: { terminal: failed ? 'failed' : 'completed' },
+        content: { verdict: 'unverified', basis: 'legacy' },
+        change: { verdict: 'unverified' },
+        retention: { status: 'skipped', reason: 'legacy_unverified' },
+        source: { kind, provider, model, fallback: false },
+        reason: { code: 'legacy_unverified' },
+      };
+    }
+
+    function resolveClientOutcome(outcome, source) {
+      return isValidClientOutcome(outcome) ? outcome : legacyClientOutcome(source);
+    }
+
+    /** 响应归一：保留全部旧字段，只在顶层补/规范 outcome。 */
+    function normalizeRewritePayload(payload) {
+      if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return payload;
+      const outcome = resolveClientOutcome(payload.outcome, payload);
+      return { ...payload, outcome };
+    }
+
+    function outcomeStatusView(outcome, translate) {
+      const tr = typeof translate === 'function' ? translate : (key) => key;
+      const resolved = isValidClientOutcome(outcome) ? outcome : legacyClientOutcome({});
+      if (resolved.verified !== true) {
+        const label = tr('outcomeUnverified');
+        return {
+          verified: false,
+          unverified: true,
+          outcome: resolved,
+          label,
+          text: label,
+          detail: tr('outcomeLegacyHint'),
+        };
+      }
+      const retention = `${resolved.retention.status}${resolved.retention.reason ? `(${resolved.retention.reason})` : ''}`;
+      const sourceText = `${resolved.source.kind}/${resolved.source.provider || '-'}/${resolved.source.model || '-'}${resolved.source.fallback ? '/fallback' : ''}`;
+      const parts = [
+        `${tr('outcomeGen')}:${resolved.generation.terminal}`,
+        `${tr('outcomeContent')}:${resolved.content.verdict}`,
+        `${tr('outcomeChange')}:${resolved.change.verdict}`,
+        `${tr('outcomeRetention')}:${retention}`,
+        `${tr('outcomeSource')}:${sourceText}`,
+        `${tr('outcomeReason')}:${resolved.reason.code}`,
+      ];
+      const label = parts.join(' · ');
+      return { verified: true, unverified: false, outcome: resolved, label, text: label, detail: label };
+    }
+
+    function outcomeDataAttributes(outcome) {
+      const resolved = isValidClientOutcome(outcome) ? outcome : legacyClientOutcome({});
+      return {
+        'data-pe-outcome': 'true',
+        'data-pe-outcome-verified': String(resolved.verified === true),
+        'data-pe-outcome-terminal': resolved.generation.terminal,
+        'data-pe-outcome-content': resolved.content.verdict,
+        'data-pe-outcome-change': resolved.change.verdict,
+        'data-pe-outcome-retention': resolved.retention.status,
+        'data-pe-outcome-retention-reason': resolved.retention.reason || '',
+        'data-pe-outcome-source': resolved.source.kind,
+        'data-pe-outcome-reason': resolved.reason.code,
+      };
+    }
+
     /** 恢复历史结果/版本时，把结构化待确认项与 fallback 元数据一并带入 rewrite 状态。 */
     function buildRestoredRewrite(item, origin) {
       const questions = Array.isArray(item.questions) ? item.questions.slice() : null;
       const assumptions = Array.isArray(item.assumptions) ? item.assumptions.slice() : null;
       const fallback = restoredFallbackMeta(item);
+      const outcome = resolveClientOutcome(item.outcome, item);
       return {
         id: typeof item.id === 'string' ? item.id : '',
         text: item.text,
@@ -4659,6 +4769,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         autoCompressedAfter: item.autoCompressedAfter,
         autoCompressedReason: item.autoCompressedReason || '',
         compressCalls: item.compressCalls,
+        outcome,
         ...(questions !== null ? { questions } : {}),
         ...(assumptions !== null ? { assumptions } : {}),
         ...(fallback.present ? { fallbackHint: fallback.value } : {}),
@@ -4667,7 +4778,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
       };
     }
 
-    /** 版本快照同步保存 questions / assumptions / fallback 元数据；旧快照缺字段保持缺字段。 */
+    /** 版本快照同步保存 questions / assumptions / fallback / outcome 元数据；旧快照缺字段保持缺字段。 */
     function buildRewriteVersion(payload, sourceText, at) {
       const version = {
         at,
@@ -4682,6 +4793,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
       if (Array.isArray(payload.assumptions)) version.assumptions = payload.assumptions.slice();
       const fallback = restoredFallbackMeta(payload);
       if (fallback.present) version.fallbackHint = fallback.value;
+      if (isValidClientOutcome(payload.outcome)) version.outcome = payload.outcome;
       return version;
     }
 
@@ -6389,7 +6501,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                 setStreamText(streamTextRef.current);
               }
             } else if (event.type === 'done') {
-              return event.payload;
+              return normalizeRewritePayload(event.payload);
             } else if (event.type === 'error') {
               throw new Error((event.failure && event.failure.hint) || event.message || t('failed'));
             }
@@ -6414,7 +6526,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           if (!payload || (payload.ok === false && payload.provider !== 'none')) {
             throw new Error((payload && payload.error) || t('failed'));
           }
-          return payload;
+          return normalizeRewritePayload(payload);
         }
 
         /** 0.35：结果卡里的一句补充要求 → 以当前规格为新基线重生成；空输入不提交 */
@@ -6489,6 +6601,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           setEditingRewrite(false);
 
           const acceptPayload = (payload) => {
+            payload = normalizeRewritePayload(payload);
             setRewriteCancel(null);
             setStreamCancel(null);
             setStreamText('');
@@ -8070,6 +8183,9 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           const time = formatDuration(rewrite.durationMs);
           return `${provider}${model}${time ? ` · ${time}` : ''}`;
         })();
+        const rewriteOutcomeView = rewrite
+          ? outcomeStatusView(resolveClientOutcome(rewrite.outcome, rewrite), t)
+          : null;
         const fallbackView = resolveFallbackView(rewrite, t);
         const fallbackCandidates = profiles.filter((item) => item && item.hasApiKey === true && item.id !== activeProfileId);
         const fallbackCandidate =
@@ -9182,6 +9298,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
             const detailTitle = detailIntentLabel ? `${detailStageLabel} · ${detailIntentLabel}` : detailStageLabel;
             const detailTime = formatHistoryTimestamp(resultDetail.at);
             const detailText = String(resultDetail.text || '').trim() || '—';
+            const detailOutcomeView = outcomeStatusView(resolveClientOutcome(resultDetail.outcome, resultDetail), t);
             body.push(
               h(
                 'div',
@@ -9267,6 +9384,15 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                     h('span', null, resultDetail.model || t('modelUnknown')),
                     h('span', null, `${resultDetail.chars} ${t('chars')}`),
                     h('span', null, resultDetail.applied ? t('resultWritten') : t('resultUnwritten')),
+                    h(
+                      'span',
+                      {
+                        className: `pe-outcome-tag${detailOutcomeView.unverified ? ' pe-outcome-unverified' : ''}`,
+                        title: detailOutcomeView.detail,
+                        ...outcomeDataAttributes(detailOutcomeView.outcome),
+                      },
+                      detailOutcomeView.label,
+                    ),
                   ),
                 ),
                 resultDetail.truncated
@@ -9427,6 +9553,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                     ...group.items.map((item) => {
                       const stageLabel = item.stage === 'constraint' ? t('tabNotice') : t('tabFull');
                       const intentLabel = item.intent ? intentName(t, item.intent) : '';
+                      const itemOutcomeView = outcomeStatusView(resolveClientOutcome(item.outcome, item), t);
                       return h(
                         'button',
                         {
@@ -9446,6 +9573,17 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                           h('span', null, item.model || t('modelUnknown')),
                           h('span', null, `${item.chars} ${t('chars')}`),
                           h('span', null, item.applied ? t('resultWritten') : t('resultUnwritten')),
+                          itemOutcomeView.unverified
+                            ? h(
+                                'span',
+                                {
+                                  className: 'pe-outcome-tag pe-outcome-unverified',
+                                  title: itemOutcomeView.detail,
+                                  ...outcomeDataAttributes(itemOutcomeView.outcome),
+                                },
+                                itemOutcomeView.label,
+                              )
+                            : null,
                         ),
                         h('div', { className: 'pe-hist-text' }, resultExcerpt(item.preview)),
                       );
@@ -10736,6 +10874,21 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                       h('span', null, t('fixedDetail')),
                       rewriteSourceLabel ? h('span', { className: 'pe-sep', 'aria-hidden': 'true' }, '·') : null,
                       rewriteSourceLabel ? h('span', { className: 'pe-result-source' }, rewriteSourceLabel) : null,
+                      rewriteOutcomeView
+                        ? [
+                            h('span', { className: 'pe-sep', key: 'outcome-sep', 'aria-hidden': 'true' }, '·'),
+                            h(
+                              'span',
+                              {
+                                className: `pe-outcome-tag${rewriteOutcomeView.unverified ? ' pe-outcome-unverified' : ''}`,
+                                key: 'outcome-note',
+                                title: rewriteOutcomeView.detail,
+                                ...outcomeDataAttributes(rewriteOutcomeView.outcome),
+                              },
+                              rewriteOutcomeView.label,
+                            ),
+                          ]
+                        : null,
                       autoCompressLabel(t, rewrite)
                         ? [
                             h('span', { className: 'pe-sep', key: 'compress-sep', 'aria-hidden': 'true' }, '·'),
@@ -11627,6 +11780,10 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         clearClientRewriteVersions,
         mergeClientCleanupReceipt,
         cleanupLayerLabel,
+        normalizeRewritePayload,
+        resolveClientOutcome,
+        outcomeStatusView,
+        outcomeDataAttributes,
       },
       apply(ctx) {
         ctx.effect(() => {

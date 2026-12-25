@@ -39,6 +39,15 @@ import {
 import { checkDeliveryConstraints } from '../core/guard.js';
 import { runPipeline } from '../core/pipeline.js';
 import { buildCompressMessages, buildRewriteMessages, dedupeDeliveryFormLines, localRewrite, measureSpecLength, missingSectionTitleAnchors, parseCharCap, restoreWholeWordTitles, sectionTitleAnchors, trimSpecToCap, type RewriteOutcome, type TaskScene } from '../core/rewrite.js';
+import {
+  mapChange,
+  mapSource,
+  safeOutcomeCode,
+  type OutcomeContentVerdict,
+  type OutcomeGenerationTerminal,
+  type OutcomeRetentionStatus,
+  type RewriteOutcome as OutcomeReport,
+} from '../core/outcome.js';
 import { schemaForScene } from '../core/spec-schema.js';
 import { specHeadingTitles } from '../core/outline.js';
 import { hardenExpandOutput } from './expand-hardening.js';
@@ -277,10 +286,100 @@ function guardIssueEvent(issue: InputGuardIssue): RewriteStreamEvent {
     field: issue.field,
     message: issue.error,
     failure: null,
+    outcome: deniedRouteOutcome(issue.reason ?? issue.code),
     ...(issue.max !== undefined ? { max: issue.max } : {}),
     ...(issue.actual !== undefined ? { actual: issue.actual } : {}),
     ...(issue.kind !== undefined ? { kind: issue.kind } : {}),
   };
+}
+
+/** D01：统一 outcome 构造器；只写枚举/短码，绝不回显正文/密钥/响应体。 */
+function routeOutcomeReport(input: {
+  terminal: OutcomeGenerationTerminal;
+  content: OutcomeContentVerdict;
+  contentBasis?: string;
+  contentBlocked?: boolean;
+  contentManualReview?: boolean;
+  change: 'changed' | 'unchanged' | 'not_applicable' | 'format_only' | 'unverified';
+  retentionStatus: OutcomeRetentionStatus;
+  retentionReason?: string;
+  resultId?: string;
+  provider?: string;
+  model?: string;
+  modelFallback?: unknown;
+  fallbackReason?: unknown;
+  source?: unknown;
+  reasonCode: string;
+}): OutcomeReport {
+  const reasonCode = safeOutcomeCode(input.reasonCode, 'unknown');
+  return {
+    schemaVersion: 1,
+    verified: true,
+    generation: {
+      terminal: input.terminal,
+      ...(input.terminal !== 'completed' ? { reasonCode } : {}),
+    },
+    content: {
+      verdict: input.content,
+      basis: input.contentBasis ?? 'status',
+      ...(input.contentBlocked !== undefined ? { blocked: input.contentBlocked } : {}),
+      ...(input.contentManualReview !== undefined ? { manualReview: input.contentManualReview } : {}),
+    },
+    change: { verdict: input.change },
+    retention: {
+      status: input.retentionStatus,
+      ...(input.retentionStatus !== 'saved'
+        ? { reason: safeOutcomeCode(input.retentionReason ?? reasonCode, reasonCode) }
+        : {}),
+      ...(input.resultId ? { resultId: input.resultId } : {}),
+    },
+    source: mapSource({
+      provider: input.provider,
+      model: input.model,
+      source: input.source,
+      modelFallback: input.modelFallback,
+      fallbackReason: input.fallbackReason,
+    }),
+    reason: { code: reasonCode },
+  };
+}
+
+function deniedRouteOutcome(reason: string, retentionReason?: string): OutcomeReport {
+  const code = safeOutcomeCode(reason, 'denied');
+  return routeOutcomeReport({
+    terminal: 'denied',
+    content: 'not_applicable',
+    contentBasis: 'status',
+    change: 'not_applicable',
+    retentionStatus: 'skipped',
+    retentionReason: retentionReason ?? code,
+    reasonCode: code,
+  });
+}
+
+function failedRouteOutcome(reason: string, retentionReason?: string): OutcomeReport {
+  const code = safeOutcomeCode(reason, 'rewrite_failed');
+  return routeOutcomeReport({
+    terminal: 'failed',
+    content: 'unverified',
+    contentBasis: 'status',
+    change: 'not_applicable',
+    retentionStatus: 'skipped',
+    retentionReason: retentionReason ?? code,
+    reasonCode: code,
+  });
+}
+
+function staleRouteOutcome(): OutcomeReport {
+  return routeOutcomeReport({
+    terminal: 'stale',
+    content: 'not_applicable',
+    contentBasis: 'status',
+    change: 'not_applicable',
+    retentionStatus: 'skipped',
+    retentionReason: 'stale',
+    reasonCode: 'stale',
+  });
 }
 
 /**
@@ -318,6 +417,8 @@ interface RewriteStreamEvent {
   field?: string;
   actual?: number;
   kind?: string;
+  /** D01：拒绝/失败早退事件的统一 outcome */
+  outcome?: OutcomeReport;
 }
 
 /** 一次 rewrite 的增量出口；非流式路径传入空实现，通道仍走 stream:false。 */
@@ -1553,6 +1654,8 @@ interface LastRewriteInfo {
   projectId?: string;
   /** 0.49 T4：本次样本能否计入模型基线（profile + 有模型名 + 非降级 + 非 partial） */
   validSample?: boolean;
+  /** D01：与响应同口径的 outcome */
+  outcome?: OutcomeReport;
 }
 
 type LastFailureInfo = FailureReport & { at: string; channel: string; sessionId?: string; projectId?: string };
@@ -2856,23 +2959,114 @@ function finalizeRewrite(args: {
   const build = buildFingerprint();
   const cleanupStale = args.cleanupEpochCurrent ? !args.cleanupEpochCurrent(args.cleanupEpoch) : false;
   const persistAllowed = args.persistenceEnabled !== false && args.traced !== true && !cleanupStale;
-  if (persistAllowed) {
-    args.setLastRewrite({
+  // 只有第二段扩写与 refine 进入“改写结果”；第一段另由 /constraints 写入。
+  // 直接 /rewrite 的 raw 路径是预览能力，不落盘，避免把半成品当成历史结果。
+  // refine 按计划新增一条 stage=expand 记录，不覆盖原结果；partial 不落盘。
+  const resultId = `rw-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  const persistEligible =
+    (stage === 'expand' || stage === 'refine') &&
+    !finalOutcome.partial &&
+    finalOutcome.provider !== 'none' &&
+    underMinFailure === undefined;
+  const willAttemptPersist = persistEligible && persistAllowed;
+
+  const terminalForOutcome = (): OutcomeGenerationTerminal => {
+    if (finalOutcome.partial) return 'partial';
+    if (underMinFailure !== undefined || finalOutcome.provider === 'none') return 'failed';
+    if (hardened?.trimFailed === true) return 'partial';
+    if (cleanupStale) return 'cleanup_stale';
+    return 'completed';
+  };
+  const failureReasonCode = (): string => {
+    if (underMinFailure !== undefined) return 'under_min';
+    if (finalOutcome.provider === 'none') return 'provider_none';
+    const channel = failure
+      ? failure.channels.find((item) => item.code !== 'NO_ACTIVE') ?? failure.channels[0]
+      : undefined;
+    return safeOutcomeCode(channel?.code, 'rewrite_failed');
+  };
+  const retentionFor = (saved: boolean, persistFailureCode?: string): OutcomeReport['retention'] => {
+    if (saved) return { status: 'saved', resultId };
+    if (cleanupStale) return { status: 'skipped', reason: 'cleanup_stale' };
+    if (args.traced === true) return { status: 'skipped', reason: 'trace' };
+    if (args.persistenceEnabled === false) return { status: 'skipped', reason: 'persistence_disabled' };
+    if (persistFailureCode) return { status: 'failed', reason: safeOutcomeCode(persistFailureCode, 'persist_failed') };
+    if (stage === 'raw') return { status: 'skipped', reason: 'preview' };
+    if (finalOutcome.partial) return { status: 'skipped', reason: 'partial' };
+    if (finalOutcome.provider === 'none') return { status: 'skipped', reason: 'provider_none' };
+    if (underMinFailure !== undefined) return { status: 'skipped', reason: 'under_min' };
+    return { status: 'skipped', reason: 'not_stored' };
+  };
+  const buildReport = (retention: OutcomeReport['retention']): OutcomeReport => {
+    const terminal = terminalForOutcome();
+    const contentVerdict: OutcomeContentVerdict =
+      terminal === 'failed' || terminal === 'partial'
+        ? 'fail'
+        : deliveryCheck.blocked === true
+          ? 'fail'
+          : deliveryCheck.manualReview === true
+            ? 'manual'
+            : 'pass';
+    const changeVerdict =
+      terminal === 'completed' || terminal === 'partial' || terminal === 'cleanup_stale'
+        ? mapChange(prepared.stage === 'refine' ? prepared.constraintText : prepared.text, finalText)
+        : 'not_applicable';
+    const reasonCode =
+      terminal === 'partial'
+        ? safeOutcomeCode(finalOutcome.partialCode, 'partial')
+        : terminal === 'failed'
+          ? failureReasonCode()
+          : terminal === 'cleanup_stale'
+            ? 'cleanup_stale'
+            : contentVerdict === 'fail'
+              ? 'delivery_blocked'
+              : contentVerdict === 'manual'
+                ? 'manual_review'
+                : 'ok';
+    return routeOutcomeReport({
+      terminal,
+      content: contentVerdict,
+      contentBasis: 'delivery_check',
+      contentBlocked: deliveryCheck.blocked === true,
+      contentManualReview: deliveryCheck.manualReview === true,
+      change: changeVerdict,
+      retentionStatus: retention.status,
+      retentionReason: retention.reason,
+      resultId: retention.resultId,
       provider: finalOutcome.provider ?? '',
-      name: finalOutcome.provider === 'profile' ? finalOutcome.profileName ?? '' : '',
       model: finalOutcome.model ?? model ?? '',
-      at: finishedAt,
-      durationMs,
-      ...(args.sessionId ? { sessionId: args.sessionId } : {}),
-      ...(args.projectId ? { projectId: args.projectId } : {}),
-      // 0.49 T4：只读标记，不参与提示词；local-template / 空模型 / 降级压缩都不算有效样本。
-      validSample:
-        finalOutcome.provider === 'profile' &&
-        String(finalOutcome.model ?? '').trim().length > 0 &&
-        finalOutcome.partial !== true &&
-        compression?.shortCapDegraded !== true &&
-        underMinFailure === undefined,
+      modelFallback: finalOutcome.modelFallback,
+      fallbackReason: finalOutcome.fallbackReason,
+      reasonCode,
     });
+  };
+
+  const lastRewriteInfo = (report: OutcomeReport): LastRewriteInfo => ({
+    provider: finalOutcome.provider ?? '',
+    name: finalOutcome.provider === 'profile' ? finalOutcome.profileName ?? '' : '',
+    model: finalOutcome.model ?? model ?? '',
+    at: finishedAt,
+    durationMs,
+    ...(args.sessionId ? { sessionId: args.sessionId } : {}),
+    ...(args.projectId ? { projectId: args.projectId } : {}),
+    // 0.49 T4：只读标记，不参与提示词；local-template / 空模型 / 降级压缩都不算有效样本。
+    validSample:
+      finalOutcome.provider === 'profile' &&
+      String(finalOutcome.model ?? '').trim().length > 0 &&
+      finalOutcome.partial !== true &&
+      compression?.shortCapDegraded !== true &&
+      underMinFailure === undefined,
+    outcome: report,
+  });
+
+  let persisted = false;
+  let persistError: string | undefined;
+  let persistSkipped: string | undefined;
+  let persistMax: number | undefined;
+  let persistActual: number | undefined;
+  let report = buildReport(retentionFor(willAttemptPersist));
+  if (persistAllowed) {
+    args.setLastRewrite(lastRewriteInfo(report));
     if (failure) {
       const failedChannel =
         failure.channels.find((channel) => channel.code !== 'NO_ACTIVE') ?? failure.channels[0];
@@ -2885,21 +3079,7 @@ function finalizeRewrite(args: {
       });
     }
   }
-  // 只有第二段扩写与 refine 进入“改写结果”；第一段另由 /constraints 写入。
-  // 直接 /rewrite 的 raw 路径是预览能力，不落盘，避免把半成品当成历史结果。
-  // refine 按计划新增一条 stage=expand 记录，不覆盖原结果；partial 不落盘。
-  const resultId = `rw-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-  let persisted = false;
-  let persistError: string | undefined;
-  let persistSkipped: string | undefined;
-  let persistMax: number | undefined;
-  let persistActual: number | undefined;
-  if (
-    (stage === 'expand' || stage === 'refine') &&
-    !finalOutcome.partial &&
-    finalOutcome.provider !== 'none' &&
-    underMinFailure === undefined
-  ) {
+  if (persistEligible) {
     // 生成结束与落盘之间仍可能断开；落盘前再确认一次，取消的记录不进历史。
     if (isClientCancelled(signal)) throw new CancelledError();
     if (cleanupStale) {
@@ -2933,6 +3113,7 @@ function finalizeRewrite(args: {
           buildVersion: build.buildVersion,
           stage,
         },
+        outcome: report,
       });
       persisted = stored.ok;
       if (!stored.ok) {
@@ -2945,6 +3126,14 @@ function finalizeRewrite(args: {
         console.warn(`[prompt-enhancer] result not persisted: ${sanitizeDiagnosticText(persistError)}`);
       }
     }
+    report = buildReport(
+      persisted
+        ? retentionFor(true)
+        : willAttemptPersist
+          ? retentionFor(false, persistError)
+          : retentionFor(false),
+    );
+    if (persistAllowed && !persisted) args.setLastRewrite(lastRewriteInfo(report));
   }
 
   if (isClientCancelled(signal)) throw new CancelledError();
@@ -2967,6 +3156,7 @@ function finalizeRewrite(args: {
     build,
     ...finalOutcome,
     text: finalText,
+    outcome: report,
     ...(hardened
       ? {
           expandHardening: {
@@ -3060,6 +3250,7 @@ function staleRewritePayload(stage: string, started: number): Record<string, unk
     reason: 'stale',
     stage,
     durationMs: Math.max(0, Date.now() - started),
+    outcome: staleRouteOutcome(),
   };
 }
 
@@ -3509,6 +3700,7 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
       reason: policy.reason,
       allowed: false,
       policy: copyAccessPolicy(policy),
+      outcome: extra.outcome ?? deniedRouteOutcome(policy.reason, 'policy_denied'),
       ...extra,
     });
   };
@@ -3542,7 +3734,11 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
   };
   const denyInput = (res: RouteResponseLike, entry: string, issue: InputGuardIssue, extra: Record<string, unknown> = {}): void => {
     deps.onInputBlocked?.(entry, issue);
-    json(res, 200, { ...guardIssueBody(issue), ...extra });
+    json(res, 200, {
+      ...guardIssueBody(issue),
+      outcome: extra.outcome ?? deniedRouteOutcome(issue.reason ?? issue.code),
+      ...extra,
+    });
   };
   const authorizationHint = (policy: EffectiveAccessPolicy): string => {
     if (!policy.allowed) return `当前不可用：${policy.reason}`;
@@ -3563,6 +3759,7 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
       message: 'access_denied',
       reason: policy.reason,
       failure: null,
+      outcome: deniedRouteOutcome(policy.reason, 'policy_denied'),
     });
     res.end();
   };
@@ -3570,7 +3767,7 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
   /** 仅进程内存：供诊断显示“最近一次失败”，不落盘、不带原文。 */
   let lastFailure: (FailureReport & { at: string; channel: string; sessionId?: string; projectId?: string }) | undefined;
   let lastRewrite:
-    | { provider: string; name?: string; model: string; at: string; durationMs: number; validSample?: boolean; sessionId?: string; projectId?: string }
+    | { provider: string; name?: string; model: string; at: string; durationMs: number; validSample?: boolean; sessionId?: string; projectId?: string; outcome?: OutcomeReport }
     | undefined;
 
   /**
@@ -4735,7 +4932,7 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
       path: `${PREVIEW_ROUTE_PREFIX}/rewrite`,
       handler: async (req, res) => {
         if (req.method !== 'POST') {
-          json(res, 405, { ok: false, error: 'method not allowed' });
+          json(res, 405, { ok: false, error: 'method not allowed', outcome: deniedRouteOutcome('method_not_allowed') });
           return;
         }
         const entryPolicy = currentPolicy();
@@ -4783,13 +4980,16 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
               reason: error.reason,
               allowed: false,
               policy: copyAccessPolicy(policy),
+              outcome: deniedRouteOutcome(error.reason, 'policy_denied'),
             });
             return;
           }
+          const message = (error as Error)?.message ?? 'rewrite_failed';
           json(res, 200, {
             ok: false,
-            error: (error as Error)?.message ?? 'rewrite_failed',
+            error: message,
             durationMs: Date.now() - started,
+            outcome: failedRouteOutcome(safeOutcomeCode(failureCode(message), 'rewrite_failed')),
           });
         } finally {
           res.off?.('close', onClose);
@@ -4807,12 +5007,12 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
       path: `${PREVIEW_ROUTE_PREFIX}/rewrite/stream`,
       handler: async (req, res) => {
         if (req.method !== 'POST') {
-          json(res, 405, { ok: false, error: 'method not allowed' });
+          json(res, 405, { ok: false, error: 'method not allowed', outcome: deniedRouteOutcome('method_not_allowed') });
           return;
         }
         // 老宿主可能只给了一个最小 response 实现；没有 write 就不要装成流式。
         if (typeof res.write !== 'function') {
-          json(res, 503, { ok: false, error: 'stream_unavailable' });
+          json(res, 503, { ok: false, error: 'stream_unavailable', outcome: failedRouteOutcome('stream_unavailable') });
           return;
         }
         const entryPolicy = currentPolicy();
@@ -4893,6 +5093,7 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
               message: 'access_denied',
               reason: error.reason,
               failure: null,
+              outcome: deniedRouteOutcome(error.reason, 'policy_denied'),
             });
             res.end();
             return;
@@ -4903,7 +5104,12 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
             [{ name: '流式输出', code, hint: explainFailure(code, message).label, detail: message }],
             'zh',
           );
-          writeEvent(res, { type: 'error', message, failure: failure ?? null });
+          writeEvent(res, {
+            type: 'error',
+            message,
+            failure: failure ?? null,
+            outcome: failedRouteOutcome(safeOutcomeCode(code, 'rewrite_failed')),
+          });
           res.end();
         } finally {
           res.off?.('close', onClose);

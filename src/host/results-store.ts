@@ -9,6 +9,7 @@
 import { appendFileSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { RewriteAssumption, RewriteQuestion, RewriteQuestionKind, RewriteQuestionOption, RewriteQuestionPriority } from '../core/questions.js';
+import { isRewriteOutcome, legacyOutcome, type RewriteOutcome } from '../core/outcome.js';
 
 export const RESULTS_FILE = 'results.jsonl';
 export const RESULTS_LIMIT = 50;
@@ -88,6 +89,8 @@ export interface ResultRecord {
    * - 非空字符串：实时 failure.hint（如“未配置 API key”）。
    */
   fallbackHint?: string | null;
+  /** D01：统一结果的生成/内容/变化/留存/来源/原因；旧记录缺省时只读合成 */
+  outcome?: RewriteOutcome;
 }
 
 export interface ResultSummary {
@@ -105,6 +108,8 @@ export interface ResultSummary {
   poolAttempts?: PoolAttemptSummary[];
   /** 列表预览，不是完整正文；完整正文走单条详情。 */
   preview: string;
+  /** D01：与详情同口径的 outcome（旧记录为只读合成的未验证 outcome） */
+  outcome?: RewriteOutcome;
 }
 
 export interface AppendResultInput {
@@ -127,6 +132,8 @@ export interface AppendResultInput {
   questions?: RewriteQuestion[];
   assumptions?: RewriteAssumption[];
   fallbackHint?: string | null;
+  /** D01：可选 outcome；缺省时不写入，旧调用保持兼容 */
+  outcome?: RewriteOutcome;
 }
 
 /** 列表查询：只作用于摘要，不返回正文。 */
@@ -355,6 +362,15 @@ export function normalizeRestoreFallback(value: unknown): { present: boolean; va
   return { present: false };
 }
 
+/** 标记哪些 ResultRecord 的 outcome 是读取旧记录时只读合成的，写回时不得落盘。 */
+const SYNTHESIZED_LEGACY_OUTCOMES = new WeakSet<ResultRecord>();
+
+function recordForDisk(record: ResultRecord): ResultRecord {
+  if (!SYNTHESIZED_LEGACY_OUTCOMES.has(record)) return record;
+  const { outcome: _outcome, ...legacy } = record;
+  return legacy;
+}
+
 function normalizeRecord(value: unknown): ResultRecord | null {
   if (value === null || typeof value !== 'object') return null;
   const item = value as Record<string, unknown>;
@@ -367,7 +383,7 @@ function normalizeRecord(value: unknown): ResultRecord | null {
   const questions = normalizeRestoreQuestions(item.questions);
   const assumptions = normalizeRestoreAssumptions(item.assumptions);
   const fallback = normalizeRestoreFallback(item);
-  return {
+  const record: ResultRecord = {
     id: item.id,
     at: typeof item.at === 'string' ? item.at : '',
     stage: item.stage,
@@ -392,6 +408,19 @@ function normalizeRecord(value: unknown): ResultRecord | null {
     ...(assumptions !== undefined ? { assumptions } : {}),
     ...(fallback.present ? { fallbackHint: fallback.value ?? null } : {}),
   };
+  if (isRewriteOutcome(item.outcome)) {
+    record.outcome = item.outcome;
+  } else {
+    record.outcome = legacyOutcome({
+      text: record.text,
+      provider: record.provider,
+      model: record.model,
+      retention: 'saved',
+      resultId: record.id,
+    });
+    SYNTHESIZED_LEGACY_OUTCOMES.add(record);
+  }
+  return record;
 }
 
 /** 读取全部有效记录（旧到新）。坏行直接跳过；超过上限时只保留最新 50 条。 */
@@ -429,6 +458,7 @@ function toSummary(record: ResultRecord): ResultSummary {
     truncated: record.truncated === true,
     ...(record.poolAttempts ? { poolAttempts: record.poolAttempts } : {}),
     preview: record.text.replace(/\s+/g, ' ').trim().slice(0, 160),
+    ...(record.outcome ? { outcome: record.outcome } : {}),
   };
 }
 
@@ -537,10 +567,11 @@ export function appendResult(dir: string, input: AppendResultInput): StoreWriteR
       ...(fallback.present ? { fallbackHint: fallback.value ?? null } : {}),
       ...(clipped.truncated ? { truncated: true } : {}),
       ...(timings ? { timings } : {}),
+      ...(input.outcome !== undefined ? { outcome: input.outcome } : {}),
     };
     appendFileSync(resultsPath(dir), `${JSON.stringify(record)}\n`, 'utf8');
     if (existing.length + 1 > RESULTS_LIMIT) {
-      const kept = [...existing, record].slice(-RESULTS_LIMIT);
+      const kept = [...existing.map(recordForDisk), record].slice(-RESULTS_LIMIT);
       writeFileSync(resultsPath(dir), kept.map((item) => JSON.stringify(item)).join('\n') + '\n', 'utf8');
     }
     return { ok: true, record };
@@ -556,9 +587,13 @@ export function markResultApplied(dir: string, id: string, applied = true): Stor
     const index = records.findIndex((record) => record.id === id);
     if (index < 0) return { ok: false, error: 'not_found' };
     if (records[index].applied === applied) return { ok: true, record: records[index] };
-    const next = records.map((record, itemIndex) => (itemIndex === index ? { ...record, applied } : record));
+    const next = records.map((record, itemIndex) => {
+      const base = recordForDisk(record);
+      return itemIndex === index ? { ...base, applied } : base;
+    });
     writeFileSync(resultsPath(dir), next.map((item) => JSON.stringify(item)).join('\n') + '\n', 'utf8');
-    return { ok: true, record: next[index] };
+    const saved = records[index].outcome ? { ...next[index], outcome: records[index].outcome } : next[index];
+    return { ok: true, record: saved };
   } catch (error) {
     return { ok: false, error: (error as Error)?.message ?? 'results_write_failed' };
   }
