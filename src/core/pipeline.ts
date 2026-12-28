@@ -19,7 +19,7 @@ import { modelForRoute, resolveRoute } from './route.js';
 import type { RenderOutput } from './render.js';
 import { sha256 } from './text.js';
 import { systemClock, withTimeout, type Clock } from './timeouts.js';
-import { mapChange, mapSource, safeOutcomeCode, type RewriteOutcome, type OutcomeGenerationTerminal } from './outcome.js';
+import { mapChange, mapOutcomeRetention, mapSource, safeOutcomeCode, type RewriteOutcome, type OutcomeGenerationTerminal } from './outcome.js';
 
 export interface EngineInput {
   request: EnhanceRequest;
@@ -131,17 +131,24 @@ function attachPipelineOutcome(
   const changeVerdict = generated && typeof result.enhancedText === 'string'
     ? mapChange(request.rawText, result.enhancedText)
     : 'not_applicable';
-  const retention = result.persistSkipped
-    ? { status: 'skipped' as const, reason: safeOutcomeCode(result.persistSkipped, 'skipped') }
-    : result.persistError
-      ? { status: 'failed' as const, reason: safeOutcomeCode(result.persistError, 'persist_failed') }
-      : result.persisted === true
-        ? { status: 'saved' as const }
-        : request.trace === true
-          ? { status: 'skipped' as const, reason: 'trace' }
-          : request.persistenceAllowed === false
-            ? { status: 'skipped' as const, reason: 'persistence_disabled' }
-            : { status: 'skipped' as const, reason: 'not_stored' };
+  const persistSkipped = typeof result.persistSkipped === 'string' ? result.persistSkipped : undefined;
+  const resultId =
+    typeof (result as { resultId?: unknown }).resultId === 'string'
+      ? (result as { resultId?: string }).resultId
+      : undefined;
+  const retention = mapOutcomeRetention({
+    saved: result.persisted === true,
+    resultId,
+    cleanupStale: persistSkipped === 'cleanup_stale',
+    traced: request.trace === true || persistSkipped === 'trace',
+    persistenceDisabled: request.persistenceAllowed === false || persistSkipped === 'persistence_disabled',
+    persistError: result.persistError,
+    persistSkipped,
+    fallbackReason: safeOutcomeCode(
+      result.reasonCode ?? (options.policyDenied === true ? 'policy_denied' : 'not_stored'),
+      'not_stored',
+    ),
+  });
   const provider = result.source === 'cloud' ? 'host-llm' : result.source === 'local' ? 'local-template' : '';
   const reasonCode = safeOutcomeCode(
     result.reasonCode ?? (options.policyDenied ? 'policy_denied' : result.status === 'success' ? 'ok' : result.status),

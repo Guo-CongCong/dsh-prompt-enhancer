@@ -70,8 +70,10 @@ import {
 import { SessionTraceRegistry, diagnosticErrorCategory, projectIdForCwd } from './core/retention.js';
 import {
   mapChange,
+  mapOutcomeRetention,
   mapSource,
   safeOutcomeCode,
+  safeOutcomeReasonCodes,
   type OutcomeChangeVerdict,
   type OutcomeContentVerdict,
   type OutcomeGenerationTerminal,
@@ -130,7 +132,9 @@ function pluginOutcome(input: {
   terminal: OutcomeGenerationTerminal;
   content: OutcomeContentVerdict;
   contentBasis?: string;
+  contentReasonCodes?: unknown;
   change: OutcomeChangeVerdict;
+  changeReasonCodes?: unknown;
   retentionStatus: OutcomeRetentionStatus;
   retentionReason?: string;
   source?: { provider?: string; model?: string; kind?: 'none' | 'local' | 'cloud'; fallback?: boolean; fallbackReason?: string };
@@ -138,6 +142,8 @@ function pluginOutcome(input: {
   reasonDetail?: string;
 }): RewriteOutcome {
   const reasonCode = safeOutcomeCode(input.reasonCode, 'unknown');
+  const contentReasonCodes = safeOutcomeReasonCodes(input.contentReasonCodes);
+  const changeReasonCodes = safeOutcomeReasonCodes(input.changeReasonCodes);
   return {
     schemaVersion: 1,
     verified: true,
@@ -145,8 +151,15 @@ function pluginOutcome(input: {
       terminal: input.terminal,
       ...(input.terminal !== 'completed' ? { reasonCode } : {}),
     },
-    content: { verdict: input.content, basis: input.contentBasis ?? 'status' },
-    change: { verdict: input.change },
+    content: {
+      verdict: input.content,
+      basis: input.contentBasis ?? 'status',
+      ...(contentReasonCodes ? { reasonCodes: contentReasonCodes } : {}),
+    },
+    change: {
+      verdict: input.change,
+      ...(changeReasonCodes ? { reasonCodes: changeReasonCodes } : {}),
+    },
     retention: {
       status: input.retentionStatus,
       ...(input.retentionStatus !== 'saved'
@@ -602,7 +615,7 @@ export class PromptEnhancerRuntime {
           terminal: 'denied',
           content: 'not_applicable',
           change: 'not_applicable',
-          retentionStatus: 'skipped',
+          retentionStatus: 'not_attempted',
           retentionReason: safeOutcomeCode(policy.reason, 'policy_denied'),
           reasonCode: 'disabled',
           reasonDetail: 'policy_denied',
@@ -633,7 +646,7 @@ export class PromptEnhancerRuntime {
             terminal: 'denied',
             content: 'not_applicable',
             change: 'not_applicable',
-            retentionStatus: 'skipped',
+            retentionStatus: 'not_attempted',
             retentionReason: 'sensitive_blocked',
             reasonCode: 'sensitive_blocked',
           }),
@@ -666,7 +679,7 @@ export class PromptEnhancerRuntime {
           terminal: 'denied',
           content: 'not_applicable',
           change: 'not_applicable',
-          retentionStatus: 'skipped',
+          retentionStatus: 'not_attempted',
           retentionReason: safeOutcomeCode(issue.code, reasonCode),
           reasonCode,
         }),
@@ -700,7 +713,7 @@ export class PromptEnhancerRuntime {
           terminal: staleNow ? 'cleanup_stale' : reason === 'empty_input' ? 'denied' : 'skipped',
           content: 'not_applicable',
           change: 'not_applicable',
-          retentionStatus: 'skipped',
+          retentionStatus: staleNow || traced || !persistenceEnabled ? 'skipped' : 'not_attempted',
           retentionReason,
           reasonCode: reason,
         }),
@@ -813,20 +826,27 @@ export class PromptEnhancerRuntime {
             : status === 'failed' || status === 'degraded'
               ? 'failed'
               : base?.generation.terminal ?? 'skipped';
-        const retention: RewriteOutcome['retention'] = cleanupStale
-          ? { status: 'skipped', reason: 'cleanup_stale' }
-          : traced
-            ? { status: 'skipped', reason: 'trace' }
-            : !persistenceEnabled
-              ? { status: 'skipped', reason: 'persistence_disabled' }
-              : status === 'preview'
-                ? { status: 'skipped', reason: 'preview' }
-                : { status: 'skipped', reason: 'not_stored' };
+        const retention: RewriteOutcome['retention'] = mapOutcomeRetention({
+          saved: current.persisted === true,
+          resultId:
+            typeof (current as { resultId?: unknown }).resultId === 'string'
+              ? (current as { resultId?: string }).resultId
+              : undefined,
+          cleanupStale,
+          traced,
+          persistenceDisabled: !persistenceEnabled,
+          preview: status === 'preview',
+          persistError: current.persistError,
+          persistSkipped: current.persistSkipped,
+          fallbackReason: safeOutcomeCode(base?.retention.reason ?? current.reasonCode ?? status, 'not_stored'),
+        });
         const reasonCode = cleanupStale
           ? 'cleanup_stale'
           : status === 'preview'
             ? 'preview'
-            : base?.reason.code ?? safeOutcomeCode(current.reasonCode ?? status, 'unknown');
+            : base?.reason?.code ?? safeOutcomeCode(current.reasonCode ?? status, 'unknown');
+        const baseContentCodes = safeOutcomeReasonCodes(base?.content.reasonCodes);
+        const baseChangeCodes = safeOutcomeReasonCodes(base?.change.reasonCodes);
         const outcome: RewriteOutcome = {
           schemaVersion: 1,
           verified: true,
@@ -834,8 +854,15 @@ export class PromptEnhancerRuntime {
             terminal,
             ...(terminal !== 'completed' ? { reasonCode } : {}),
           },
-          content: { verdict: contentVerdict, basis: base?.content.basis ?? 'guard' },
-          change: { verdict: changeVerdict },
+          content: {
+            verdict: contentVerdict,
+            basis: base?.content.basis ?? 'guard',
+            ...(baseContentCodes ? { reasonCodes: baseContentCodes } : {}),
+          },
+          change: {
+            verdict: changeVerdict,
+            ...(baseChangeCodes ? { reasonCodes: baseChangeCodes } : {}),
+          },
           retention,
           source,
           reason: { code: safeOutcomeCode(reasonCode, 'unknown') },
@@ -903,7 +930,7 @@ export class PromptEnhancerRuntime {
           content: 'fail',
           contentBasis: 'guard',
           change: 'not_applicable',
-          retentionStatus: 'skipped',
+          retentionStatus: staleCatch || traced || !persistenceEnabled ? 'skipped' : 'not_attempted',
           retentionReason,
           reasonCode: staleCatch ? 'cleanup_stale' : 'internal_error',
         }),

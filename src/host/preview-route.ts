@@ -41,8 +41,10 @@ import { runPipeline } from '../core/pipeline.js';
 import { buildCompressMessages, buildRewriteMessages, dedupeDeliveryFormLines, localRewrite, measureSpecLength, missingSectionTitleAnchors, parseCharCap, restoreWholeWordTitles, sectionTitleAnchors, trimSpecToCap, type RewriteOutcome, type TaskScene } from '../core/rewrite.js';
 import {
   mapChange,
+  mapOutcomeRetention,
   mapSource,
   safeOutcomeCode,
+  safeOutcomeReasonCodes,
   type OutcomeContentVerdict,
   type OutcomeGenerationTerminal,
   type OutcomeRetentionStatus,
@@ -300,7 +302,9 @@ function routeOutcomeReport(input: {
   contentBasis?: string;
   contentBlocked?: boolean;
   contentManualReview?: boolean;
+  contentReasonCodes?: unknown;
   change: 'changed' | 'unchanged' | 'not_applicable' | 'format_only' | 'unverified';
+  changeReasonCodes?: unknown;
   retentionStatus: OutcomeRetentionStatus;
   retentionReason?: string;
   resultId?: string;
@@ -312,6 +316,8 @@ function routeOutcomeReport(input: {
   reasonCode: string;
 }): OutcomeReport {
   const reasonCode = safeOutcomeCode(input.reasonCode, 'unknown');
+  const contentReasonCodes = safeOutcomeReasonCodes(input.contentReasonCodes);
+  const changeReasonCodes = safeOutcomeReasonCodes(input.changeReasonCodes);
   return {
     schemaVersion: 1,
     verified: true,
@@ -324,8 +330,12 @@ function routeOutcomeReport(input: {
       basis: input.contentBasis ?? 'status',
       ...(input.contentBlocked !== undefined ? { blocked: input.contentBlocked } : {}),
       ...(input.contentManualReview !== undefined ? { manualReview: input.contentManualReview } : {}),
+      ...(contentReasonCodes ? { reasonCodes: contentReasonCodes } : {}),
     },
-    change: { verdict: input.change },
+    change: {
+      verdict: input.change,
+      ...(changeReasonCodes ? { reasonCodes: changeReasonCodes } : {}),
+    },
     retention: {
       status: input.retentionStatus,
       ...(input.retentionStatus !== 'saved'
@@ -351,7 +361,7 @@ function deniedRouteOutcome(reason: string, retentionReason?: string): OutcomeRe
     content: 'not_applicable',
     contentBasis: 'status',
     change: 'not_applicable',
-    retentionStatus: 'skipped',
+    retentionStatus: 'not_attempted',
     retentionReason: retentionReason ?? code,
     reasonCode: code,
   });
@@ -364,7 +374,7 @@ function failedRouteOutcome(reason: string, retentionReason?: string): OutcomeRe
     content: 'unverified',
     contentBasis: 'status',
     change: 'not_applicable',
-    retentionStatus: 'skipped',
+    retentionStatus: 'not_attempted',
     retentionReason: retentionReason ?? code,
     reasonCode: code,
   });
@@ -376,7 +386,7 @@ function staleRouteOutcome(): OutcomeReport {
     content: 'not_applicable',
     contentBasis: 'status',
     change: 'not_applicable',
-    retentionStatus: 'skipped',
+    retentionStatus: 'not_attempted',
     retentionReason: 'stale',
     reasonCode: 'stale',
   });
@@ -2985,18 +2995,21 @@ function finalizeRewrite(args: {
       : undefined;
     return safeOutcomeCode(channel?.code, 'rewrite_failed');
   };
-  const retentionFor = (saved: boolean, persistFailureCode?: string): OutcomeReport['retention'] => {
-    if (saved) return { status: 'saved', resultId };
-    if (cleanupStale) return { status: 'skipped', reason: 'cleanup_stale' };
-    if (args.traced === true) return { status: 'skipped', reason: 'trace' };
-    if (args.persistenceEnabled === false) return { status: 'skipped', reason: 'persistence_disabled' };
-    if (persistFailureCode) return { status: 'failed', reason: safeOutcomeCode(persistFailureCode, 'persist_failed') };
-    if (stage === 'raw') return { status: 'skipped', reason: 'preview' };
-    if (finalOutcome.partial) return { status: 'skipped', reason: 'partial' };
-    if (finalOutcome.provider === 'none') return { status: 'skipped', reason: 'provider_none' };
-    if (underMinFailure !== undefined) return { status: 'skipped', reason: 'under_min' };
-    return { status: 'skipped', reason: 'not_stored' };
-  };
+  const retentionFor = (saved: boolean, persistFailureCode?: string): OutcomeReport['retention'] =>
+    mapOutcomeRetention({
+      saved,
+      resultId,
+      cleanupStale,
+      traced: args.traced === true,
+      persistenceDisabled: args.persistenceEnabled === false,
+      persistError: persistFailureCode,
+      preview: stage === 'raw',
+      partial: finalOutcome.partial === true,
+      partialReason: finalOutcome.partialCode,
+      providerNone: finalOutcome.provider === 'none',
+      underMin: underMinFailure !== undefined,
+      fallbackReason: 'not_stored',
+    });
   const buildReport = (retention: OutcomeReport['retention']): OutcomeReport => {
     const terminal = terminalForOutcome();
     const contentVerdict: OutcomeContentVerdict =
@@ -3005,7 +3018,7 @@ function finalizeRewrite(args: {
         : deliveryCheck.blocked === true
           ? 'fail'
           : deliveryCheck.manualReview === true
-            ? 'manual'
+            ? 'manual_review'
             : 'pass';
     const changeVerdict =
       terminal === 'completed' || terminal === 'partial' || terminal === 'cleanup_stale'
@@ -3020,7 +3033,7 @@ function finalizeRewrite(args: {
             ? 'cleanup_stale'
             : contentVerdict === 'fail'
               ? 'delivery_blocked'
-              : contentVerdict === 'manual'
+              : contentVerdict === 'manual_review'
                 ? 'manual_review'
                 : 'ok';
     return routeOutcomeReport({

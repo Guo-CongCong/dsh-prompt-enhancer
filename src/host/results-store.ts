@@ -411,12 +411,13 @@ function normalizeRecord(value: unknown): ResultRecord | null {
   if (isRewriteOutcome(item.outcome)) {
     record.outcome = item.outcome;
   } else {
+    const hasText = record.text.trim().length > 0;
     record.outcome = legacyOutcome({
       text: record.text,
       provider: record.provider,
       model: record.model,
-      retention: 'saved',
-      resultId: record.id,
+      retention: hasText ? 'saved' : 'not_attempted',
+      ...(hasText ? { resultId: record.id } : { retentionReason: 'no_text' }),
     });
     SYNTHESIZED_LEGACY_OUTCOMES.add(record);
   }

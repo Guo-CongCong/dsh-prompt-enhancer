@@ -204,7 +204,10 @@ export interface EnhanceResult {
   persistError?: string;
   /** C08：清理代际变化导致本次写入被跳过 */
   persistSkipped?: string;
-  /** D01：拆分后的生成/内容/变化/留存/来源/原因（新增可选字段，不改变旧字段语义） */
+  /**
+   * D01：拆分后的生成/内容/变化/留存/来源/原因（新增可选字段，不改变旧字段语义）。
+   * A-75：content 使用 manual_review，retention 含 not_attempted，reason 可选并支持 reasonCodes。
+   */
   outcome?: RewriteOutcome;
 }
 

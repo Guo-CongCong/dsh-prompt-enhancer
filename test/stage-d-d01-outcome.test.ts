@@ -10,7 +10,7 @@ import vm from 'node:vm';
 import { resolveConfig } from '../src/config.js';
 import { computeAccessPolicy, type EffectiveAccessPolicy } from '../src/core/access-policy.js';
 import { SessionTraceRegistry } from '../src/core/retention.js';
-import { isRewriteOutcome, type RewriteOutcome } from '../src/core/outcome.js';
+import { isRewriteOutcome, legacyOutcome, mapOutcomeRetention, safeOutcomeReasonCodes, type RewriteOutcome } from '../src/core/outcome.js';
 import { mountPreviewRoute, PREVIEW_ROUTE_PREFIX } from '../src/host/preview-route.js';
 import {
   appendResult,
@@ -335,7 +335,7 @@ test('D01 ① /rewrite 成功：旧字段保留，outcome 全口径一致写入 
     assert.equal(outcome.source.model, body.model ?? '');
     assert.ok(outcome.source.kind === 'cloud' || outcome.source.kind === 'local', '有真实输出时来源不能是 none');
     assert.equal(outcome.source.fallback, false);
-    assert.equal(outcome.reason.code, 'ok');
+    assert.equal(outcome.reason?.code, 'ok');
 
     const resultsRaw = readFileSync(join(env.dir, RESULTS_FILE), 'utf8');
     const lines = resultsRaw.trim().split('\n').filter(Boolean).map((line) => JSON.parse(line));
@@ -393,7 +393,7 @@ test('D01 ② /rewrite 与 /rewrite/stream 同输入同 stub：最终事件 outc
     assert.equal(s.source.provider, p.source.provider);
     assert.equal(s.source.model, p.source.model);
     assert.equal(s.source.fallback, p.source.fallback);
-    assert.equal(s.reason.code, p.reason.code);
+    assert.equal(s.reason?.code, p.reason?.code);
     assert.equal(plain.llmCalls(), 1);
     assert.equal(streaming.llmCalls(), 1);
     assert.equal(plain.fetchCalls(), 0);
@@ -537,7 +537,8 @@ test('D01 ④ 拒绝路径：策略关闭/输入非法/敏感/运行中未授权
       assert.equal(plain.body.outcome.generation.terminal, 'denied');
       assert.equal(plain.body.outcome.content.verdict, 'not_applicable');
       assert.equal(plain.body.outcome.change.verdict, 'not_applicable');
-      assert.equal(plain.body.outcome.retention.status, 'skipped');
+      assert.equal(plain.body.outcome.retention.status, 'not_attempted');
+      assert.equal(plain.body.outcome.retention.reason, 'policy_denied');
       assert.equal(plain.body.outcome.source.kind, 'none');
 
       const stream = await call(env.server, 'POST', '/rewrite/stream', REFINE_BODY);
@@ -548,6 +549,7 @@ test('D01 ④ 拒绝路径：策略关闭/输入非法/敏感/运行中未授权
       assert.equal(err!.reason, 'runtime_off');
       assertLegalOutcome(err!.outcome);
       assert.equal(err!.outcome.generation.terminal, 'denied');
+      assert.equal(err!.outcome.retention.status, 'not_attempted');
       assert.equal(env.llmCalls(), 0);
       assert.equal(env.fetchCalls(), 0);
       assert.equal(existsSync(join(env.dir, RESULTS_FILE)), false);
@@ -568,6 +570,8 @@ test('D01 ④ 拒绝路径：策略关闭/输入非法/敏感/运行中未授权
       assertLegalOutcome(empty.body.outcome);
       assert.equal(empty.body.outcome.generation.terminal, 'denied');
       assert.equal(empty.body.outcome.content.verdict, 'not_applicable');
+      assert.equal(empty.body.outcome.retention.status, 'not_attempted');
+      assert.equal(empty.body.outcome.retention.reason, 'empty_text');
 
       const sensitive = await call(env.server, 'POST', '/rewrite', { ...REFINE_BODY, text: `正常内容 ${secretText}` });
       assert.equal(sensitive.body.ok, false);
@@ -576,7 +580,9 @@ test('D01 ④ 拒绝路径：策略关闭/输入非法/敏感/运行中未授权
       assertLegalOutcome(sensitive.body.outcome);
       assert.equal(sensitive.body.outcome.generation.terminal, 'denied');
       assert.equal(sensitive.body.outcome.content.verdict, 'not_applicable');
-      assert.equal(sensitive.body.outcome.reason.code, 'sensitive_blocked');
+      assert.equal(sensitive.body.outcome.reason?.code, 'sensitive_blocked');
+      assert.equal(sensitive.body.outcome.retention.status, 'not_attempted');
+      assert.equal(sensitive.body.outcome.retention.reason, 'sensitive_blocked');
 
       const streamSensitive = await call(env.server, 'POST', '/rewrite/stream', {
         ...REFINE_BODY,
@@ -587,6 +593,8 @@ test('D01 ④ 拒绝路径：策略关闭/输入非法/敏感/运行中未授权
       assert.ok(err);
       assertLegalOutcome(err!.outcome);
       assert.equal(err!.outcome.generation.terminal, 'denied');
+      assert.equal(err!.outcome.retention.status, 'not_attempted');
+      assert.equal(err!.outcome.retention.reason, 'sensitive_blocked');
       assert.equal(env.llmCalls(), 0);
       assert.equal(env.fetchCalls(), 0);
       assert.equal(existsSync(join(env.dir, RESULTS_FILE)), false);
@@ -637,7 +645,7 @@ test('D01 ④ 拒绝路径：策略关闭/输入非法/敏感/运行中未授权
       assert.equal(res.body.reason, 'runtime_off');
       assertLegalOutcome(res.body.outcome);
       assert.equal(res.body.outcome.generation.terminal, 'denied');
-      assert.equal(res.body.outcome.retention.status, 'skipped');
+      assert.equal(res.body.outcome.retention.status, 'not_attempted');
       assert.equal(env.llmCalls(), 0);
       assert.equal(env.fetchCalls(), 0);
       assert.equal(existsSync(join(env.dir, RESULTS_FILE)), false);
@@ -719,7 +727,8 @@ test('D01 ⑤ 宿主路径：runPipeline 成功/跳过/失败 与 policyDeniedRe
   assert.equal(denied.outcome!.generation.terminal, 'denied');
   assert.equal(denied.outcome!.content.verdict, 'not_applicable');
   assert.equal(denied.outcome!.change.verdict, 'not_applicable');
-  assert.equal(denied.outcome!.retention.status, 'skipped');
+  assert.equal(denied.outcome!.retention.status, 'not_attempted');
+  assert.equal(denied.outcome!.retention.reason, 'policy_denied');
   assert.ok(Array.isArray(denied.changes) && Array.isArray(denied.placeholders));
 
   // 插件 preview：生成完成但留存 skipped(preview)，不冒充已保存/已应用
@@ -746,9 +755,22 @@ test('D01 ⑤ 宿主路径：runPipeline 成功/跳过/失败 与 policyDeniedRe
     assert.equal(preview.result.outcome!.change.verdict, 'changed');
     assert.equal(preview.result.outcome!.retention.status, 'skipped');
     assert.equal(preview.result.outcome!.retention.reason, 'preview');
-    assert.equal(preview.result.outcome!.reason.code, 'preview');
+    assert.equal(preview.result.outcome!.reason?.code, 'preview');
     assert.equal(preview.applied, false);
     assert.ok('guard' in preview.result && 'appliedTier' in preview.result && 'durationMs' in preview.result);
+
+    // 插件其他跳过早退（空输入）→ not_attempted，不冒用 skipped 策略原因
+    const emptyInput = await harness.runtime.submit({
+      text: '   ',
+      sessionId: 'sess-preview-empty',
+      turnId: 'turn-preview-empty',
+      apply: false,
+    });
+    assert.equal(emptyInput.result.status, 'skipped');
+    assertLegalOutcome(emptyInput.result.outcome);
+    assert.equal(emptyInput.result.outcome!.generation.terminal, 'denied');
+    assert.equal(emptyInput.result.outcome!.retention.status, 'not_attempted');
+    assert.equal(emptyInput.result.outcome!.retention.reason, 'empty_input');
   } finally {
     harness.cleanup();
   }
@@ -978,6 +1000,9 @@ test('D01 ⑨ 安全脱敏与回归：outcome 不含原文/上游响应体/promp
     assert.equal(res.body.outcome.source.kind, 'local');
     assert.equal(res.body.outcome.source.fallback, false);
     assert.ok(res.body.outcome.source.fallbackReason, '兜底来源应带安全类别原因');
+    assert.equal(res.body.outcome.retention.status, 'skipped');
+    assert.equal(res.body.outcome.retention.reason, 'preview');
+    assert.equal(res.body.outcome.retention.resultId, undefined);
     assertNoSensitive(res.body.outcome, [secret, providerKey, requestSentinel, upstreamSentinel, promptSentinel, 'sk-']);
 
     // 早退失败响应（非法 JSON）：只放安全错误码，不带请求体/密钥
@@ -990,6 +1015,7 @@ test('D01 ⑨ 安全脱敏与回归：outcome 不含原文/上游响应体/promp
     assert.equal(failed.body.outcome.generation.terminal, 'denied');
     assert.equal(failed.body.outcome.content.verdict, 'not_applicable');
     assert.equal(failed.body.outcome.change.verdict, 'not_applicable');
+    assert.equal(failed.body.outcome.retention.status, 'not_attempted');
     assertNoSensitive(failed.body.outcome, [secret, providerKey, requestSentinel, upstreamSentinel, promptSentinel, 'sk-']);
 
     // 流式早退同样带脱敏 outcome
@@ -1007,5 +1033,244 @@ test('D01 ⑨ 安全脱敏与回归：outcome 不含原文/上游响应体/promp
     assert.equal(env.fetchCalls(), 0, '全流程 0 外连');
   } finally {
     env.cleanup();
+  }
+});
+
+test('D01 ⑩ A-75 枚举契约：content=manual_review、reason 可选、reasonCodes 校验在服务端与客户端同步', async () => {
+  const baseOutcome: any = {
+    schemaVersion: 1,
+    verified: true,
+    generation: { terminal: 'completed' },
+    content: { verdict: 'manual_review', basis: 'delivery_check', blocked: false, manualReview: true, reasonCodes: ['delivery_check'] },
+    change: { verdict: 'changed', reasonCodes: ['changed'] },
+    retention: { status: 'saved', resultId: 'rw-codes-1' },
+    source: { kind: 'cloud', provider: 'profile', model: 'm1', fallback: false },
+    reason: { code: 'manual_review' },
+  };
+  assert.equal(isRewriteOutcome(baseOutcome), true, 'manual_review 是合法 content 枚举');
+
+  // 缺少 reason 的新 outcome 仍合法，不得被降级
+  const noReason = { ...baseOutcome };
+  delete noReason.reason;
+  assert.equal(isRewriteOutcome(noReason), true, 'reason 可选，缺省仍合法');
+
+  // reason 存在但非对象/空码/非安全短码 → invalid
+  for (const badReason of [null, {}, { code: '' }, { code: 'bad code!' }, { code: 'x'.repeat(65) }, 'ok', []]) {
+    assert.equal(isRewriteOutcome({ ...baseOutcome, reason: badReason }), false, `非法 reason 应 invalid: ${JSON.stringify(badReason)}`);
+  }
+  // reasonCodes 存在但非数组/含非法项 → invalid
+  for (const badCodes of ['ok', [1], ['good', 'bad code!'], [''], [null]]) {
+    assert.equal(
+      isRewriteOutcome({ ...baseOutcome, content: { ...baseOutcome.content, reasonCodes: badCodes } }),
+      false,
+      `content.reasonCodes 非法应 invalid: ${JSON.stringify(badCodes)}`,
+    );
+    assert.equal(
+      isRewriteOutcome({ ...baseOutcome, change: { ...baseOutcome.change, reasonCodes: badCodes } }),
+      false,
+      `change.reasonCodes 非法应 invalid: ${JSON.stringify(badCodes)}`,
+    );
+  }
+  assert.deepEqual(safeOutcomeReasonCodes(['a', 'b', 'a']), ['a', 'b']);
+  assert.equal(safeOutcomeReasonCodes([]), undefined, '空数组不输出');
+  assert.equal(safeOutcomeReasonCodes(['ok', 'bad code!']), undefined);
+
+  // 旧 outcome 携带 'manual' → invalid，不得自动改写为 manual_review
+  const oldManualVerdict = { ...baseOutcome, content: { ...baseOutcome.content, verdict: 'manual' } };
+  assert.equal(isRewriteOutcome(oldManualVerdict), false, "旧 content.verdict='manual' 必须判 invalid");
+
+  // 真实路由：deliveryCheck 的旧 manual 状态映射为 outcome manual_review
+  const sourceText = '每活动日预算不超过5美元。';
+  const env = mountRoute({ llm: { complete: async () => ({ text: '每活动日预算大约5美元。' }) } });
+  try {
+    const res = await call(env.server, 'POST', '/rewrite', {
+      stage: 'refine',
+      text: sourceText,
+      sourceText,
+      constraintText: sourceText,
+      tier: 'standard',
+      sessionId: 'sess-manual',
+      requestId: 'req-manual',
+    });
+    assert.equal(res.body.ok, true, JSON.stringify(res.body).slice(0, 500));
+    assert.equal(res.body.deliveryCheck.manualReview, true, '旧 deliveryCheck.manualReview 协议保留');
+    assert.equal(res.body.deliveryCheck.status, 'manual', '旧 deliveryCheck.status=manual 协议保留');
+    assertLegalOutcome(res.body.outcome);
+    assert.equal(res.body.outcome.content.verdict, 'manual_review');
+    assert.notEqual(res.body.outcome.content.verdict, 'manual');
+    assert.equal(res.body.outcome.content.manualReview, true);
+    assert.equal(res.body.outcome.verified, true);
+    assert.equal(res.body.outcome.reason.code, 'manual_review');
+    assert.equal(env.fetchCalls(), 0);
+  } finally {
+    env.cleanup();
+  }
+
+  // 客户端：同一口径（缺 reason 接受、reason/reasonCodes 非法降级为未验证）
+  const { source, languages, client } = loadClient();
+  const zh = languages.get('zh')!;
+  const translate = (key: string) => zh[key] || key;
+  const helpers = client.__test!;
+  const newPayload = { ok: true, id: 'rw-client-new', text: '新正文', persisted: true, outcome: baseOutcome };
+
+  const normalizedNoReason = helpers.normalizeRewritePayload({ ...newPayload, outcome: noReason });
+  assert.equal(normalizedNoReason.outcome.verified, true, '客户端缺 reason 仍接受新包');
+  const noReasonView = helpers.outcomeStatusView(normalizedNoReason.outcome, translate);
+  assert.equal(noReasonView.verified, true);
+  assert.ok(noReasonView.label.includes('原因:-'), `缺 reason 展示占位: ${noReasonView.label}`);
+  assert.equal(helpers.outcomeDataAttributes(normalizedNoReason.outcome)['data-pe-outcome-reason'], '');
+
+  const normalizedValidCodes = helpers.normalizeRewritePayload(newPayload);
+  assert.equal(normalizedValidCodes.outcome.verified, true);
+  assert.equal(normalizedValidCodes.outcome.content.verdict, 'manual_review');
+
+  const normalizedBadReason = helpers.normalizeRewritePayload({ ...newPayload, outcome: { ...baseOutcome, reason: { code: 'bad code!' } } });
+  assert.equal(normalizedBadReason.outcome.verified, false, '客户端 reason 非法必须降级');
+  assert.equal(helpers.outcomeStatusView(normalizedBadReason.outcome, translate).label, '未验证');
+
+  const normalizedBadCodes = helpers.normalizeRewritePayload({
+    ...newPayload,
+    outcome: { ...baseOutcome, content: { ...baseOutcome.content, reasonCodes: ['ok', 'bad code!'] } },
+  });
+  assert.equal(normalizedBadCodes.outcome.verified, false, '客户端 reasonCodes 非法必须降级');
+  assert.equal(helpers.outcomeStatusView(normalizedBadCodes.outcome, translate).label, '未验证');
+
+  const normalizedOldManual = helpers.normalizeRewritePayload({ ...newPayload, outcome: oldManualVerdict });
+  assert.equal(normalizedOldManual.outcome.verified, false, '旧 manual 包客户端降级为未验证');
+  assert.equal(normalizedOldManual.outcome.content.verdict, 'unverified');
+  assert.equal(helpers.outcomeStatusView(normalizedOldManual.outcome, translate).label, '未验证');
+
+  // 既有 guard/deliveryCheck 的 'manual' 协议不得被全局替换
+  assert.match(source, /status === 'manual'/);
+  assert.match(source, /manualReview \? 'manual' : 'pass'/);
+});
+
+test('D01 ⑪ retention 四枚举与逐 reason 固定映射表（saved/skipped/failed/not_attempted）', () => {
+  assert.deepEqual(mapOutcomeRetention({ saved: true, resultId: 'rw-1' }), { status: 'saved', resultId: 'rw-1' });
+  assert.equal(mapOutcomeRetention({ saved: true, resultId: 'rw-1', traced: true }).status, 'saved', '实际写入优先，不掩盖 saved');
+
+  // skipped 仅限 trace / persistence_disabled / cleanup_stale / preview
+  assert.deepEqual(mapOutcomeRetention({ cleanupStale: true, traced: true }), { status: 'skipped', reason: 'cleanup_stale' });
+  assert.deepEqual(mapOutcomeRetention({ traced: true }), { status: 'skipped', reason: 'trace' });
+  assert.deepEqual(mapOutcomeRetention({ persistenceDisabled: true }), { status: 'skipped', reason: 'persistence_disabled' });
+  assert.deepEqual(mapOutcomeRetention({ preview: true }), { status: 'skipped', reason: 'preview' });
+  for (const reason of ['trace', 'persistence_disabled', 'cleanup_stale', 'preview']) {
+    assert.deepEqual(mapOutcomeRetention({ persistSkipped: reason }), { status: 'skipped', reason });
+  }
+
+  // failed 仅限尝试落盘失败
+  assert.deepEqual(mapOutcomeRetention({ persistError: 'result_too_large' }), { status: 'failed', reason: 'result_too_large' });
+  assert.deepEqual(mapOutcomeRetention({ persistError: 'disk_full' }), { status: 'failed', reason: 'disk_full' });
+  assert.equal(mapOutcomeRetention({ persistError: 'bad error sk-secret' }).reason, 'bad', 'failed reason 只保留安全短码');
+  assert.equal(mapOutcomeRetention({ persistError: 'result_too_large' }).status, 'failed', 'not_attempted 不得掩盖 failed');
+
+  // not_attempted：partial/provider_none/under_min/not_stored/其余 persistSkipped
+  assert.deepEqual(mapOutcomeRetention({ partial: true, partialReason: 'stream_cut' }), { status: 'not_attempted', reason: 'stream_cut' });
+  assert.deepEqual(mapOutcomeRetention({ partial: true }), { status: 'not_attempted', reason: 'partial' });
+  assert.deepEqual(mapOutcomeRetention({ providerNone: true }), { status: 'not_attempted', reason: 'provider_none' });
+  assert.deepEqual(mapOutcomeRetention({ underMin: true }), { status: 'not_attempted', reason: 'under_min' });
+  assert.deepEqual(mapOutcomeRetention({ persistSkipped: 'not_stored' }), { status: 'not_attempted', reason: 'not_stored' });
+  assert.deepEqual(mapOutcomeRetention({ persistSkipped: 'empty_input' }), { status: 'not_attempted', reason: 'empty_input' });
+  assert.deepEqual(mapOutcomeRetention({ persistSkipped: 'subagent_passthrough' }), { status: 'not_attempted', reason: 'subagent_passthrough' });
+  assert.deepEqual(mapOutcomeRetention({ fallbackReason: 'not_stored' }), { status: 'not_attempted', reason: 'not_stored' });
+  assert.deepEqual(mapOutcomeRetention({}), { status: 'not_attempted', reason: 'not_stored' });
+});
+
+test('D01 ⑫ legacy 旧记录/旧响应映射与旧 outcome 降级：无正文→not_attempted、manual→未验证且原文件不改写', () => {
+  const oldResponseSaved = legacyOutcome({ text: '旧响应正文', persisted: true, resultId: 'rw-old-resp', provider: 'profile', model: 'm' });
+  assert.equal(oldResponseSaved.verified, false);
+  assert.ok((oldResponseSaved.unverifiedFields ?? []).length > 0);
+  assert.deepEqual(oldResponseSaved.retention, { status: 'saved', resultId: 'rw-old-resp' });
+
+  for (const reason of ['trace', 'persistence_disabled', 'cleanup_stale', 'preview']) {
+    assert.deepEqual(legacyOutcome({ text: '旧响应正文', persistSkipped: reason }).retention, { status: 'skipped', reason });
+  }
+  assert.deepEqual(legacyOutcome({ text: '旧响应正文', persistError: 'result_too_large' }).retention, {
+    status: 'failed',
+    reason: 'result_too_large',
+  });
+  assert.deepEqual(legacyOutcome({ text: '旧响应正文', persistSkipped: 'not_stored' }).retention, {
+    status: 'not_attempted',
+    reason: 'not_stored',
+  });
+  assert.deepEqual(legacyOutcome({ text: '旧响应正文' }).retention, { status: 'not_attempted', reason: 'not_attempted' });
+  const noText = legacyOutcome({ text: '  ', retention: 'saved', resultId: 'rw-empty' });
+  assert.equal(noText.generation.terminal, 'failed');
+  assert.deepEqual(noText.retention, { status: 'not_attempted', reason: 'no_text' }, '无正文旧记录不得用 saved/skipped');
+
+  const manualStoredOutcome: any = {
+    schemaVersion: 1,
+    verified: true,
+    generation: { terminal: 'completed' },
+    content: { verdict: 'manual', basis: 'delivery_check', blocked: false, manualReview: true },
+    change: { verdict: 'changed' },
+    retention: { status: 'saved', resultId: 'rw-old-manual' },
+    source: { kind: 'cloud', provider: 'profile', model: 'old-model', fallback: false },
+    reason: { code: 'manual' },
+  };
+  const dir = mkdtempSync(join(tmpdir(), 'pe-d01-legacy-fix-'));
+  try {
+    const emptyLine = { ...oldRecord({ id: 'rw-old-empty', text: '', chars: 0 }) };
+    const manualLine = { ...oldRecord({ id: 'rw-old-manual', outcome: manualStoredOutcome }) };
+    writeFileSync(join(dir, RESULTS_FILE), `${JSON.stringify(emptyLine)}\n${JSON.stringify(manualLine)}\n`, 'utf8');
+    const before = readFileSync(join(dir, RESULTS_FILE));
+
+    const records = readResultRecords(dir);
+    assert.equal(records.length, 2);
+    const empty = records.find((record) => record.id === 'rw-old-empty')!;
+    assertLegalOutcome(empty.outcome);
+    assert.equal(empty.outcome!.verified, false);
+    assert.equal(empty.outcome!.retention.status, 'not_attempted');
+    assert.equal(empty.outcome!.retention.reason, 'no_text');
+    const manual = records.find((record) => record.id === 'rw-old-manual')!;
+    assertLegalOutcome(manual.outcome);
+    assert.equal(manual.outcome!.verified, false, "旧 outcome content='manual' 必须降级为未验证");
+    assert.equal(manual.outcome!.content.verdict, 'unverified');
+    assert.equal(manual.outcome!.retention.status, 'saved');
+    assert.equal(manual.outcome!.retention.resultId, 'rw-old-manual');
+    assert.ok((manual.outcome!.unverifiedFields ?? []).includes('content'));
+    assert.ok((manual.outcome!.unverifiedFields ?? []).includes('change'));
+    assert.ok((manual.outcome!.unverifiedFields ?? []).includes('source'));
+    assert.equal(manual.outcome!.reason!.code, 'legacy_unverified');
+    assert.equal(readFileSync(join(dir, RESULTS_FILE)).equals(before), true, '读取旧记录/旧 manual outcome 不得改写原文件');
+
+    const page = queryResultSummaries(dir);
+    for (const summary of page.items) {
+      const raw = records.find((record) => record.id === summary.id)!;
+      assert.deepEqual(summary.outcome, raw.outcome, 'toSummary 透传合成 outcome');
+    }
+
+    // 客户端：旧包/旧响应按 persisted / 策略 persistSkipped / persistError / 其余映射
+    const { source, languages, client } = loadClient();
+    const zh = languages.get('zh')!;
+    const translate = (key: string) => zh[key] || key;
+    const helpers = client.__test!;
+    const normalize = (payload: Record<string, unknown>) => helpers.normalizeRewritePayload(payload);
+
+    const retentionOf = (payload: Record<string, any>) => ({ ...payload.outcome.retention });
+    const saved = normalize({ ok: true, id: 'rw-legacy-saved', text: '旧包正文', persisted: true });
+    assert.equal(saved.outcome.verified, false);
+    assert.deepEqual(retentionOf(saved), { status: 'saved', resultId: 'rw-legacy-saved' });
+
+    const traced = normalize({ ok: true, id: 'rw-legacy-trace', text: '旧包正文', persistSkipped: 'trace' });
+    assert.deepEqual(retentionOf(traced), { status: 'skipped', reason: 'trace' });
+    const cleanup = normalize({ ok: true, id: 'rw-legacy-cleanup', text: '旧包正文', persistSkipped: 'cleanup_stale' });
+    assert.deepEqual(retentionOf(cleanup), { status: 'skipped', reason: 'cleanup_stale' });
+    const noPersist = normalize({ ok: true, id: 'rw-legacy-off', text: '旧包正文', persistSkipped: 'persistence_disabled' });
+    assert.deepEqual(retentionOf(noPersist), { status: 'skipped', reason: 'persistence_disabled' });
+
+    const failed = normalize({ ok: false, id: 'rw-legacy-fail', text: '旧包正文', persistError: 'result_too_large' });
+    assert.deepEqual(retentionOf(failed), { status: 'failed', reason: 'result_too_large' });
+    const otherSkip = normalize({ ok: true, id: 'rw-legacy-other', text: '旧包正文', persistSkipped: 'not_stored' });
+    assert.deepEqual(retentionOf(otherSkip), { status: 'not_attempted', reason: 'not_stored' });
+    const plain = normalize({ ok: true, id: 'rw-legacy-plain', text: '旧包正文' });
+    assert.deepEqual(retentionOf(plain), { status: 'not_attempted', reason: 'not_attempted' });
+
+    const oldManualPackage = normalize({ ok: true, id: 'rw-legacy-manual', text: '旧包正文', persisted: true, outcome: manualStoredOutcome });
+    assert.equal(oldManualPackage.outcome.verified, false);
+    assert.equal(oldManualPackage.outcome.content.verdict, 'unverified');
+    assert.equal(helpers.outcomeStatusView(oldManualPackage.outcome, translate).label, '未验证');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

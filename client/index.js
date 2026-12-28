@@ -4658,21 +4658,54 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
     }
 
     const OUTCOME_TERMINALS = ['completed', 'partial', 'cancelled', 'failed', 'denied', 'skipped', 'stale', 'cleanup_stale'];
-    const OUTCOME_CONTENT = ['pass', 'fail', 'manual', 'unverified', 'not_applicable'];
+    const OUTCOME_CONTENT = ['pass', 'fail', 'manual_review', 'unverified', 'not_applicable'];
     const OUTCOME_CHANGE = ['changed', 'unchanged', 'not_applicable', 'format_only', 'unverified'];
-    const OUTCOME_RETENTION = ['saved', 'skipped', 'failed'];
+    const OUTCOME_RETENTION = ['saved', 'skipped', 'failed', 'not_attempted'];
     const OUTCOME_SOURCE_KINDS = ['none', 'local', 'cloud'];
+    const OUTCOME_CODE_PATTERN = /^[A-Za-z0-9_.:-]{1,64}$/;
+    const OUTCOME_POLICY_SKIP_REASONS = ['trace', 'persistence_disabled', 'cleanup_stale', 'preview'];
+
+    function isClientSafeOutcomeCode(value) {
+      return typeof value === 'string' && value.length > 0 && OUTCOME_CODE_PATTERN.test(value);
+    }
 
     function isValidClientOutcome(value) {
       if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
       if (value.schemaVersion !== 1 || typeof value.verified !== 'boolean') return false;
       if (!value.generation || !OUTCOME_TERMINALS.includes(value.generation.terminal)) return false;
       if (!value.content || !OUTCOME_CONTENT.includes(value.content.verdict)) return false;
+      if (value.content.reasonCodes !== undefined) {
+        if (!Array.isArray(value.content.reasonCodes) || !value.content.reasonCodes.every(isClientSafeOutcomeCode)) return false;
+      }
       if (!value.change || !OUTCOME_CHANGE.includes(value.change.verdict)) return false;
+      if (value.change.reasonCodes !== undefined) {
+        if (!Array.isArray(value.change.reasonCodes) || !value.change.reasonCodes.every(isClientSafeOutcomeCode)) return false;
+      }
       if (!value.retention || !OUTCOME_RETENTION.includes(value.retention.status)) return false;
       if (!value.source || !OUTCOME_SOURCE_KINDS.includes(value.source.kind)) return false;
-      if (!value.reason || typeof value.reason.code !== 'string' || value.reason.code.length === 0) return false;
+      if (value.reason !== undefined) {
+        if (!value.reason || typeof value.reason !== 'object' || Array.isArray(value.reason)) return false;
+        if (!isClientSafeOutcomeCode(value.reason.code)) return false;
+      }
       return true;
+    }
+
+    function legacyClientRetention(item) {
+      if (item.persisted === true) {
+        const id = typeof item.id === 'string' && item.id.length > 0 ? item.id : '';
+        return { status: 'saved', ...(id ? { resultId: id } : {}) };
+      }
+      const skipRaw = typeof item.persistSkipped === 'string' ? item.persistSkipped.trim() : '';
+      const skipCode = isClientSafeOutcomeCode(skipRaw) ? skipRaw : '';
+      if (skipCode && OUTCOME_POLICY_SKIP_REASONS.includes(skipCode)) {
+        return { status: 'skipped', reason: skipCode };
+      }
+      const errRaw = typeof item.persistError === 'string' ? item.persistError.trim() : '';
+      if (errRaw.length > 0) {
+        return { status: 'failed', reason: isClientSafeOutcomeCode(errRaw) ? errRaw : 'persist_failed' };
+      }
+      if (skipCode) return { status: 'not_attempted', reason: skipCode };
+      return { status: 'not_attempted', reason: 'not_attempted' };
     }
 
     /** D01：旧包/旧版本/旧记录缺 outcome 时的只读合成；一律未验证，不冒充已保存。 */
@@ -4690,7 +4723,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         generation: { terminal: failed ? 'failed' : 'completed' },
         content: { verdict: 'unverified', basis: 'legacy' },
         change: { verdict: 'unverified' },
-        retention: { status: 'skipped', reason: 'legacy_unverified' },
+        retention: legacyClientRetention(item),
         source: { kind, provider, model, fallback: false },
         reason: { code: 'legacy_unverified' },
       };
@@ -4723,13 +4756,14 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
       }
       const retention = `${resolved.retention.status}${resolved.retention.reason ? `(${resolved.retention.reason})` : ''}`;
       const sourceText = `${resolved.source.kind}/${resolved.source.provider || '-'}/${resolved.source.model || '-'}${resolved.source.fallback ? '/fallback' : ''}`;
+      const reasonCode = resolved.reason && typeof resolved.reason.code === 'string' ? resolved.reason.code : '';
       const parts = [
         `${tr('outcomeGen')}:${resolved.generation.terminal}`,
         `${tr('outcomeContent')}:${resolved.content.verdict}`,
         `${tr('outcomeChange')}:${resolved.change.verdict}`,
         `${tr('outcomeRetention')}:${retention}`,
         `${tr('outcomeSource')}:${sourceText}`,
-        `${tr('outcomeReason')}:${resolved.reason.code}`,
+        `${tr('outcomeReason')}:${reasonCode || '-'}`,
       ];
       const label = parts.join(' · ');
       return { verified: true, unverified: false, outcome: resolved, label, text: label, detail: label };
@@ -4746,7 +4780,8 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         'data-pe-outcome-retention': resolved.retention.status,
         'data-pe-outcome-retention-reason': resolved.retention.reason || '',
         'data-pe-outcome-source': resolved.source.kind,
-        'data-pe-outcome-reason': resolved.reason.code,
+        'data-pe-outcome-reason':
+          resolved.reason && typeof resolved.reason.code === 'string' ? resolved.reason.code : '',
       };
     }
 
@@ -11782,6 +11817,8 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         cleanupLayerLabel,
         normalizeRewritePayload,
         resolveClientOutcome,
+        isValidClientOutcome,
+        legacyClientOutcome,
         outcomeStatusView,
         outcomeDataAttributes,
       },
