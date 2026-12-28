@@ -22,6 +22,24 @@ export type OutcomeGenerationTerminal =
 
 export type OutcomeContentVerdict = 'pass' | 'fail' | 'manual_review' | 'unverified' | 'not_applicable';
 
+/** D02：细分内容失败/裁剪原因短码（仅类型登记，不新增判定算法）。 */
+export type OutcomeContentIssueCode =
+  | 'length_overflow'
+  | 'trim_complete_failed'
+  | 'required_sections_missing'
+  | 'recommended_sections_missing';
+
+/** D03：再次修改证明落实的安全原因短码（仅类型登记，不新增判定算法）。 */
+export type OutcomeRefineReasonCode =
+  | 'local_format_only'
+  | 'unproven_preservation'
+  | 'ambiguous_target'
+  | 'target_not_found'
+  | 'unsupported_format'
+  | 'unverifiable_requirement'
+  | 'not_in_final'
+  | 'pending_model';
+
 export type OutcomeChangeVerdict = 'changed' | 'unchanged' | 'not_applicable' | 'format_only' | 'unverified';
 
 export type OutcomeRetentionStatus = 'saved' | 'skipped' | 'failed' | 'not_attempted';

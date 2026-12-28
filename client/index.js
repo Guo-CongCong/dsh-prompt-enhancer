@@ -678,6 +678,22 @@ window.__ModuleLoader__.load({
       outcomeSource: '来源',
       outcomeReason: '原因',
       outcomeLegacyHint: '旧数据缺少 outcome，无法验证内容/变化/来源',
+      outcomeFailureDraft: '失败样稿',
+      outcomeFailureHint: '内容未通过校验，不可作为合格新稿',
+      outcomeFailureRetentionNote: '留存状态：{status}，保存成功也不代表内容合格',
+      outcomeFailureSavedWarn: '内容失败（不可作为合格新稿）；即使已留存也不代表已验证合格',
+      contentIssue_length_overflow: '长度超出上限',
+      contentIssue_trim_complete_failed: '裁剪未完整保留',
+      contentIssue_required_sections_missing: '缺少必需章节',
+      contentIssue_recommended_sections_missing: '建议章节覆盖不足',
+      outcomeDelta: '修改证明',
+      outcomeDeltaApplied: '已落实',
+      outcomeDeltaNotApplied: '未落实',
+      outcomeDeltaUnverifiable: '无法验证',
+      outcomeDeltaUnverified: '未验证（缺少修改证明）',
+      outcomeDeltaUnverifiedHint: '旧记录或缺少证明数据，不能确认修改已落实',
+      outcomeDeltaStale: '修改证明已失效',
+      outcomeDeltaStaleHint: '当前稿与证明记录的指纹不一致，修改是否落实不可信',
       traceEnable: '开启隐私模式',
       traceDisable: '关闭隐私模式',
       traceOn: '本窗口隐私模式已开启',
@@ -1174,6 +1190,22 @@ window.__ModuleLoader__.load({
       outcomeSource: 'source',
       outcomeReason: 'reason',
       outcomeLegacyHint: 'Old data has no outcome; content/change/source cannot be verified',
+      outcomeFailureDraft: 'Failed draft',
+      outcomeFailureHint: 'Content failed verification and cannot be used as a qualified draft',
+      outcomeFailureRetentionNote: 'retention: {status}; saved does not mean qualified',
+      outcomeFailureSavedWarn: 'Content failed (not a qualified draft); even if saved, it is not verified as qualified',
+      contentIssue_length_overflow: 'Length exceeds limit',
+      contentIssue_trim_complete_failed: 'Trim did not preserve everything',
+      contentIssue_required_sections_missing: 'Required sections missing',
+      contentIssue_recommended_sections_missing: 'Recommended section coverage too low',
+      outcomeDelta: 'Refine proof',
+      outcomeDeltaApplied: 'applied',
+      outcomeDeltaNotApplied: 'not applied',
+      outcomeDeltaUnverifiable: 'unverifiable',
+      outcomeDeltaUnverified: 'Unverified (no refine proof)',
+      outcomeDeltaUnverifiedHint: 'Old record or missing proof; cannot confirm the refinement was applied',
+      outcomeDeltaStale: 'Refine proof expired',
+      outcomeDeltaStaleHint: 'Current draft hash differs from the proof; applied status cannot be trusted',
       traceEnable: 'Enable private mode',
       traceDisable: 'Disable private mode',
       traceOn: 'Private mode is on for this window',
@@ -4733,21 +4765,204 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
       return isValidClientOutcome(outcome) ? outcome : legacyClientOutcome(source);
     }
 
-    /** 响应归一：保留全部旧字段，只在顶层补/规范 outcome。 */
-    function normalizeRewritePayload(payload) {
-      if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return payload;
-      const outcome = resolveClientOutcome(payload.outcome, payload);
-      return { ...payload, outcome };
+    const CONTENT_ISSUE_CODES = [
+      'length_overflow',
+      'trim_complete_failed',
+      'required_sections_missing',
+      'recommended_sections_missing',
+    ];
+    const DELTA_ITEM_KINDS = ['format', 'content', 'unverifiable'];
+    const DELTA_ITEM_STATUSES = ['applied', 'not_applied', 'unverifiable'];
+    const DELTA_HASH_PATTERN = /^[0-9a-f]{16}$/;
+
+    /** D03：与服务端同口径的 UTF-8 FNV-1a 64-bit（16 位小写 hex）。 */
+    function clientContentHash(value) {
+      const text = typeof value === 'string' ? value : '';
+      const bytes = [];
+      for (let i = 0; i < text.length; i += 1) {
+        let cp = text.charCodeAt(i);
+        if (cp >= 0xd800 && cp <= 0xdbff && i + 1 < text.length) {
+          const lo = text.charCodeAt(i + 1);
+          if (lo >= 0xdc00 && lo <= 0xdfff) {
+            cp = 0x10000 + ((cp - 0xd800) << 10) + (lo - 0xdc00);
+            i += 1;
+          }
+        }
+        if (cp < 0x80) bytes.push(cp);
+        else if (cp < 0x800) bytes.push(0xc0 | (cp >> 6), 0x80 | (cp & 0x3f));
+        else if (cp < 0x10000) bytes.push(0xe0 | (cp >> 12), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f));
+        else bytes.push(0xf0 | (cp >> 18), 0x80 | ((cp >> 12) & 0x3f), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f));
+      }
+      let hash = 0xcbf29ce484222325n;
+      const prime = 0x100000001b3n;
+      const mask = 0xffffffffffffffffn;
+      for (const byte of bytes) {
+        hash ^= BigInt(byte);
+        hash = (hash * prime) & mask;
+      }
+      return hash.toString(16).padStart(16, '0');
     }
 
-    function outcomeStatusView(outcome, translate) {
+    function normalizeClientContentIssues(value) {
+      if (!Array.isArray(value)) return [];
+      const issues = [];
+      for (const raw of value) {
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+        const code = typeof raw.code === 'string' && CONTENT_ISSUE_CODES.includes(raw.code) ? raw.code : '';
+        const severity = raw.severity === 'error' || raw.severity === 'warning' ? raw.severity : '';
+        if (!code || !severity) continue;
+        const issue = { code, severity };
+        if (raw.details && typeof raw.details === 'object' && !Array.isArray(raw.details)) {
+          const details = {};
+          if (typeof raw.details.kind === 'string') details.kind = raw.details.kind.slice(0, 64);
+          if (typeof raw.details.cap === 'number' && Number.isFinite(raw.details.cap)) details.cap = raw.details.cap;
+          if (typeof raw.details.actual === 'number' && Number.isFinite(raw.details.actual)) details.actual = raw.details.actual;
+          if (Array.isArray(raw.details.missing)) {
+            details.missing = raw.details.missing.filter((item) => typeof item === 'string').map((item) => item.slice(0, 64)).slice(0, 20);
+          }
+          if (typeof raw.details.coverage === 'number' && Number.isFinite(raw.details.coverage)) details.coverage = raw.details.coverage;
+          if (Object.keys(details).length > 0) issue.details = details;
+        }
+        issues.push(issue);
+      }
+      return issues.sort((a, b) => CONTENT_ISSUE_CODES.indexOf(a.code) - CONTENT_ISSUE_CODES.indexOf(b.code));
+    }
+
+    /** D03：规范化并校验 delta；不合法返回 undefined（按无证明处理）。 */
+    function normalizeClientDelta(value, context) {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+      if (value.schemaVersion !== 1) return undefined;
+      const hashes = ['sourceHash', 'baseDraftHash', 'incrementHash', 'finalHash'];
+      for (const key of hashes) {
+        if (typeof value[key] !== 'string' || !DELTA_HASH_PATTERN.test(value[key])) return undefined;
+      }
+      if (!Array.isArray(value.items) || value.items.length > 12) return undefined;
+      const items = [];
+      for (const raw of value.items) {
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+        if (typeof raw.id !== 'string' || raw.id.length === 0 || raw.id.length > 32) return undefined;
+        if (!DELTA_ITEM_KINDS.includes(raw.kind)) return undefined;
+        if (typeof raw.snippet !== 'string') return undefined;
+        if (!DELTA_ITEM_STATUSES.includes(raw.status)) return undefined;
+        const item = { id: raw.id, kind: raw.kind, snippet: raw.snippet, status: raw.status };
+        if (typeof raw.reasonCode === 'string' && isClientSafeOutcomeCode(raw.reasonCode)) item.reasonCode = raw.reasonCode;
+        else if (raw.reasonCode !== undefined) item.reasonCode = 'unverified';
+        items.push(item);
+      }
+      let supplement;
+      if (value.supplement !== undefined) {
+        if (typeof value.supplement !== 'string') return undefined;
+        supplement = value.supplement;
+      }
+      const delta = {
+        schemaVersion: 1,
+        sourceHash: value.sourceHash,
+        baseDraftHash: value.baseDraftHash,
+        incrementHash: value.incrementHash,
+        finalHash: value.finalHash,
+        ...(value.stale === true ? { stale: true } : {}),
+        items,
+        ...(supplement !== undefined ? { supplement } : {}),
+      };
+      const ctx = context && typeof context === 'object' ? context : {};
+      let stale = delta.stale === true || ctx.edited === true;
+      if (!stale && typeof ctx.finalText === 'string' && clientContentHash(ctx.finalText) !== delta.finalHash) stale = true;
+      if (!stale && typeof ctx.currentDraftText === 'string' && clientContentHash(ctx.currentDraftText) !== delta.baseDraftHash) stale = true;
+      if (stale) delta.stale = true;
+      return delta;
+    }
+
+    function applyClientDeltaStaleness(delta, context) {
+      return normalizeClientDelta(delta, context);
+    }
+
+    function deltaStatusView(delta, translate, context) {
       const tr = typeof translate === 'function' ? translate : (key) => key;
+      const resolved = normalizeClientDelta(delta, context);
+      if (!resolved) {
+        return {
+          present: false,
+          stale: false,
+          unverified: true,
+          label: tr('outcomeDeltaUnverified'),
+          detail: tr('outcomeDeltaUnverifiedHint'),
+          appliedCount: 0,
+          total: 0,
+          data: {
+            'data-pe-delta': 'unverified',
+            'data-pe-delta-stale': 'false',
+            'data-pe-delta-applied': '0',
+            'data-pe-delta-total': '0',
+          },
+        };
+      }
+      const total = resolved.items.length;
+      if (resolved.stale === true) {
+        const label = tr('outcomeDeltaStale');
+        return {
+          present: true,
+          stale: true,
+          unverified: true,
+          delta: resolved,
+          label,
+          detail: tr('outcomeDeltaStaleHint'),
+          appliedCount: 0,
+          total,
+          data: {
+            'data-pe-delta': 'stale',
+            'data-pe-delta-stale': 'true',
+            'data-pe-delta-applied': '0',
+            'data-pe-delta-total': String(total),
+          },
+        };
+      }
+      const appliedCount = resolved.items.filter((item) => item.status === 'applied').length;
+      const label = `${tr('outcomeDelta')}: ${appliedCount}/${total} ${tr('outcomeDeltaApplied')}`;
+      return {
+        present: true,
+        stale: false,
+        unverified: false,
+        delta: resolved,
+        label,
+        detail: label,
+        appliedCount,
+        total,
+        data: {
+          'data-pe-delta': 'fresh',
+          'data-pe-delta-stale': 'false',
+          'data-pe-delta-applied': String(appliedCount),
+          'data-pe-delta-total': String(total),
+        },
+      };
+    }
+
+    /** 响应归一：保留全部旧字段，只在顶层补/规范 outcome、contentIssues、delta。 */
+    function normalizeRewritePayload(payload, context) {
+      if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return payload;
+      const outcome = resolveClientOutcome(payload.outcome, payload);
+      const contentIssues = normalizeClientContentIssues(
+        payload.contentIssues !== undefined ? payload.contentIssues : payload.expandHardening && payload.expandHardening.issues,
+      );
+      const ctx = context && typeof context === 'object' ? context : {};
+      const deltaContext = { ...ctx, finalText: typeof ctx.finalText === 'string' ? ctx.finalText : typeof payload.text === 'string' ? payload.text : undefined };
+      const delta = payload.delta !== undefined ? normalizeClientDelta(payload.delta, deltaContext) : undefined;
+      const next = { ...payload, outcome, contentIssues };
+      if (delta) next.delta = delta;
+      else if (payload.delta !== undefined) delete next.delta;
+      return next;
+    }
+
+    function outcomeStatusView(outcome, translate, contentIssues) {
+      const tr = typeof translate === 'function' ? translate : (key) => key;
+      const issues = normalizeClientContentIssues(contentIssues);
       const resolved = isValidClientOutcome(outcome) ? outcome : legacyClientOutcome({});
       if (resolved.verified !== true) {
         const label = tr('outcomeUnverified');
         return {
           verified: false,
           unverified: true,
+          contentFailed: false,
+          contentIssues: issues,
           outcome: resolved,
           label,
           text: label,
@@ -4757,6 +4972,8 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
       const retention = `${resolved.retention.status}${resolved.retention.reason ? `(${resolved.retention.reason})` : ''}`;
       const sourceText = `${resolved.source.kind}/${resolved.source.provider || '-'}/${resolved.source.model || '-'}${resolved.source.fallback ? '/fallback' : ''}`;
       const reasonCode = resolved.reason && typeof resolved.reason.code === 'string' ? resolved.reason.code : '';
+      const hasErrorIssue = issues.some((issue) => issue.severity === 'error');
+      const contentFailed = resolved.content.verdict === 'fail' || hasErrorIssue;
       const parts = [
         `${tr('outcomeGen')}:${resolved.generation.terminal}`,
         `${tr('outcomeContent')}:${resolved.content.verdict}`,
@@ -4765,12 +4982,24 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         `${tr('outcomeSource')}:${sourceText}`,
         `${tr('outcomeReason')}:${reasonCode || '-'}`,
       ];
+      if (contentFailed) parts.push(`${tr('outcomeFailureDraft')} (${tr('outcomeFailureRetentionNote').replace('{status}', resolved.retention.status)})`);
       const label = parts.join(' · ');
-      return { verified: true, unverified: false, outcome: resolved, label, text: label, detail: label };
+      return {
+        verified: true,
+        unverified: false,
+        contentFailed,
+        contentIssues: issues,
+        outcome: resolved,
+        label,
+        text: label,
+        detail: contentFailed ? `${tr('outcomeFailureHint')} · ${label}` : label,
+      };
     }
 
-    function outcomeDataAttributes(outcome) {
+    function outcomeDataAttributes(outcome, contentIssues) {
       const resolved = isValidClientOutcome(outcome) ? outcome : legacyClientOutcome({});
+      const issues = normalizeClientContentIssues(contentIssues);
+      const contentFailed = resolved.content.verdict === 'fail' || issues.some((issue) => issue.severity === 'error');
       return {
         'data-pe-outcome': 'true',
         'data-pe-outcome-verified': String(resolved.verified === true),
@@ -4782,15 +5011,26 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         'data-pe-outcome-source': resolved.source.kind,
         'data-pe-outcome-reason':
           resolved.reason && typeof resolved.reason.code === 'string' ? resolved.reason.code : '',
+        'data-pe-outcome-fail': String(contentFailed),
+        'data-pe-outcome-failure-sample': String(contentFailed),
+        'data-pe-content-issues': issues.map((issue) => issue.code).join(','),
       };
     }
 
     /** 恢复历史结果/版本时，把结构化待确认项与 fallback 元数据一并带入 rewrite 状态。 */
-    function buildRestoredRewrite(item, origin) {
+    function buildRestoredRewrite(item, origin, context) {
       const questions = Array.isArray(item.questions) ? item.questions.slice() : null;
       const assumptions = Array.isArray(item.assumptions) ? item.assumptions.slice() : null;
       const fallback = restoredFallbackMeta(item);
       const outcome = resolveClientOutcome(item.outcome, item);
+      const contentIssues = normalizeClientContentIssues(item.contentIssues);
+      const ctx = context && typeof context === 'object' ? context : {};
+      const delta = item.delta !== undefined
+        ? normalizeClientDelta(item.delta, {
+            ...ctx,
+            finalText: typeof ctx.finalText === 'string' ? ctx.finalText : typeof item.text === 'string' ? item.text : undefined,
+          })
+        : undefined;
       return {
         id: typeof item.id === 'string' ? item.id : '',
         text: item.text,
@@ -4805,6 +5045,9 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         autoCompressedReason: item.autoCompressedReason || '',
         compressCalls: item.compressCalls,
         outcome,
+        contentIssues,
+        ...(item.retained && typeof item.retained === 'object' ? { retained: item.retained } : {}),
+        ...(delta ? { delta } : {}),
         ...(questions !== null ? { questions } : {}),
         ...(assumptions !== null ? { assumptions } : {}),
         ...(fallback.present ? { fallbackHint: fallback.value } : {}),
@@ -4814,7 +5057,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
     }
 
     /** 版本快照同步保存 questions / assumptions / fallback / outcome 元数据；旧快照缺字段保持缺字段。 */
-    function buildRewriteVersion(payload, sourceText, at) {
+    function buildRewriteVersion(payload, sourceText, at, context) {
       const version = {
         at,
         text: typeof payload.text === 'string' ? payload.text : '',
@@ -4829,6 +5072,17 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
       const fallback = restoredFallbackMeta(payload);
       if (fallback.present) version.fallbackHint = fallback.value;
       if (isValidClientOutcome(payload.outcome)) version.outcome = payload.outcome;
+      const contentIssues = normalizeClientContentIssues(
+        payload.contentIssues !== undefined ? payload.contentIssues : payload.expandHardening && payload.expandHardening.issues,
+      );
+      if (contentIssues.length > 0) version.contentIssues = contentIssues;
+      if (payload.delta !== undefined) {
+        const delta = normalizeClientDelta(payload.delta, {
+          ...(context && typeof context === 'object' ? context : {}),
+          finalText: typeof payload.text === 'string' ? payload.text : undefined,
+        });
+        if (delta) version.delta = delta;
+      }
       return version;
     }
 
@@ -6636,7 +6890,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           setEditingRewrite(false);
 
           const acceptPayload = (payload) => {
-            payload = normalizeRewritePayload(payload);
+            payload = normalizeRewritePayload(payload, refine ? { currentDraftText: constraintText } : undefined);
             setRewriteCancel(null);
             setStreamCancel(null);
             setStreamText('');
@@ -8218,8 +8472,22 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           const time = formatDuration(rewrite.durationMs);
           return `${provider}${model}${time ? ` · ${time}` : ''}`;
         })();
+        const rewriteContentIssues = rewrite
+          ? normalizeClientContentIssues(
+              rewrite.contentIssues !== undefined ? rewrite.contentIssues : rewrite.expandHardening && rewrite.expandHardening.issues,
+            )
+          : [];
         const rewriteOutcomeView = rewrite
-          ? outcomeStatusView(resolveClientOutcome(rewrite.outcome, rewrite), t)
+          ? outcomeStatusView(resolveClientOutcome(rewrite.outcome, rewrite), t, rewriteContentIssues)
+          : null;
+        const rewriteDraftEdited = Boolean(
+          rewrite && ((typeof rewrite.text === 'string' && typeof rewriteText === 'string' && rewrite.text.length > 0 && rewriteText !== rewrite.text) || edited),
+        );
+        const rewriteDeltaView = rewrite
+          ? deltaStatusView(rewrite.delta, t, {
+              finalText: typeof rewriteText === 'string' && rewriteText.length > 0 ? rewriteText : rewrite.text,
+              edited: rewriteDraftEdited,
+            })
           : null;
         const fallbackView = resolveFallbackView(rewrite, t);
         const fallbackCandidates = profiles.filter((item) => item && item.hasApiKey === true && item.id !== activeProfileId);
@@ -9333,7 +9601,13 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
             const detailTitle = detailIntentLabel ? `${detailStageLabel} · ${detailIntentLabel}` : detailStageLabel;
             const detailTime = formatHistoryTimestamp(resultDetail.at);
             const detailText = String(resultDetail.text || '').trim() || '—';
-            const detailOutcomeView = outcomeStatusView(resolveClientOutcome(resultDetail.outcome, resultDetail), t);
+            const detailContentIssues = normalizeClientContentIssues(
+              resultDetail.contentIssues !== undefined
+                ? resultDetail.contentIssues
+                : resultDetail.expandHardening && resultDetail.expandHardening.issues,
+            );
+            const detailOutcomeView = outcomeStatusView(resolveClientOutcome(resultDetail.outcome, resultDetail), t, detailContentIssues);
+            const detailDeltaView = deltaStatusView(resultDetail.delta, t, { finalText: String(resultDetail.text || '') });
             body.push(
               h(
                 'div',
@@ -9422,16 +9696,58 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                     h(
                       'span',
                       {
-                        className: `pe-outcome-tag${detailOutcomeView.unverified ? ' pe-outcome-unverified' : ''}`,
+                        className: `pe-outcome-tag${detailOutcomeView.unverified ? ' pe-outcome-unverified' : ''}${detailOutcomeView.contentFailed ? ' pe-outcome-fail' : ''}`,
                         title: detailOutcomeView.detail,
                         ...outcomeDataAttributes(detailOutcomeView.outcome),
+                        'data-pe-content-issues': detailContentIssues.map((issue) => issue.code).join(','),
+                        'data-pe-outcome-fail': String(detailOutcomeView.contentFailed === true),
                       },
                       detailOutcomeView.label,
+                    ),
+                    h(
+                      'span',
+                      {
+                        className: `pe-delta-tag${detailDeltaView.stale ? ' pe-delta-stale' : detailDeltaView.present ? '' : ' pe-delta-unverified'}`,
+                        title: detailDeltaView.detail,
+                        ...detailDeltaView.data,
+                      },
+                      detailDeltaView.label,
                     ),
                   ),
                 ),
                 resultDetail.truncated
                   ? h('div', { className: 'pe-result-warning' }, t('resultTruncated'))
+                  : null,
+                detailOutcomeView.contentFailed
+                  ? h(
+                      'div',
+                      {
+                        className: 'pe-result-warning pe-content-fail',
+                        'data-pe-content-fail': 'true',
+                        role: 'alert',
+                      },
+                      t('outcomeFailureSavedWarn'),
+                      ...detailContentIssues.map((issue, index) =>
+                        h(
+                          'div',
+                          { className: 'pe-content-issue', key: `detail-issue-${index}` },
+                          `${t(`contentIssue_${issue.code}`)}${issue.details && issue.details.missing && issue.details.missing.length ? `: ${issue.details.missing.slice(0, 6).join(', ')}` : ''}`,
+                        ),
+                      ),
+                    )
+                  : null,
+                detailContentIssues.length > 0 && !detailOutcomeView.contentFailed
+                  ? h(
+                      'div',
+                      { className: 'pe-result-warning pe-content-warning', 'data-pe-content-warning': 'true' },
+                      ...detailContentIssues.map((issue, index) =>
+                        h(
+                          'div',
+                          { className: 'pe-content-issue', key: `detail-warn-${index}` },
+                          t(`contentIssue_${issue.code}`),
+                        ),
+                      ),
+                    )
                   : null,
                 resultDetailView === 'raw'
                   ? h(
@@ -9588,7 +9904,15 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                     ...group.items.map((item) => {
                       const stageLabel = item.stage === 'constraint' ? t('tabNotice') : t('tabFull');
                       const intentLabel = item.intent ? intentName(t, item.intent) : '';
-                      const itemOutcomeView = outcomeStatusView(resolveClientOutcome(item.outcome, item), t);
+                      const itemContentIssues = normalizeClientContentIssues(
+                        item.contentIssues !== undefined
+                          ? item.contentIssues
+                          : item.expandHardening && item.expandHardening.issues,
+                      );
+                      const itemOutcomeView = outcomeStatusView(resolveClientOutcome(item.outcome, item), t, itemContentIssues);
+                      const itemDeltaView = item.delta !== undefined
+                        ? deltaStatusView(item.delta, t, { finalText: typeof item.text === 'string' ? item.text : '' })
+                        : null;
                       return h(
                         'button',
                         {
@@ -9608,15 +9932,28 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                           h('span', null, item.model || t('modelUnknown')),
                           h('span', null, `${item.chars} ${t('chars')}`),
                           h('span', null, item.applied ? t('resultWritten') : t('resultUnwritten')),
-                          itemOutcomeView.unverified
+                          itemOutcomeView.unverified || itemOutcomeView.contentFailed || itemContentIssues.length > 0
                             ? h(
                                 'span',
                                 {
-                                  className: 'pe-outcome-tag pe-outcome-unverified',
+                                  className: `pe-outcome-tag${itemOutcomeView.unverified ? ' pe-outcome-unverified' : ''}${itemOutcomeView.contentFailed ? ' pe-outcome-fail' : ''}`,
                                   title: itemOutcomeView.detail,
                                   ...outcomeDataAttributes(itemOutcomeView.outcome),
+                                  'data-pe-content-issues': itemContentIssues.map((issue) => issue.code).join(','),
+                                  'data-pe-outcome-fail': String(itemOutcomeView.contentFailed === true),
                                 },
                                 itemOutcomeView.label,
+                              )
+                            : null,
+                          itemDeltaView && (itemDeltaView.stale || itemDeltaView.present)
+                            ? h(
+                                'span',
+                                {
+                                  className: `pe-delta-tag${itemDeltaView.stale ? ' pe-delta-stale' : ''}`,
+                                  title: itemDeltaView.detail,
+                                  ...itemDeltaView.data,
+                                },
+                                itemDeltaView.label,
                               )
                             : null,
                         ),
@@ -10915,12 +11252,29 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                             h(
                               'span',
                               {
-                                className: `pe-outcome-tag${rewriteOutcomeView.unverified ? ' pe-outcome-unverified' : ''}`,
+                                className: `pe-outcome-tag${rewriteOutcomeView.unverified ? ' pe-outcome-unverified' : ''}${rewriteOutcomeView.contentFailed ? ' pe-outcome-fail' : ''}`,
                                 key: 'outcome-note',
                                 title: rewriteOutcomeView.detail,
                                 ...outcomeDataAttributes(rewriteOutcomeView.outcome),
+                                'data-pe-content-issues': rewriteContentIssues.map((issue) => issue.code).join(','),
+                                'data-pe-outcome-fail': String(rewriteOutcomeView.contentFailed === true),
                               },
                               rewriteOutcomeView.label,
+                            ),
+                          ]
+                        : null,
+                      rewriteDeltaView && (rewrite.stage === 'refine' || rewrite.delta !== undefined)
+                        ? [
+                            h('span', { className: 'pe-sep', key: 'delta-sep', 'aria-hidden': 'true' }, '·'),
+                            h(
+                              'span',
+                              {
+                                className: `pe-delta-tag${rewriteDeltaView.stale ? ' pe-delta-stale' : rewriteDeltaView.present ? '' : ' pe-delta-unverified'}`,
+                                key: 'delta-note',
+                                title: rewriteDeltaView.detail,
+                                ...rewriteDeltaView.data,
+                              },
+                              rewriteDeltaView.label,
                             ),
                           ]
                         : null,
@@ -10950,6 +11304,41 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                           ]
                         : null,
                     ),
+                    rewriteOutcomeView && (rewriteOutcomeView.contentFailed || rewriteContentIssues.length > 0)
+                      ? h(
+                          'div',
+                          {
+                            className: `pe-content-fail-banner${rewriteOutcomeView.contentFailed ? ' is-fail' : ' is-warn'}`,
+                            key: 'content-issues',
+                            'data-pe-content-fail': String(rewriteOutcomeView.contentFailed === true),
+                            role: 'alert',
+                          },
+                          rewriteOutcomeView.contentFailed
+                            ? h('div', { className: 'pe-content-fail-title' }, t('outcomeFailureSavedWarn'))
+                            : null,
+                          ...rewriteContentIssues.map((issue, index) =>
+                            h(
+                              'div',
+                              { className: 'pe-content-issue', key: `rewrite-issue-${index}` },
+                              `${t(`contentIssue_${issue.code}`)}${issue.details && issue.details.missing && issue.details.missing.length ? `: ${issue.details.missing.slice(0, 6).join(', ')}` : ''}`,
+                            ),
+                          ),
+                        )
+                      : null,
+                    rewriteDeltaView &&
+                    (rewrite.stage === 'refine' || rewrite.delta !== undefined) &&
+                    rewriteDeltaView.stale
+                      ? h(
+                          'div',
+                          {
+                            className: 'pe-delta-banner pe-delta-stale',
+                            key: 'delta-stale-banner',
+                            ...rewriteDeltaView.data,
+                            role: 'alert',
+                          },
+                          rewriteDeltaView.detail,
+                        )
+                      : null,
                     deliveryState.status !== 'pass' && !editingRewrite
                       ? h(
                           'div',
@@ -11821,6 +12210,11 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         legacyClientOutcome,
         outcomeStatusView,
         outcomeDataAttributes,
+        clientContentHash,
+        normalizeClientContentIssues,
+        normalizeClientDelta,
+        applyClientDeltaStaleness,
+        deltaStatusView,
       },
       apply(ctx) {
         ctx.effect(() => {

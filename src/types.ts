@@ -174,6 +174,57 @@ export interface EnhanceRequest {
   cleanupEpoch?: number;
 }
 
+/** D02：内容失败/裁剪报告（只放类型码、计数、章节标题与安全短码，不含正文） */
+export type ContentIssueCode =
+  | 'length_overflow'
+  | 'trim_complete_failed'
+  | 'required_sections_missing'
+  | 'recommended_sections_missing';
+export type ContentIssueSeverity = 'error' | 'warning';
+
+export interface ContentIssueDetails {
+  kind?: string;
+  cap?: number;
+  actual?: number;
+  missing?: string[];
+  coverage?: number;
+}
+
+export interface ContentIssue {
+  code: ContentIssueCode;
+  severity: ContentIssueSeverity;
+  details?: ContentIssueDetails;
+}
+
+/** 裁剪/去重后逐项复验保留项的轻量报告（仅安全标签，不放正文） */
+export interface RetainedProof {
+  kept: string[];
+  lost: string[];
+}
+
+/** D03：再次修改的逐条落实证明 */
+export type RefineDeltaKind = 'format' | 'content' | 'unverifiable';
+export type RefineDeltaStatus = 'applied' | 'not_applied' | 'unverifiable';
+
+export interface RefineDeltaItem {
+  id: string;
+  kind: RefineDeltaKind;
+  snippet: string;
+  status: RefineDeltaStatus;
+  reasonCode?: string;
+}
+
+export interface RefineDelta {
+  schemaVersion: 1;
+  sourceHash: string;
+  baseDraftHash: string;
+  incrementHash: string;
+  finalHash: string;
+  stale?: boolean;
+  items: RefineDeltaItem[];
+  supplement?: string;
+}
+
 /** 增强结果对象 */
 export interface EnhanceResult {
   status: ResultStatus;
@@ -209,6 +260,12 @@ export interface EnhanceResult {
    * A-75：content 使用 manual_review，retention 含 not_attempted，reason 可选并支持 reasonCodes。
    */
   outcome?: RewriteOutcome;
+  /** D02：细分内容失败/裁剪问题（固定顺序；旧字段语义保持不变） */
+  contentIssues?: ContentIssue[];
+  /** D02：裁剪后保留项复验（安全标签） */
+  retained?: RetainedProof;
+  /** D03：再次修改逐条落实证明（只进 results/响应，不写审计诊断） */
+  delta?: RefineDelta;
 }
 
 /** 混合策略的运行指标，面板可读、审计不落 */

@@ -8,8 +8,16 @@
 
 import { appendFileSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { RewriteAssumption, RewriteQuestion, RewriteQuestionKind, RewriteQuestionOption, RewriteQuestionPriority } from '../core/questions.js';
+import type {
+  RewriteAssumption,
+  RewriteQuestion,
+  RewriteQuestionKind,
+  RewriteQuestionOption,
+  RewriteQuestionPriority,
+} from '../core/questions.js';
 import { isRewriteOutcome, legacyOutcome, type RewriteOutcome } from '../core/outcome.js';
+import { normalizeRefineDelta } from '../core/rewrite.js';
+import type { ContentIssue, ContentIssueCode, ContentIssueDetails, RefineDelta, RetainedProof } from '../types.js';
 
 export const RESULTS_FILE = 'results.jsonl';
 export const RESULTS_LIMIT = 50;
@@ -91,6 +99,12 @@ export interface ResultRecord {
   fallbackHint?: string | null;
   /** D01：统一结果的生成/内容/变化/留存/来源/原因；旧记录缺省时只读合成 */
   outcome?: RewriteOutcome;
+  /** D02：细分内容失败/裁剪问题（旧记录缺省） */
+  contentIssues?: ContentIssue[];
+  /** D02：保留项复验安全标签（旧记录缺省） */
+  retained?: RetainedProof;
+  /** D03：再次修改逐条落实证明（旧记录缺省；只进 results 层） */
+  delta?: RefineDelta;
 }
 
 export interface ResultSummary {
@@ -110,6 +124,10 @@ export interface ResultSummary {
   preview: string;
   /** D01：与详情同口径的 outcome（旧记录为只读合成的未验证 outcome） */
   outcome?: RewriteOutcome;
+  /** D02：细分内容失败/裁剪问题 */
+  contentIssues?: ContentIssue[];
+  /** D03：再次修改逐条落实证明（旧记录缺省=无证明/未验证） */
+  delta?: RefineDelta;
 }
 
 export interface AppendResultInput {
@@ -134,6 +152,12 @@ export interface AppendResultInput {
   fallbackHint?: string | null;
   /** D01：可选 outcome；缺省时不写入，旧调用保持兼容 */
   outcome?: RewriteOutcome;
+  /** D02：可选细分内容失败/裁剪报告 */
+  contentIssues?: ContentIssue[];
+  /** D02：可选保留项复验 */
+  retained?: RetainedProof;
+  /** D03：可选再次修改落实证明（只进 results 层） */
+  delta?: RefineDelta;
 }
 
 /** 列表查询：只作用于摘要，不返回正文。 */
@@ -362,6 +386,71 @@ export function normalizeRestoreFallback(value: unknown): { present: boolean; va
   return { present: false };
 }
 
+const CONTENT_ISSUE_CODES = new Set<ContentIssueCode>([
+  'length_overflow',
+  'trim_complete_failed',
+  'required_sections_missing',
+  'recommended_sections_missing',
+]);
+const CONTENT_ISSUE_ORDER: ContentIssueCode[] = [
+  'length_overflow',
+  'trim_complete_failed',
+  'required_sections_missing',
+  'recommended_sections_missing',
+];
+
+function normalizeStoredContentIssues(value: unknown): ContentIssue[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const out: ContentIssue[] = [];
+  for (const raw of value.slice(0, 12)) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+    const item = raw as Record<string, unknown>;
+    if (typeof item.code !== 'string' || !CONTENT_ISSUE_CODES.has(item.code as ContentIssueCode)) continue;
+    if (item.severity !== 'error' && item.severity !== 'warning') continue;
+    const issue: ContentIssue = {
+      code: item.code as ContentIssueCode,
+      severity: item.severity,
+    };
+    if (item.details && typeof item.details === 'object' && !Array.isArray(item.details)) {
+      const rawDetails = item.details as Record<string, unknown>;
+      const details: ContentIssueDetails = {};
+      if (typeof rawDetails.kind === 'string' && /^[a-z0-9_]{1,48}$/.test(rawDetails.kind)) {
+        details.kind = rawDetails.kind;
+      }
+      if (typeof rawDetails.cap === 'number' && Number.isFinite(rawDetails.cap)) details.cap = rawDetails.cap;
+      if (typeof rawDetails.actual === 'number' && Number.isFinite(rawDetails.actual)) details.actual = rawDetails.actual;
+      if (typeof rawDetails.coverage === 'number' && Number.isFinite(rawDetails.coverage)) {
+        details.coverage = rawDetails.coverage;
+      }
+      if (Array.isArray(rawDetails.missing)) {
+        const missing = rawDetails.missing
+          .filter((entry): entry is string => typeof entry === 'string' && entry.trim().length > 0)
+          .slice(0, 24)
+          .map((entry) => narrowStoredString(entry))
+          .filter((entry): entry is string => entry !== undefined);
+        if (missing.length > 0) details.missing = missing;
+      }
+      if (Object.keys(details).length > 0) issue.details = details;
+    }
+    out.push(issue);
+  }
+  out.sort((a, b) => CONTENT_ISSUE_ORDER.indexOf(a.code) - CONTENT_ISSUE_ORDER.indexOf(b.code));
+  return out.length > 0 ? out : undefined;
+}
+
+function normalizeStoredRetained(value: unknown): RetainedProof | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const raw = value as Record<string, unknown>;
+  if (!Array.isArray(raw.kept) || !Array.isArray(raw.lost)) return undefined;
+  const clean = (list: unknown[]): string[] =>
+    list
+      .filter((entry): entry is string => typeof entry === 'string' && entry.trim().length > 0)
+      .slice(0, 64)
+      .map((entry) => narrowStoredString(entry))
+      .filter((entry): entry is string => entry !== undefined);
+  return { kept: clean(raw.kept), lost: clean(raw.lost) };
+}
+
 /** 标记哪些 ResultRecord 的 outcome 是读取旧记录时只读合成的，写回时不得落盘。 */
 const SYNTHESIZED_LEGACY_OUTCOMES = new WeakSet<ResultRecord>();
 
@@ -383,6 +472,9 @@ function normalizeRecord(value: unknown): ResultRecord | null {
   const questions = normalizeRestoreQuestions(item.questions);
   const assumptions = normalizeRestoreAssumptions(item.assumptions);
   const fallback = normalizeRestoreFallback(item);
+  const contentIssues = normalizeStoredContentIssues(item.contentIssues);
+  const retained = normalizeStoredRetained(item.retained);
+  const delta = normalizeRefineDelta(item.delta, item.text);
   const record: ResultRecord = {
     id: item.id,
     at: typeof item.at === 'string' ? item.at : '',
@@ -407,6 +499,9 @@ function normalizeRecord(value: unknown): ResultRecord | null {
     ...(questions !== undefined ? { questions } : {}),
     ...(assumptions !== undefined ? { assumptions } : {}),
     ...(fallback.present ? { fallbackHint: fallback.value ?? null } : {}),
+    ...(contentIssues ? { contentIssues } : {}),
+    ...(retained ? { retained } : {}),
+    ...(delta ? { delta } : {}),
   };
   if (isRewriteOutcome(item.outcome)) {
     record.outcome = item.outcome;
@@ -460,6 +555,8 @@ function toSummary(record: ResultRecord): ResultSummary {
     ...(record.poolAttempts ? { poolAttempts: record.poolAttempts } : {}),
     preview: record.text.replace(/\s+/g, ' ').trim().slice(0, 160),
     ...(record.outcome ? { outcome: record.outcome } : {}),
+    ...(record.contentIssues ? { contentIssues: record.contentIssues } : {}),
+    ...(record.delta ? { delta: record.delta } : {}),
   };
 }
 
@@ -544,6 +641,11 @@ export function appendResult(dir: string, input: AppendResultInput): StoreWriteR
     const questions = normalizeRestoreQuestions(input.questions);
     const assumptions = normalizeRestoreAssumptions(input.assumptions);
     const fallback = normalizeRestoreFallback(input);
+    const contentIssues = Array.isArray(input.contentIssues)
+      ? normalizeStoredContentIssues(input.contentIssues)
+      : undefined;
+    const retained = normalizeStoredRetained(input.retained);
+    const delta = normalizeRefineDelta(input.delta, clipped.text);
     const record: ResultRecord = {
       id: input.id,
       at: input.at ?? new Date().toISOString(),
@@ -569,6 +671,9 @@ export function appendResult(dir: string, input: AppendResultInput): StoreWriteR
       ...(clipped.truncated ? { truncated: true } : {}),
       ...(timings ? { timings } : {}),
       ...(input.outcome !== undefined ? { outcome: input.outcome } : {}),
+      ...(contentIssues ? { contentIssues } : {}),
+      ...(retained ? { retained } : {}),
+      ...(delta ? { delta } : {}),
     };
     appendFileSync(resultsPath(dir), `${JSON.stringify(record)}\n`, 'utf8');
     if (existing.length + 1 > RESULTS_LIMIT) {

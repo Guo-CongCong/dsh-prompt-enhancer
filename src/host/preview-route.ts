@@ -38,7 +38,23 @@ import {
 } from '../core/input-guard.js';
 import { checkDeliveryConstraints } from '../core/guard.js';
 import { runPipeline } from '../core/pipeline.js';
-import { buildCompressMessages, buildRewriteMessages, dedupeDeliveryFormLines, localRewrite, measureSpecLength, missingSectionTitleAnchors, parseCharCap, restoreWholeWordTitles, sectionTitleAnchors, trimSpecToCap, type RewriteOutcome, type TaskScene } from '../core/rewrite.js';
+import {
+  buildCompressMessages,
+  buildRefinePlan,
+  buildRewriteMessages,
+  dedupeDeliveryFormLines,
+  finalizeRefinePlan,
+  localRewrite,
+  measureSpecLength,
+  missingSectionTitleAnchors,
+  parseCharCap,
+  restoreWholeWordTitles,
+  sectionTitleAnchors,
+  trimSpecToCap,
+  type RefinePlan,
+  type RewriteOutcome,
+  type TaskScene,
+} from '../core/rewrite.js';
 import {
   mapChange,
   mapOutcomeRetention,
@@ -52,7 +68,7 @@ import {
 } from '../core/outcome.js';
 import { schemaForScene } from '../core/spec-schema.js';
 import { specHeadingTitles } from '../core/outline.js';
-import { hardenExpandOutput } from './expand-hardening.js';
+import { hardenExpandOutput, sortContentIssues } from './expand-hardening.js';
 import {
   anchorCoverage,
   anchorCoverageFor,
@@ -134,7 +150,7 @@ import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
-import type { DiffLine, ResolvedConfig, Tier } from '../types.js';
+import type { ContentIssue, DiffLine, RefineDelta, ResolvedConfig, RetainedProof, Tier } from '../types.js';
 import {
   computeAccessPolicy,
   copyAccessPolicy,
@@ -1666,6 +1682,12 @@ interface LastRewriteInfo {
   validSample?: boolean;
   /** D01：与响应同口径的 outcome */
   outcome?: OutcomeReport;
+  /** D02：细分内容失败/裁剪问题（固定顺序） */
+  contentIssues?: ContentIssue[];
+  /** D02：保留项复验（安全标签） */
+  retained?: RetainedProof;
+  /** D03：再次修改逐条落实证明（不写 audit/diagnostics） */
+  delta?: RefineDelta;
 }
 
 type LastFailureInfo = FailureReport & { at: string; channel: string; sessionId?: string; projectId?: string };
@@ -1682,6 +1704,10 @@ interface PreparedRewrite {
   decision: TaskDecision;
   messages: { system: string; user: string };
   model: string | undefined;
+  /** D03：refine 增量条目规划（本地格式先应用，原稿哈希基准） */
+  refinePlan?: RefinePlan;
+  /** D03：当前稿原文（change 判定与 model 复验基准，不被本地格式改写） */
+  refineBaseText?: string;
 }
 
 function prepareRewrite(body: PreviewBody, config: ResolvedConfig): PreparedRewrite {
@@ -1698,7 +1724,9 @@ function prepareRewrite(body: PreviewBody, config: ResolvedConfig): PreparedRewr
   const stage: PreparedRewrite['stage'] = isRefine ? 'refine' : body.stage === 'expand' ? 'expand' : 'raw';
   const sourceText =
     typeof body.sourceText === 'string' && body.sourceText.trim().length > 0 ? body.sourceText : text;
-  const constraintText = typeof body.constraintText === 'string' ? body.constraintText : '';
+  const rawConstraintText = typeof body.constraintText === 'string' ? body.constraintText : '';
+  const refinePlan = isRefine ? buildRefinePlan(sourceText, rawConstraintText, text) : undefined;
+  const constraintText = refinePlan ? refinePlan.workingDraft : rawConstraintText;
   const pre = preprocess(sourceText, config.values.maxInputChars);
   const requestedTier = pickTier(body.tier) ?? config.values.defaultTier;
   const classification = selectTier({
@@ -1729,6 +1757,7 @@ function prepareRewrite(body: PreviewBody, config: ResolvedConfig): PreparedRewr
     decision,
     messages,
     model,
+    ...(refinePlan ? { refinePlan, refineBaseText: rawConstraintText } : {}),
   };
 }
 
@@ -2939,13 +2968,72 @@ function finalizeRewrite(args: {
       : null;
   const finalText = hardened?.text ?? finalOutcome.text;
   // B10：最终交付出口统一逐项比对约束；裁剪/流合并/回退/编辑后都在这里重算
-  const deliveryCheck =
+  const deliveryCheckRaw =
     hardened?.deliveryCheck ??
     checkDeliveryConstraints({
       sourceText: prepared.sourceText,
       finalText,
       decision: prepared.decision,
     });
+  // D02：固定顺序汇总四类内容失败/裁剪问题；旧 deliveryCheck 旧字段语义不变，只附加可选报告字段。
+  const collectedIssues: ContentIssue[] = [...(hardened?.issues ?? [])];
+  const compressionFailed = compression?.status === 'failed';
+  if (compressionFailed && compression) {
+    if (
+      compression.afterChars > compression.capChars ||
+      compression.reason === 'cap_failed' ||
+      compression.rejectDetail === 'trim_impossible'
+    ) {
+      collectedIssues.push({
+        code: 'length_overflow',
+        severity: 'error',
+        details: {
+          kind: safeOutcomeCode(compression.rejectDetail ?? compression.reason ?? 'refine_compress', 'refine_compress'),
+          cap: compression.capChars,
+          actual: compression.afterChars,
+        },
+      });
+    }
+    collectedIssues.push({
+      code: 'trim_complete_failed',
+      severity: 'error',
+      details: {
+        kind: safeOutcomeCode(compression.rejectDetail ?? compression.reason ?? 'refine_compress', 'refine_compress'),
+        cap: compression.capChars,
+        actual: compression.afterChars,
+      },
+    });
+  }
+  const finalBytes = Buffer.byteLength(finalText, 'utf8');
+  const overResultLimit = finalBytes > RESULT_TEXT_LIMIT;
+  if (overResultLimit) {
+    collectedIssues.push({
+      code: 'length_overflow',
+      severity: 'error',
+      details: { kind: 'result_too_large', cap: RESULT_TEXT_LIMIT, actual: finalBytes },
+    });
+  }
+  const contentIssues = sortContentIssues(collectedIssues);
+  const hasContentError = contentIssues.some((issue) => issue.severity === 'error');
+  const hasContentWarning = contentIssues.some((issue) => issue.severity === 'warning');
+  const contentErrorCodes = contentIssues.filter((issue) => issue.severity === 'error').map((issue) => issue.code);
+  const retained = hardened?.retained ?? deliveryCheckRaw.retained;
+  const deliveryCheck =
+    contentIssues.length > 0 || retained
+      ? {
+          ...deliveryCheckRaw,
+          ...(contentIssues.length > 0 ? { contentIssues } : {}),
+          ...(retained ? { retained } : {}),
+        }
+      : deliveryCheckRaw;
+  // D03：refine 逐条复验并生成 delta（只进响应/results；旧记录无 delta 则保持 undefined）。
+  const refineDelta =
+    prepared.stage === 'refine' && prepared.refinePlan
+      ? finalizeRefinePlan(prepared.refinePlan, finalText, {
+          modelPath: !prepared.refinePlan.allLocalApplied,
+        }).delta
+      : undefined;
+  const changeOriginal = prepared.stage === 'refine' ? prepared.refineBaseText ?? prepared.constraintText : prepared.text;
   const questionBundle = normalizeRewriteQuestions(finalText, scene, {
     decision: prepared.decision,
   });
@@ -2980,16 +3068,31 @@ function finalizeRewrite(args: {
     underMinFailure === undefined;
   const willAttemptPersist = persistEligible && persistAllowed;
 
+  const hardContentFailure =
+    hasContentError &&
+    (compressionFailed === true ||
+      contentIssues.some(
+        (issue) =>
+          issue.severity === 'error' &&
+          (issue.code === 'required_sections_missing' ||
+            issue.code === 'trim_complete_failed' ||
+            (issue.code === 'length_overflow' && issue.details?.kind !== 'result_too_large')),
+      ));
   const terminalForOutcome = (): OutcomeGenerationTerminal => {
     if (finalOutcome.partial) return 'partial';
     if (underMinFailure !== undefined || finalOutcome.provider === 'none') return 'failed';
-    if (hardened?.trimFailed === true) return 'partial';
     if (cleanupStale) return 'cleanup_stale';
+    if (hardContentFailure) return 'failed';
     return 'completed';
   };
   const failureReasonCode = (): string => {
     if (underMinFailure !== undefined) return 'under_min';
     if (finalOutcome.provider === 'none') return 'provider_none';
+    const firstErrorCode = contentIssues.find((issue) => issue.severity === 'error')?.code;
+    if (compressionFailed) {
+      return safeOutcomeCode(compression?.reason ?? firstErrorCode ?? 'content_failed', 'content_failed');
+    }
+    if (hardContentFailure && firstErrorCode) return firstErrorCode;
     const channel = failure
       ? failure.channels.find((item) => item.code !== 'NO_ACTIVE') ?? failure.channels[0]
       : undefined;
@@ -3015,15 +3118,24 @@ function finalizeRewrite(args: {
     const contentVerdict: OutcomeContentVerdict =
       terminal === 'failed' || terminal === 'partial'
         ? 'fail'
-        : deliveryCheck.blocked === true
+        : deliveryCheck.blocked === true || hasContentError
           ? 'fail'
-          : deliveryCheck.manualReview === true
+          : deliveryCheck.manualReview === true || hasContentWarning
             ? 'manual_review'
             : 'pass';
+    const localFormatOnly =
+      prepared.stage === 'refine' &&
+      prepared.refinePlan?.allLocalApplied === true &&
+      prepared.refinePlan.formatOnly === true &&
+      finalText !== changeOriginal;
     const changeVerdict =
       terminal === 'completed' || terminal === 'partial' || terminal === 'cleanup_stale'
-        ? mapChange(prepared.stage === 'refine' ? prepared.constraintText : prepared.text, finalText)
+        ? localFormatOnly
+          ? 'format_only'
+          : mapChange(changeOriginal, finalText)
         : 'not_applicable';
+    const firstErrorCode = contentIssues.find((issue) => issue.severity === 'error')?.code;
+    const firstWarningCode = contentIssues.find((issue) => issue.severity === 'warning')?.code;
     const reasonCode =
       terminal === 'partial'
         ? safeOutcomeCode(finalOutcome.partialCode, 'partial')
@@ -3032,17 +3144,19 @@ function finalizeRewrite(args: {
           : terminal === 'cleanup_stale'
             ? 'cleanup_stale'
             : contentVerdict === 'fail'
-              ? 'delivery_blocked'
+              ? firstErrorCode ?? 'delivery_blocked'
               : contentVerdict === 'manual_review'
-                ? 'manual_review'
+                ? firstWarningCode ?? 'manual_review'
                 : 'ok';
     return routeOutcomeReport({
       terminal,
       content: contentVerdict,
-      contentBasis: 'delivery_check',
+      contentBasis: contentIssues.length > 0 ? 'content_issues' : 'delivery_check',
       contentBlocked: deliveryCheck.blocked === true,
       contentManualReview: deliveryCheck.manualReview === true,
+      contentReasonCodes: contentIssues.map((issue) => issue.code),
       change: changeVerdict,
+      ...(localFormatOnly ? { changeReasonCodes: ['local_format_only'] } : {}),
       retentionStatus: retention.status,
       retentionReason: retention.reason,
       resultId: retention.resultId,
@@ -3070,6 +3184,9 @@ function finalizeRewrite(args: {
       compression?.shortCapDegraded !== true &&
       underMinFailure === undefined,
     outcome: report,
+    contentIssues,
+    ...(retained ? { retained } : {}),
+    ...(refineDelta ? { delta: refineDelta } : {}),
   });
 
   let persisted = false;
@@ -3127,6 +3244,9 @@ function finalizeRewrite(args: {
           stage,
         },
         outcome: report,
+        ...(contentIssues.length > 0 ? { contentIssues } : {}),
+        ...(retained ? { retained } : {}),
+        ...(refineDelta ? { delta: refineDelta } : {}),
       });
       persisted = stored.ok;
       if (!stored.ok) {
@@ -3170,6 +3290,9 @@ function finalizeRewrite(args: {
     ...finalOutcome,
     text: finalText,
     outcome: report,
+    contentIssues,
+    ...(retained ? { retained } : {}),
+    ...(refineDelta ? { delta: refineDelta } : {}),
     ...(hardened
       ? {
           expandHardening: {
@@ -3183,6 +3306,8 @@ function finalizeRewrite(args: {
             trimmed: hardened.trimmed,
             trimFailed: hardened.trimFailed,
             underMin: hardened.underMin,
+            issues: hardened.issues,
+            ...(hardened.retained ? { retained: hardened.retained } : {}),
           },
         }
       : {}),
@@ -3296,25 +3421,48 @@ async function executeRewrite(args: {
   if (!preparedGuard.ok) throw new InputGuardError(preparedGuard);
   if (args.generationCheck && !args.generationCheck()) return staleRewritePayload(prepared.stage, args.started);
   const deadline = args.started + retryBudgetMs();
-  const run = await runRewriteChannels({
-    prepared,
-    llm: args.deps.llm as HostLlmLike | undefined,
-    config: args.deps.config,
-    channels,
-    signal: args.signal,
-    sink: args.sink,
-    deadline,
-    projectId: args.projectId,
-  });
+  // D03：增量要求全部属于本地可确定的格式变更且成功时，直接本地返回终稿，0 模型调用。
+  const localRefine = prepared.stage === 'refine' && prepared.refinePlan?.allLocalApplied === true;
+  const run: {
+    finalOutcome: RewriteOutcome;
+    failure: FailureReport | undefined;
+    poolAttempts: FailureAttempt[];
+    retryEvents: RetryEvent[];
+    visibleStarted: boolean;
+  } = localRefine
+    ? {
+        finalOutcome: {
+          text: prepared.refinePlan!.workingDraft,
+          provider: 'local-template',
+          model: '',
+          fallbackReason: 'local_format_only',
+        },
+        failure: undefined,
+        poolAttempts: [],
+        retryEvents: [],
+        visibleStarted: false,
+      }
+    : await runRewriteChannels({
+        prepared,
+        llm: args.deps.llm as HostLlmLike | undefined,
+        config: args.deps.config,
+        channels,
+        signal: args.signal,
+        sink: args.sink,
+        deadline,
+        projectId: args.projectId,
+      });
   if (args.generationCheck && !args.generationCheck()) return staleRewritePayload(prepared.stage, args.started);
-  const compressed = await compressRefineOutcome({
-    prepared,
-    outcome: run.finalOutcome,
-    deps: args.deps,
-    channels,
-    signal: args.signal,
-    deadline,
-  });
+  const compressed = localRefine
+    ? { outcome: run.finalOutcome, compression: undefined }
+    : await compressRefineOutcome({
+        prepared,
+        outcome: run.finalOutcome,
+        deps: args.deps,
+        channels,
+        signal: args.signal,
+        deadline,
+      });
   let finalOutcome = compressed.outcome;
   let failure = run.failure;
   let poolAttempts = run.poolAttempts;

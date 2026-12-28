@@ -181,7 +181,7 @@ function pluginOutcome(input: {
 }
 
 function withOutcome(result: EnhanceResult, outcome: RewriteOutcome): EnhanceResult {
-  return { ...result, outcome };
+  return { ...result, outcome, contentIssues: result.contentIssues ?? [] };
 }
 
 export class PromptEnhancerRuntime {
