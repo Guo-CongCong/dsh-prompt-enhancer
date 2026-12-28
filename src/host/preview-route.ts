@@ -51,6 +51,7 @@ import {
   restoreWholeWordTitles,
   sectionTitleAnchors,
   trimSpecToCap,
+  contentHash,
   type RefinePlan,
   type RewriteOutcome,
   type TaskScene,
@@ -260,6 +261,9 @@ interface PreviewBody {
   /** C06：客户端内存会话标识与改写幂等键 */
   sessionId?: unknown;
   requestId?: unknown;
+  /** D05：客户端草稿版本与绑定基准（只存 id/hash，不存正文） */
+  draftVersionId?: unknown;
+  baseDraftHash?: unknown;
   /** C03：待发送上下文（序列化后 <= CONTEXT_MAX_CHARS，超限拒绝） */
   context?: unknown;
   applied?: unknown;
@@ -2946,6 +2950,8 @@ function finalizeRewrite(args: {
   projectId?: string;
   traced?: boolean;
   persistenceEnabled?: boolean;
+  /** D05：请求绑定的 id/hash（可选，只透传到响应与 results） */
+  binding?: RewriteOutcomeExtra;
   /** C08：请求开始时捕获的清理代际；落盘/写内存前失配则跳过 */
   cleanupEpoch?: number;
   cleanupEpochCurrent?: (epoch: number | undefined) => boolean;
@@ -3230,6 +3236,9 @@ function finalizeRewrite(args: {
         intent: classification.intent,
         ...(args.sessionId ? { sessionId: args.sessionId } : {}),
         ...(args.projectId ? { projectId: args.projectId } : {}),
+        ...(args.binding?.requestId ? { requestId: args.binding.requestId } : {}),
+        ...(args.binding?.draftVersionId ? { draftVersionId: args.binding.draftVersionId } : {}),
+        ...(args.binding?.baseDraftHash ? { baseDraftHash: args.binding.baseDraftHash } : {}),
         questions: shownQuestions,
         assumptions: questionBundle.assumptions,
         fallbackHint: failure && typeof failure.hint === 'string' && failure.hint.trim().length > 0 ? failure.hint : null,
@@ -3287,6 +3296,10 @@ function finalizeRewrite(args: {
     schemaVersion: 2,
     stage,
     build,
+    ...(args.sessionId ? { sessionId: args.sessionId } : {}),
+    ...(args.binding?.requestId ? { requestId: args.binding.requestId } : {}),
+    ...(args.binding?.draftVersionId ? { draftVersionId: args.binding.draftVersionId } : {}),
+    ...(args.binding?.baseDraftHash ? { baseDraftHash: args.binding.baseDraftHash } : {}),
     ...finalOutcome,
     text: finalText,
     outcome: report,
@@ -3379,7 +3392,74 @@ function withUnderMinRetryConstraint(prepared: PreparedRewrite, minChars: number
   };
 }
 
-function staleRewritePayload(stage: string, started: number): Record<string, unknown> {
+interface DraftVersionState {
+  activeSeq: number;
+  activeDraftVersionId: string;
+  activeDraftHash: string;
+  generation: number;
+}
+
+interface RewriteBinding {
+  requestId?: string;
+  sessionId?: string;
+  draftVersionId?: string;
+  baseDraftHash?: string;
+  draftSeq: number;
+}
+
+interface RewriteOutcomeExtra {
+  requestId?: string;
+  sessionId?: string;
+  draftVersionId?: string;
+  baseDraftHash?: string;
+}
+
+/** D05：客户端草稿版本 `dv-<正整数>-<安全短串>`；非法返回 null。 */
+function parseDraftVersionId(value: unknown): { id: string; seq: number } | null {
+  if (typeof value !== 'string') return null;
+  const match = /^dv-([1-9]\d*)-([A-Za-z0-9_-]{1,32})$/.exec(value);
+  if (!match) return null;
+  const seq = Number(match[1]);
+  if (!Number.isSafeInteger(seq) || seq <= 0) return null;
+  return { id: value, seq };
+}
+
+function isDraftHash(value: unknown): value is string {
+  return typeof value === 'string' && /^[0-9a-f]{16}$/.test(value);
+}
+
+function isSafeRequestId(value: unknown): value is string {
+  return typeof value === 'string' && /^[A-Za-z0-9_.:-]{1,128}$/.test(value);
+}
+
+function isSafeSessionId(value: unknown): value is string {
+  return typeof value === 'string' && /^[A-Za-z0-9_.:-]{1,128}$/.test(value);
+}
+
+/** A-77 口径 3：旧客户端缺 baseDraftHash 时按 stage 复用 D03 contentHash 口径。 */
+function fallbackBaseDraftHash(stageKey: 'raw' | 'expand' | 'refine', body: PreviewBody): string {
+  if (stageKey === 'refine') {
+    return contentHash(typeof body.constraintText === 'string' ? body.constraintText : '');
+  }
+  if (stageKey === 'expand') {
+    const baseText = typeof body.baseText === 'string' && body.baseText.trim().length > 0 ? body.baseText : '';
+    if (baseText.length > 0) return contentHash(baseText);
+    const sourceText =
+      typeof body.sourceText === 'string' && body.sourceText.trim().length > 0
+        ? body.sourceText
+        : typeof body.text === 'string'
+          ? body.text
+          : '';
+    return contentHash(sourceText);
+  }
+  return contentHash(typeof body.text === 'string' ? body.text : '');
+}
+
+function staleRewritePayload(
+  stage: string,
+  started: number,
+  binding?: RewriteOutcomeExtra,
+): Record<string, unknown> {
   return {
     ok: false,
     stale: true,
@@ -3388,6 +3468,10 @@ function staleRewritePayload(stage: string, started: number): Record<string, unk
     reason: 'stale',
     stage,
     durationMs: Math.max(0, Date.now() - started),
+    ...(binding?.sessionId ? { sessionId: binding.sessionId } : {}),
+    ...(binding?.requestId ? { requestId: binding.requestId } : {}),
+    ...(binding?.draftVersionId ? { draftVersionId: binding.draftVersionId } : {}),
+    ...(binding?.baseDraftHash ? { baseDraftHash: binding.baseDraftHash } : {}),
     outcome: staleRouteOutcome(),
   };
 }
@@ -3410,6 +3494,8 @@ async function executeRewrite(args: {
   projectId?: string;
   traced?: boolean;
   persistenceEnabled?: boolean;
+  /** D05：请求绑定的 id/hash（可选，只透传到响应与 results） */
+  binding?: RewriteOutcomeExtra;
   cleanupEpoch?: number;
   cleanupEpochCurrent?: (epoch: number | undefined) => boolean;
 }): Promise<Record<string, unknown>> {
@@ -3419,7 +3505,7 @@ async function executeRewrite(args: {
   const prepared = prepareRewrite(args.body, args.deps.config);
   const preparedGuard = guardRewriteMessages(prepared, args.deps.config);
   if (!preparedGuard.ok) throw new InputGuardError(preparedGuard);
-  if (args.generationCheck && !args.generationCheck()) return staleRewritePayload(prepared.stage, args.started);
+  if (args.generationCheck && !args.generationCheck()) return staleRewritePayload(prepared.stage, args.started, args.binding);
   const deadline = args.started + retryBudgetMs();
   // D03：增量要求全部属于本地可确定的格式变更且成功时，直接本地返回终稿，0 模型调用。
   const localRefine = prepared.stage === 'refine' && prepared.refinePlan?.allLocalApplied === true;
@@ -3452,7 +3538,7 @@ async function executeRewrite(args: {
         deadline,
         projectId: args.projectId,
       });
-  if (args.generationCheck && !args.generationCheck()) return staleRewritePayload(prepared.stage, args.started);
+  if (args.generationCheck && !args.generationCheck()) return staleRewritePayload(prepared.stage, args.started, args.binding);
   const compressed = localRefine
     ? { outcome: run.finalOutcome, compression: undefined }
     : await compressRefineOutcome({
@@ -3534,13 +3620,13 @@ async function executeRewrite(args: {
       }
     }
   }
-  if (args.generationCheck && !args.generationCheck()) return staleRewritePayload(prepared.stage, args.started);
+  if (args.generationCheck && !args.generationCheck()) return staleRewritePayload(prepared.stage, args.started, args.binding);
   // C01：已进入的改写若运行中策略关闭/版本变化，丢弃结果：不落盘、不更新 lastRewrite
   const endPolicy = args.policy();
   if (!endPolicy.allowed || endPolicy.revision !== startPolicy.revision) {
     throw new AccessDeniedError(endPolicy.allowed ? 'runtime_off' : endPolicy.reason);
   }
-  if (args.generationCheck && !args.generationCheck()) return staleRewritePayload(prepared.stage, args.started);
+  if (args.generationCheck && !args.generationCheck()) return staleRewritePayload(prepared.stage, args.started, args.binding);
   return finalizeRewrite({
     prepared,
     finalOutcome,
@@ -3558,6 +3644,7 @@ async function executeRewrite(args: {
     projectId: args.projectId,
     traced: args.traced,
     persistenceEnabled: args.persistenceEnabled,
+    binding: args.binding,
     cleanupEpoch: args.cleanupEpoch,
     cleanupEpochCurrent: args.cleanupEpochCurrent,
   });
@@ -4713,11 +4800,13 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
       },
     };
 
-    // ---------- C06：改写幂等键、请求代际与会话关闭 ----------
+    // ---------- C06/D05：改写幂等键、会话代际、草稿版本与关闭 ----------
     type RewriteIdemEntry = {
       key: string;
       sessionId: string;
       stage: string;
+      /** D05：同 requestId 不同 body/版本冲突检测（只存 sha256 摘要） */
+      signature: string;
       status: 'inflight' | 'done';
       promise: Promise<Record<string, unknown>>;
       payload?: Record<string, unknown>;
@@ -4725,8 +4814,19 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
     const REWRITE_IDEM_LIMIT = 128;
     const rewriteIdem = new Map<string, RewriteIdemEntry>();
     const rewriteIdemBySession = new Map<string, Set<string>>();
+    /** D05：会话级单一代际（不再按 stage 拆分）；键为 sessionId 或 global */
     const rewriteGenerations = new Map<string, number>();
     const rewriteSessionEpochs = new Map<string, number>();
+    /** D05：仅进程内保存活跃草稿 id/hash 与 generation，不存正文、不写盘 */
+    const draftVersionStates = new Map<string, DraftVersionState>();
+
+    const bumpRewriteGeneration = (sessionKey: string): number => {
+      const next = (rewriteGenerations.get(sessionKey) ?? 0) + 1;
+      rewriteGenerations.set(sessionKey, next);
+      const state = draftVersionStates.get(sessionKey);
+      if (state) state.generation = next;
+      return next;
+    };
 
     const removeRewriteIdem = (key: string): void => {
       const entry = rewriteIdem.get(key);
@@ -4771,8 +4871,84 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
       const persistenceEnabled = config.values.persistenceEnabled !== false;
       const cleanupStaleAtStart = !isCleanupEpochCurrent(args.cleanupEpoch);
       const persistAllowed = persistenceEnabled && !traced && !cleanupStaleAtStart;
+
+      // D05：新字段在 preview-route 内校验（不改 input-guard）；非法直接 400，0 模型/0 落盘。
+      if (requestId.length > 0 && !isSafeRequestId(requestId)) {
+        return {
+          ok: false,
+          error: 'invalid_field',
+          code: 'invalid_field',
+          reason: 'invalid_field',
+          field: 'requestId',
+          __httpStatus: 400,
+        };
+      }
+      let parsedDraft: { id: string; seq: number } | null = null;
+      if (body.draftVersionId !== undefined) {
+        parsedDraft = parseDraftVersionId(body.draftVersionId);
+        if (!parsedDraft) {
+          return {
+            ok: false,
+            error: 'invalid_field',
+            code: 'invalid_field',
+            reason: 'invalid_field',
+            field: 'draftVersionId',
+            __httpStatus: 400,
+          };
+        }
+      }
+      if (body.baseDraftHash !== undefined && !isDraftHash(body.baseDraftHash)) {
+        return {
+          ok: false,
+          error: 'invalid_field',
+          code: 'invalid_field',
+          reason: 'invalid_field',
+          field: 'baseDraftHash',
+          __httpStatus: 400,
+        };
+      }
+      // A-77 口径 3：旧客户端缺 baseDraftHash / draftVersionId 时按 stage 计算基准并落为 hash:<hex>。
+      const baseDraftHash = isDraftHash(body.baseDraftHash)
+        ? body.baseDraftHash
+        : fallbackBaseDraftHash(stageKey, body);
+      const draftVersionId = parsedDraft ? parsedDraft.id : `hash:${baseDraftHash}`;
+      const draftSeq = parsedDraft ? parsedDraft.seq : 0;
+      const bindingInfo: RewriteOutcomeExtra = {
+        ...(sessionId.length > 0 ? { sessionId } : {}),
+        ...(requestId.length > 0 ? { requestId } : {}),
+        draftVersionId,
+        baseDraftHash,
+      };
+      const signature = createHash('sha256')
+        .update(
+          JSON.stringify([
+            stageKey,
+            draftVersionId,
+            baseDraftHash,
+            typeof body.text === 'string' ? body.text : '',
+            typeof body.sourceText === 'string' ? body.sourceText : '',
+            typeof body.constraintText === 'string' ? body.constraintText : '',
+            typeof body.baseText === 'string' ? body.baseText : '',
+            typeof body.tier === 'string' ? body.tier : '',
+          ]),
+        )
+        .digest('hex');
+
+      const requestConflictPayload = (error: string, stale: boolean): Record<string, unknown> => ({
+        ok: false,
+        error,
+        code: error,
+        reason: error,
+        stage: stageKey,
+        durationMs: Math.max(0, Date.now() - args.started),
+        ...bindingInfo,
+        ...(stale ? { stale: true, conflict: true } : { conflict: true }),
+        outcome: error === 'request_conflict' ? failedRouteOutcome('request_conflict') : staleRouteOutcome(),
+        __httpStatus: 409,
+      });
+
       let idemKey = '';
-      // C07：无痕或关闭持久化时不读不写幂等表（内存+落盘），也不消费去重
+      // A-77 口径 1 / C07：无痕、关闭持久化或 cleanup stale 时不读不写幂等表，也不消费去重。
       if (persistAllowed && (requestId.length > 0 || sessionId.length > 0)) {
         const scope = sessionId || 'global';
         if (requestId.length > 0) {
@@ -4793,6 +4969,9 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
         }
         const existing = rewriteIdem.get(idemKey);
         if (existing) {
+          if (existing.signature !== signature) {
+            return requestConflictPayload('request_conflict', false);
+          }
           if (existing.status === 'done' && existing.payload) {
             return { ...existing.payload, deduplicated: true };
           }
@@ -4800,13 +4979,57 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
           return { ...reused, deduplicated: true };
         }
       }
-      const genKey = `${sessionId || 'global'}\u0000${stageKey}`;
-      const generation = (rewriteGenerations.get(genKey) ?? 0) + 1;
-      rewriteGenerations.set(genKey, generation);
+
+      const sessionKey = sessionId || 'global';
+      let draftState = draftVersionStates.get(sessionKey);
+      if (!draftState) {
+        draftState = {
+          activeSeq: 0,
+          activeDraftVersionId: '',
+          activeDraftHash: '',
+          generation: rewriteGenerations.get(sessionKey) ?? 0,
+        };
+        draftVersionStates.set(sessionKey, draftState);
+      }
+      // A-77 口径 2：新请求携带更高 seq 且绑定基准合法时进站即原子提升；低 seq / 同 seq 异 hash 早退。
+      if (draftSeq > 0) {
+        if (draftSeq < draftState.activeSeq) {
+          return staleRewritePayload(stageKey, args.started, bindingInfo);
+        }
+        if (draftSeq === draftState.activeSeq) {
+          if (draftState.activeDraftVersionId !== draftVersionId || draftState.activeDraftHash !== baseDraftHash) {
+            return requestConflictPayload('draft_version_conflict', true);
+          }
+        } else {
+          draftState.activeSeq = draftSeq;
+          draftState.activeDraftVersionId = draftVersionId;
+          draftState.activeDraftHash = baseDraftHash;
+        }
+      } else if (draftState.activeSeq === 0) {
+        // 旧客户端无序号：只记录当前 hash 供观测，不覆盖任何更高版本。
+        draftState.activeDraftVersionId = draftVersionId;
+        draftState.activeDraftHash = baseDraftHash;
+      }
+
+      const generation = bumpRewriteGeneration(sessionKey);
+      draftState.generation = generation;
       const epoch = sessionId ? (rewriteSessionEpochs.get(sessionId) ?? 0) : 0;
       const generationCheck = (): boolean => {
-        if (rewriteGenerations.get(genKey) !== generation) return false;
+        if (rewriteGenerations.get(sessionKey) !== generation) return false;
         if (sessionId && (rewriteSessionEpochs.get(sessionId) ?? 0) !== epoch) return false;
+        const current = draftVersionStates.get(sessionKey);
+        if (draftSeq > 0) {
+          if (
+            !current ||
+            current.activeSeq !== draftSeq ||
+            current.activeDraftVersionId !== draftVersionId ||
+            current.activeDraftHash !== baseDraftHash
+          ) {
+            return false;
+          }
+        } else if (current && current.activeSeq > 0 && current.activeDraftHash !== baseDraftHash) {
+          return false;
+        }
         return true;
       };
       const execute = (): Promise<Record<string, unknown>> =>
@@ -4823,12 +5046,19 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
           projectId,
           traced,
           persistenceEnabled,
+          binding: bindingInfo,
           cleanupEpoch: args.cleanupEpoch,
           cleanupEpochCurrent: isCleanupEpochCurrent,
         });
       if (cleanupStaleAtStart) {
         const stalePayload = await execute();
-        return { ...stalePayload, persisted: false, persistSkipped: 'cleanup_stale', persistError: 'cleanup_stale' };
+        return {
+          ...stalePayload,
+          ...bindingInfo,
+          persisted: false,
+          persistSkipped: 'cleanup_stale',
+          persistError: 'cleanup_stale',
+        };
       }
       if (idemKey.length === 0) return execute();
 
@@ -4851,6 +5081,7 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
         key: idemKey,
         sessionId: sessionId || 'global',
         stage: stageKey,
+        signature,
         status: 'inflight',
         promise,
       };
@@ -4882,8 +5113,10 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
       }
       const prefix = `${sessionId}\u0000`;
       for (const key of [...rewriteGenerations.keys()]) {
-        if (key.startsWith(prefix)) rewriteGenerations.delete(key);
+        if (key === sessionId || key.startsWith(prefix)) rewriteGenerations.delete(key);
       }
+      // D05：会话关闭同时丢弃进程内活跃草稿 id/hash；旧请求由 epoch/generation 判 stale。
+      draftVersionStates.delete(sessionId);
       // C07/C09：同步清除窗口无痕登记、宿主绑定、当前会话对应的 last 记录与 scoped history
       const projectId = resolveProjectId();
       const traceCleared = traceRegistry.clearSession(sessionId);
@@ -4999,6 +5232,8 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
             removed += rewriteIdem.size;
             rewriteIdem.clear();
             rewriteIdemBySession.clear();
+            // D05：清理进程内草稿版本表（只存 id/hash，不写盘）；在途请求另由 cleanup epoch 判 stale。
+            draftVersionStates.clear();
             // 保留 generation/sessionEpoch 计数：在途请求由 cleanup epoch 判定 stale 并跳过落盘，
             // 避免提前返回 legacy stale 载荷而丢失 persisted/persistSkipped 回执字段。
             return removed;
@@ -5044,6 +5279,93 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
       },
     });
     disposers.push(offCleanup);
+
+    // ---------- D05：进程内草稿版本公告（只存 id/hash，不存正文、不写盘、0 模型/0 外连） ----------
+    const offDraftVersion = webServer.register({
+      kind: 'exact',
+      path: `${PREVIEW_ROUTE_PREFIX}/draft/version`,
+      handler: async (req, res) => {
+        if (req.method !== 'POST') {
+          json(res, 405, { ok: false, error: 'method not allowed' });
+          return;
+        }
+        let raw: unknown;
+        try {
+          raw = await readJsonBody(req);
+        } catch {
+          json(res, 400, { ok: false, error: 'invalid_field', code: 'invalid_field', field: 'body' });
+          return;
+        }
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+          json(res, 400, { ok: false, error: 'invalid_field', code: 'invalid_field', field: 'body' });
+          return;
+        }
+        const body = raw as Record<string, unknown>;
+        const sessionId = typeof body.sessionId === 'string' ? body.sessionId.trim() : '';
+        if (!isSafeSessionId(sessionId)) {
+          json(res, 400, { ok: false, error: 'invalid_field', code: 'invalid_field', field: 'sessionId' });
+          return;
+        }
+        const parsed = parseDraftVersionId(body.draftVersionId);
+        if (!parsed) {
+          json(res, 400, { ok: false, error: 'invalid_field', code: 'invalid_field', field: 'draftVersionId' });
+          return;
+        }
+        if (!isDraftHash(body.draftHash)) {
+          json(res, 400, { ok: false, error: 'invalid_field', code: 'invalid_field', field: 'draftHash' });
+          return;
+        }
+        const draftHash = body.draftHash;
+        let state = draftVersionStates.get(sessionId);
+        if (!state) {
+          state = {
+            activeSeq: 0,
+            activeDraftVersionId: '',
+            activeDraftHash: '',
+            generation: rewriteGenerations.get(sessionId) ?? 0,
+          };
+          draftVersionStates.set(sessionId, state);
+        }
+        const currentPayload = (): Record<string, unknown> => ({
+          sessionId,
+          activeSeq: state!.activeSeq,
+          activeDraftVersionId: state!.activeDraftVersionId,
+          activeDraftHash: state!.activeDraftHash,
+          draftVersionId: state!.activeDraftVersionId,
+          draftHash: state!.activeDraftHash,
+          generation: state!.generation,
+        });
+        if (parsed.seq < state.activeSeq) {
+          json(res, 200, { ok: true, ignored: true, ...currentPayload() });
+          return;
+        }
+        if (parsed.seq === state.activeSeq) {
+          if (state.activeDraftVersionId === parsed.id && state.activeDraftHash === draftHash) {
+            json(res, 200, { ok: true, ignored: false, idempotent: true, ...currentPayload() });
+            return;
+          }
+          json(res, 409, {
+            ok: false,
+            error: 'draft_version_conflict',
+            code: 'draft_version_conflict',
+            conflict: true,
+            sessionId,
+            requestedDraftVersionId: parsed.id,
+            requestedDraftHash: draftHash,
+            ...currentPayload(),
+          });
+          return;
+        }
+        state.activeSeq = parsed.seq;
+        state.activeDraftVersionId = parsed.id;
+        state.activeDraftHash = draftHash;
+        // A-77：更高版本公告使在途旧请求失效（会话级 generation 递增）。
+        bumpRewriteGeneration(sessionId);
+        state.generation = rewriteGenerations.get(sessionId) ?? state.generation;
+        json(res, 200, { ok: true, ignored: false, promoted: true, ...currentPayload() });
+      },
+    });
+    disposers.push(offDraftVersion);
 
     const offSessionClose = webServer.register({
       kind: 'exact',
@@ -5124,7 +5446,9 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
             started,
             cleanupEpoch: requestCleanupEpoch,
           });
-          json(res, 200, payload);
+          const status = payload.__httpStatus === 400 || payload.__httpStatus === 409 ? payload.__httpStatus : 200;
+          delete payload.__httpStatus;
+          json(res, status, payload);
         } catch (error) {
           // 取消不是失败：不写错误响应、不触发兜底、不落盘。
           if (isClientCancelled(clientAbort.signal) || isCancelledError(error)) return;
@@ -5235,6 +5559,7 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
           });
           // 取消：不写 done、不落盘（finalize 内部已再确认一次）
           if (isClientCancelled(clientAbort.signal)) return;
+          delete payload.__httpStatus;
           writeEvent(res, { type: 'done', payload });
           res.end();
         } catch (error) {

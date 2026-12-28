@@ -266,6 +266,11 @@ export interface EnhanceResult {
   retained?: RetainedProof;
   /** D03：再次修改逐条落实证明（只进 results/响应，不写审计诊断） */
   delta?: RefineDelta;
+  /** D05：请求与草稿版本绑定（只存 id/hash，不存正文） */
+  sessionId?: string;
+  requestId?: string;
+  draftVersionId?: string;
+  baseDraftHash?: string;
 }
 
 /** 混合策略的运行指标，面板可读、审计不落 */

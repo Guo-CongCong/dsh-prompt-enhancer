@@ -25,6 +25,39 @@ window.__ModuleLoader__.load({
     const API = '/prompt-enhancer';
     // C06：每个窗口一个内存态会话标识；不写 localStorage，窗口关闭由 pagehide + keepalive 通知清理。
     const WINDOW_SESSION_ID = `pe-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+    // D05：客户端草稿版本与请求标识（纯内存、单调递增，不做持久化）
+    let CLIENT_DRAFT_VERSION_SEQ = 0;
+    let CLIENT_REQUEST_SEQ = 0;
+    function nextDraftVersionId() {
+      CLIENT_DRAFT_VERSION_SEQ += 1;
+      const nonce = Math.random().toString(36).slice(2, 8) || 'dv';
+      return `dv-${CLIENT_DRAFT_VERSION_SEQ}-${nonce}`;
+    }
+    function nextClientRequestId() {
+      CLIENT_REQUEST_SEQ += 1;
+      const nonce = Math.random().toString(36).slice(2, 6) || 'rq';
+      return `rq-${Date.now().toString(36)}-${CLIENT_REQUEST_SEQ}-${nonce}`;
+    }
+    function draftVersionSeqOf(value) {
+      const match = /^dv-([1-9]\d*)-[A-Za-z0-9_-]{1,32}$/.exec(typeof value === 'string' ? value : '');
+      return match ? Number(match[1]) : 0;
+    }
+    /** D05：仅当响应/流式终态回显的 sessionId、draftVersionId、requestId 与活跃请求三元组完全一致才接受。 */
+    function rewriteResponseMatches(active, payload) {
+      if (!active || !payload || typeof payload !== 'object' || Array.isArray(payload)) return false;
+      const activeSession = typeof active.sessionId === 'string' ? active.sessionId : '';
+      const activeVersion = typeof active.draftVersionId === 'string' ? active.draftVersionId : '';
+      const activeRequest = typeof active.requestId === 'string' ? active.requestId : '';
+      if (!activeSession || !activeVersion || !activeRequest) return false;
+      return (
+        payload.sessionId === activeSession &&
+        payload.draftVersionId === activeVersion &&
+        payload.requestId === activeRequest
+      );
+    }
+    function makeDraftVersionAnnouncement(draftVersionId, draftHash) {
+      return { sessionId: WINDOW_SESSION_ID, draftVersionId, draftHash };
+    }
     // 0.53.37 项目图标：由 docs/icon.png 等比缩放得到的 64×64 PNG（base64 data URL），仅用于面板标题与底部入口的品牌位
     const LOGO_DATA_URL =
       'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAOZUlEQVR42rVaa4xV1RVea997mbkDU2ZQBMbIEHk4MzhIEBoBBcTEINpYGi2FH1o1SMSUzNhSHxWlP9Sq8YeIPKxGoUZtqQ4mGnmITaRRhwIlqcCMipYqMFQEB+Z17z17rf5Y++yzz+PeGdSeZB733HP2Xmvtb317rbUXMjMUvyLfIiL8oBczf88x06VFl9GtGvamO7H9Vu7/P/SMz25nUXEzu/a2j7oyyU33tys0DliUyLylsRAXw9zs97WBoOtcTR5X+zvD6RwVEMvJDybbmyM3UV5wPiCCOykiMDBwMNq5qJEekG8xR21WfAr0dTC/2X8cff0SVAZgNnIzMJN5XKl+CSB5BQIFiJgZlQLfm12o+++y4JN9YdHXTywbZgIzsEwR2AXMEqAdmeXdUmowcykIsdaAiOb9pAet2SwWOAE7GLZ71GoyhntTzCdqEwMzplQxRyqunOeBUqCQzeWDEwMzurSAiMBh8PpfWjXsUqDr/QoAkYFDQ4GZFxUCImtdTE5V1PYqhYgWAP7oiCHwhO2BFgbGzII489EZx2It4FN2aF68GlicDxWCQiaKs2qyAkwEYhjfvRCFPQSX5CCEmQmj7igrZd3DCOIzAQMAqsCjkQEB0NIbCSEZOxgdUFkOHACEBNlsnueAhNAZhJkJmQFCpg08lB1WRccr2NIxR8hLpERlgMkQ2hhRKSaO72sq2fwxLkbDKe4X6NJjSGo0o/t4A/vJdyJAVGxGNcPK611dXUQUQagQKyAAcX8+4BMLc+CFyZsVIjv6yxIxERF5ntZaExk0MLPneZ7naU3GBGIjYMsCREREiHjN3Lk7d+5ExEKh4C6PeDnH9xGfZJiImJm0lv+JSO6Zn9CliTQzE5P/KomIPICrUPC09uwUMoB89fpfXweA+fPna18MVxh7x73QjTSFFlBJsClAZQAG39I+wu3mBQBIRACglAKAM2fO7PnHnj1797S1tXV0dHR3dSPCkMrKCy+8sL6ubtq0aVMuvzybzQKA1hoREBUToVIHDxxoamre9fdd6XQ6n8/X1NQs/9Xy5nua3ZggEgVHQwn0RQ4jnxDQSIzIwc5kpNdap1IpAGhtbX3pxRe379jx+eefl4gy6urq5s+//tZf3trY2AgA2vNkoyzPZkeNGlleXl4oFABx2LBh559/XnLQUSqYs3sH20iGhS7BeqRjDGJKqVTboUOrVq3a8uabuVwOADLp9Ljx4y65pK52dG11dRUAnDp9+si/j7S1t3322WdaawAYMmTIwoULV65cWVtbq7VWSok9tm3bNm/evJ/eeGPLli2J6RQT+4LEfMCAWWuDfSbSmrVmrUl7RJp9Z3BwyWueeaa6qkqGmjBhwoMPPri7tbW3pycO/e7u7g8/+OC+e+8de/HF8vyIESM2bdzIzFprz/MKhQIzz5w+490d7zJzrq+PZV5nurgPJChgXyDyFQh8N3Bo7XlL7rhDRBk1cuRTTz3V2dlpR9JaFwqFfD6fz+cL+bzr36e++eaxRx8bPny4vLtixQqhKSGurq4ubWY0hjOC+385rENpBYgC6YUHDOForX9+880iwXXzrvviiy98hil4nufbKcxcjpmZub29fe7VV8sIy+5aJjq4Bo68bJeCqb8VIPuc2FtrJi3SM1PB85j57mXLZO67ly2TV/P5vNbandbSfwQDsjii7S233CLj/H7VKmcddIS22Tf8gFaAfEtbO7A/okjz8p9e9i13l0WwFdHlb/djxKjW3r9YuFBG27Z1m+gQXwTfAIEm/SjgPxzFABF1HD8+YsQIALhm7lwLJ7MZUbAryc01a9asX7/efrSisD+g1rqnp2fy5MkAcMmECWfPntU6an4rDLPBgQuj4gqEDKaJtNjm1/fcAwDV1dWHDx+2BnNhYzU/fepUtjxbWVl5prPT6h8Bhrze+tFH2fJyAHjyiScFWkSaBJDBGvoKMA9sBZgdgbSYsKOj44LhwwHgdw88ILgPL7QZQyC+5plnBBt/fO45EcsBRqCM3BdnGDt2bNfZLpc2oux5rgrYFZBp1q9fDwDDhg378ssvXaM6cxiZCoXCpMZG2aGmTJki/BMoyT5MmQqeR0Stra2DBg0CgJaWFl9bivlV1AGKKGDXy9FB1vpnCxYg4oIFCwysw6MLvciT77zzDgBUVFRUVFQAwPbt2wVvRg0mZ3Qttpg2dSoALFmyxEdRRNxkCKl4fUPCNRMWmcyJU6lUb2/vvz7+mJlnzZplhPbfQ0StSSmVTqdTqdTf3nuvuak5k8lI/JPJZJYvX/7ezp0ppdLptDzspw2AgBJNzJw5EwD2/3M/EUl8ZbM0P6Pi5MpEfAUi/CVGPXz4cGVlJQBs3brVrLJdAGZm/u+JE2uffXb6FVdI3JLNZsvLy8vLy7PZrMSqP542bfXq1R0dHWG/NG7wwvMvAEBNTc3JkyfNCmvPbqAc0OgAIBS5RIG9e/eKCfft2+cQtmHEe5qbbVCUzWYrshXlZWVWgYqKComiAWDo0KFNTU2kjQsxs+cVmPntt98GgMrKSuE3LTGYw78mAaEYhKIlBkz+5BUKmiidTpeVlQXf+NWE3t7evlzOqbVEM3CllKxDri/X29MTHhwBQIYlrT3Pc+DCwBCqEWAspQwK5c6f6E2AQWVlkm30mOmdvEbh2nXrPvnkkycef/zSSy/t6enJ5fN+RQwQMZfPdXd319fVP/rII+3t7es3bJC8GZyiXW9vLwBkMoPKy8r8aiSiqYW49cDiPkDxYM6B0H+OHKmqqnKZLtjjnRAgn8u98frrtbW1mUxGWKisrKy2tnbz5s19fX02VnXjNvGBdevWAUBtbe2ZM2f8ZzRpj20g7CSfyT5ARXxAdrFcLjexoQEAHnrooYDpOPB2oVF5eEtLCwAMHjx48ODBALClpcXG2Cb0cEhRFFh651IAmD17dmBKE9hJKErxSC5ZgXgwaxdh8aJFiHjVVVfZ8MaNNEOZQC7XUF+fSqWUUhMnTszn8yJ65GE7fl9fX0N9PQCs+M0K2ePJ88jGiP4uFk9oVNxfOeqAQRns+uuvZ+bdu3fv27cPEUWHCBrFeTKDBt12220i8Z1Llpg9wTmVslU6rTUivrtjx6G2tpRSN/zkBsMEUhJnp2yTWOVJTGgiS2Dt3flt5+jRowFg0aJF1g04HHdYiB8/flzc4OTXX4fiDgqtm6ztnDlzEHHq5VMFmU6wpG02078PBApEwkYnRPvDY48BQCaT2bF9RzRE08HDItb999338EMPR6J895JwcONLG8W4r7zyir9FBv7H56oAxT1AkhqttdZdXV319fUAMGbMGNlTdZi43PWLJDRMNlkiq3zboUPnnXceAMyZPdvmRkzEmozooVh94El9SKbQcr///vvpdBoAZs6c+e2339okMFzSC1KWYARnerH90a+O1tfVAcDQHw1ta2tjYq/gO66kshJQaO8caDSwnxvo+9OL2VY//bT45fLlyyPRbzyYDfIoChUhDx442FDfIC7b8sYbxkBh3BJp1h5T4JmlYiGplnAShFyZBDOTL7tMKbV48WKTjHtaJDOFiXBubksSFk6bNm0accEFAKAUvvD880F0qCmWQ2t2a6M0sIQmVlMJSX/ixImamhoA2LBhg9babrGRK07bzLxz5875180XDqyqqtq8+S92W4zYK7xpJBe20kkVTGTg4GSOpSoqpXBTyt27d++xY8cymcy0qVOVUmVlZfv371+3du3Jb76ZOWPG9OnTx40fX11dLa7ied7pU6c//ezTXbt2vfXWWx9++KEUGK+68spnn13bOKnR87x0KsVJ59HopCrmcC1yEJ0QStisVWufEILQRXzggfsfAIDJkycz88EDB+64/XYJGWz0NmrkqEmNjTNmzJgxfcakxsZRI0e5u1BDQ8P6detkMQteIahB+e5r6N8KkLTlBxByaU6cWFiMEsIiM8SsWbMA4Nprr/3tihWS5QDA+PHj582bN2bMGIXJZ4cXXXTRTTfd9Nqrr3Z3dwsmbEGJ4tNZCzo7QNHzARMCmOq0gtDBanDWy8xKqePHjjU0TOzp7Umn0xJajx49etlddy1durSqurqzs7Otra29vf3o0aNdZ88CwJDKypqamvHjxtXX11cPG+ZnF14qnXKzVgCMpiLugQADICR0w4Sdjim+jzmGEfz8+bXXJGGXCvPKlStPnDghA/R7SCNc5IQVLlXoxFlLs0I61ufAAMrJ752sCc0xzLhx46urq4mouampqblZoiPP8yTnMqgNNxOgf6VSKWtUjqeCPnW4ZxHSsOBbPdZLEm3a0YQKIWgaYD/pCg7YEPGrr74irUfX1oroUkQAEPZypsDkSoLlumjzQbh3IdqSYxFeSgEicyjLJKADJsAUhFEnS+F5nkJEpYwEDMkHieHc2u35iJwPGQViHQvOYWv05DRKF6iUu4jBpOH2JglyUqkUKgXRg+OgTyI8BFgwxbvawHKGqUk5CltGYRhQx1Z4EXzRwqRUujEs3t+WTCz2cFS0Mz0gjOD3WJjzaGRgIAZAv0fBWYF4+xoqBcRMHDvH55isQcNKLNsKt+gwA1G8f9Cpt9lTfGRQpnXCaTtyOiwG1nLGnsaU8jsAONz+A0UwysV6h0DsjEVbrBJ7kILFpOSWoZI9c+w3PKVUYu2LowpwuBEuaA0yGEEEZrRIcbkTi3YRMhEwFJO+/6Y/1gTMoDBCXgwc3TZjDF2ib9Ch9KKvMJFpEynZOTeArkU2nXOGQPyyodvDhxBt6gtL2Y+WLkCDoghCadHPve2SIS56if5L1+sxYSR353Ufw4G2z5ZQoFgPKgcNXN+pS9Z1F8fNv0+rsirRFxzXLeKtic+UahwO/59IXz9M83cJssMi+/xAdrcB3o+vPxdZq9gRk7O3lzZPiS7172POuPnsItsdMzhvYkbE/wGrxcTshuw99QAAAABJRU5ErkJggg==';
@@ -678,6 +711,7 @@ window.__ModuleLoader__.load({
       outcomeSource: '来源',
       outcomeReason: '原因',
       outcomeLegacyHint: '旧数据缺少 outcome，无法验证内容/变化/来源',
+      outcomeStaleResult: '结果已过期/未采用',
       outcomeFailureDraft: '失败样稿',
       outcomeFailureHint: '内容未通过校验，不可作为合格新稿',
       outcomeFailureRetentionNote: '留存状态：{status}，保存成功也不代表内容合格',
@@ -1190,6 +1224,7 @@ window.__ModuleLoader__.load({
       outcomeSource: 'source',
       outcomeReason: 'reason',
       outcomeLegacyHint: 'Old data has no outcome; content/change/source cannot be verified',
+      outcomeStaleResult: 'Result expired / not adopted',
       outcomeFailureDraft: 'Failed draft',
       outcomeFailureHint: 'Content failed verification and cannot be used as a qualified draft',
       outcomeFailureRetentionNote: 'retention: {status}; saved does not mean qualified',
@@ -5051,6 +5086,10 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         ...(questions !== null ? { questions } : {}),
         ...(assumptions !== null ? { assumptions } : {}),
         ...(fallback.present ? { fallbackHint: fallback.value } : {}),
+        ...(typeof item.requestId === 'string' && item.requestId ? { requestId: item.requestId } : {}),
+        ...(typeof item.sessionId === 'string' && item.sessionId ? { sessionId: item.sessionId } : {}),
+        ...(typeof item.draftVersionId === 'string' && item.draftVersionId ? { draftVersionId: item.draftVersionId } : {}),
+        ...(typeof item.baseDraftHash === 'string' && item.baseDraftHash ? { baseDraftHash: item.baseDraftHash } : {}),
         restored: true,
         restoredKind: origin,
       };
@@ -5071,6 +5110,10 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
       if (Array.isArray(payload.assumptions)) version.assumptions = payload.assumptions.slice();
       const fallback = restoredFallbackMeta(payload);
       if (fallback.present) version.fallbackHint = fallback.value;
+      if (typeof payload.requestId === 'string' && payload.requestId) version.requestId = payload.requestId;
+      if (typeof payload.sessionId === 'string' && payload.sessionId) version.sessionId = payload.sessionId;
+      if (typeof payload.draftVersionId === 'string' && payload.draftVersionId) version.draftVersionId = payload.draftVersionId;
+      if (typeof payload.baseDraftHash === 'string' && payload.baseDraftHash) version.baseDraftHash = payload.baseDraftHash;
       if (isValidClientOutcome(payload.outcome)) version.outcome = payload.outcome;
       const contentIssues = normalizeClientContentIssues(
         payload.contentIssues !== undefined ? payload.contentIssues : payload.expandHardening && payload.expandHardening.issues,
@@ -5784,6 +5827,11 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
               windowTraceRef.current = false;
               WINDOW_TRACE.enabled = false;
               try {
+                if (abortRef.current) abortRef.current.abort();
+              } catch {
+                // 卸载阶段忽略中止失败
+              }
+              try {
                 setVersions([]);
               } catch {
                 // 卸载阶段忽略 React 状态更新
@@ -5856,6 +5904,10 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         const abortRef = React.useRef(null);
         const cancelRequestedRef = React.useRef(false);
         const streamTextRef = React.useRef('');
+        // D05：当前草稿版本 id 与活跃请求三元组（sessionId/requestId/draftVersionId）
+        const draftVersionRef = React.useRef('');
+        const activeRewriteRequestRef = React.useRef(null);
+        const activeDraftTextRef = React.useRef('');
         // 用户手动上滚后不再自动跟随底部；滚回底部即恢复
         const streamFollowRef = React.useRef(true);
         const [width, setWidth] = React.useState(() => {
@@ -5932,6 +5984,45 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
 
         widthRef.current = width;
         sourceHeightRef.current = sourceHeight;
+        activeDraftTextRef.current =
+          typeof rewriteText === 'string' && rewriteText.length > 0
+            ? rewriteText
+            : rewrite && typeof rewrite.text === 'string'
+              ? rewrite.text
+              : text;
+
+        /** D05：best-effort 公告新草稿版本；不等 ACK、失败不回滚本地，也不写 localStorage。 */
+        const announceDraftVersion = (draftVersionId, draftHash) => {
+          try {
+            fetch(`${API}/draft/version`, {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify(makeDraftVersionAnnouncement(draftVersionId, draftHash)),
+              keepalive: true,
+            }).catch(() => {});
+          } catch {
+            // 公告失败不回滚本地版本：服务端进站还会按更高版本提升
+          }
+        };
+
+        /** D05：手改/恢复/取消/切会话时立即废弃在途请求并提升本地草稿版本序号。 */
+        const invalidateRewriteForDraftChange = (nextText) => {
+          const controller = abortRef.current;
+          abortRef.current = null;
+          if (controller) {
+            try {
+              controller.abort();
+            } catch {
+              // 已结束的请求忽略
+            }
+          }
+          activeRewriteRequestRef.current = null;
+          const draftVersionId = nextDraftVersionId();
+          draftVersionRef.current = draftVersionId;
+          const draftHash = clientContentHash(typeof nextText === 'string' ? nextText : '');
+          announceDraftVersion(draftVersionId, draftHash);
+          return { draftVersionId, draftHash };
+        };
 
         /** C3-fix-1 D1：trace 开启期间宿主 session 变化时单飞重绑；失败保持 trace 开启但不宣称已绑定。 */
         const runTraceRebind = React.useCallback((observedHost) => {
@@ -6017,11 +6108,20 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                 const rebindPlan = traceRebindPlan(value);
                 const observedHost =
                   typeof value.hostSessionId === 'string' && value.hostSessionId.trim() ? value.hostSessionId.trim() : '';
+                const prevHostSession = hostSessionIdRef.current;
+                const projectSwitched = nextProject.length > 0 && nextProject !== prevProject && prevProject.length > 0;
+                const hostSessionSwitched = Boolean(
+                  prevHostSession && observedHost && observedHost !== prevHostSession,
+                );
                 windowTraceRef.current = traceEnabled;
                 WINDOW_TRACE.enabled = traceEnabled;
                 setTraceOn(traceEnabled);
                 setTraceHostBound(Boolean(traceState && traceState.hostBound) && !rebindPlan.needed);
                 hostSessionIdRef.current = observedHost || null;
+                if (projectSwitched || hostSessionSwitched) {
+                  // D05：切换项目/会话时立即废弃在途请求并提升草稿版本序号（旧会话响应不得落到新会话）。
+                  invalidateRewriteForDraftChange(activeDraftTextRef.current);
+                }
                 if (nextProject.length > 0 && nextProject !== prevProject) {
                   projectIdRef.current = nextProject;
                   setVersions(
@@ -6625,6 +6725,8 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           }
           const next = rewriteDraft;
           const changed = next !== activeRewriteText;
+          // D05：手改立即 abort 在途请求 → 提升本地 draftVersionId → best-effort 公告 /draft/version。
+          invalidateRewriteForDraftChange(next);
           if (changed) setRewriteText(next);
           setEdited(Boolean(edited || changed));
           setEditingRewrite(false);
@@ -6636,6 +6738,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         function undoRestore() {
           const snapshot = versionUndo;
           if (!snapshot) return;
+          invalidateRewriteForDraftChange(typeof snapshot.rewriteText === 'string' ? snapshot.rewriteText : '');
           clearVersionUndo();
           setTab(snapshot.tab || 'full');
           setOverlay(null);
@@ -6730,6 +6833,16 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         /** 第二段：显式扩写；基线必须是第一段的 composedText */
         /** 流式：open 之后的每个事件都落到当前面板；done 才把 payload 交回调用方 */
         async function runStreamRewrite(controller, requestBody) {
+          const requestStillActive = () => {
+            const active = activeRewriteRequestRef.current;
+            return Boolean(
+              active &&
+                active.sessionId === WINDOW_SESSION_ID &&
+                active.requestId === requestBody.requestId &&
+                active.draftVersionId === requestBody.draftVersionId,
+            );
+          };
+          const staleResultError = () => Object.assign(new Error('stale_result'), { name: 'StaleResult' });
           let response;
           try {
             response = await fetch(`${API}/rewrite/stream`, {
@@ -6766,10 +6879,18 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
             reader.cancel();
             throw Object.assign(new Error('stream_unavailable'), { name: 'StreamUnavailable' });
           }
+          if (!requestStillActive()) {
+            reader.cancel();
+            throw staleResultError();
+          }
           setStreamPhase('thinking');
           while (true) {
             const event = await reader.next(0);
             if (!event) throw new Error(t('failed'));
+            if (!requestStillActive()) {
+              reader.cancel();
+              throw staleResultError();
+            }
             if (event.type === 'phase') {
               if (event.phase === 'retry_wait') {
                 setStreamPhase('retry_wait');
@@ -6790,6 +6911,8 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                 setStreamText(streamTextRef.current);
               }
             } else if (event.type === 'done') {
+              if (event.payload && event.payload.stale === true) return normalizeRewritePayload(event.payload);
+              if (!rewriteResponseMatches(activeRewriteRequestRef.current, event.payload)) throw staleResultError();
               return normalizeRewritePayload(event.payload);
             } else if (event.type === 'error') {
               throw new Error((event.failure && event.failure.hint) || event.message || t('failed'));
@@ -6812,6 +6935,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
             denied.reason = payload.reason;
             throw denied;
           }
+          if (payload && payload.stale === true) return normalizeRewritePayload(payload);
           if (!payload || (payload.ok === false && payload.provider !== 'none')) {
             throw new Error((payload && payload.error) || t('failed'));
           }
@@ -6858,6 +6982,21 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           }
           const sourceText = refine ? resolvedSource : typeof notice.sourceText === 'string' ? notice.sourceText : text;
           const constraintText = refine ? refineCurrent : typeof notice.constraintText === 'string' ? notice.constraintText : '';
+          // D05：发起新请求前先 abort 旧请求，记录本次活跃请求三元组并带 requestId/draftVersionId/baseDraftHash。
+          if (abortRef.current) {
+            const previous = abortRef.current;
+            abortRef.current = null;
+            try {
+              previous.abort();
+            } catch {
+              // 旧请求可能已结束
+            }
+          }
+          activeRewriteRequestRef.current = null;
+          const requestId = nextClientRequestId();
+          const draftVersionId = nextDraftVersionId();
+          draftVersionRef.current = draftVersionId;
+          const baseDraftHash = clientContentHash(base);
           const requestBody = {
             ...(projectIdRef.current ? { projectId: projectIdRef.current } : {}),
             text: refine ? requirement : base,
@@ -6866,7 +7005,16 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
             sourceText,
             constraintText,
             tier: OUTPUT_TIER,
+            requestId,
+            draftVersionId,
+            baseDraftHash,
             sessionId: WINDOW_SESSION_ID,
+          };
+          activeRewriteRequestRef.current = {
+            sessionId: WINDOW_SESSION_ID,
+            requestId,
+            draftVersionId,
+            baseDraftHash,
           };
           let controller = new AbortController();
           abortRef.current = controller;
@@ -6890,6 +7038,26 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           setEditingRewrite(false);
 
           const acceptPayload = (payload) => {
+            // D05：只有回显的 sessionId/draftVersionId/requestId 与当前活跃请求完全一致才接受；
+            // 否则整包丢弃，不改当前稿、版本历史、delta 状态或用户编辑。
+            if (!rewriteResponseMatches(activeRewriteRequestRef.current, payload) || (payload && payload.stale === true)) {
+              const currentActive = activeRewriteRequestRef.current;
+              const supersededByNewer = Boolean(
+                currentActive &&
+                  (currentActive.requestId !== requestId ||
+                    currentActive.draftVersionId !== draftVersionId ||
+                    currentActive.sessionId !== WINDOW_SESSION_ID),
+              );
+              if (!supersededByNewer) {
+                setRewriteCancel(null);
+                setStreamCancel(null);
+                setStreamText('');
+                streamTextRef.current = '';
+                setStreamPhase('');
+                setRewriteError(t('outcomeStaleResult'));
+              }
+              return false;
+            }
             payload = normalizeRewritePayload(payload, refine ? { currentDraftText: constraintText } : undefined);
             setRewriteCancel(null);
             setStreamCancel(null);
@@ -6931,6 +7099,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
             } else if (windowTraceRef.current || persistenceAllowedRef.current === false) {
               setVersions([]);
             }
+            return true;
           };
 
           try {
@@ -6939,6 +7108,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
               payload = await runStreamRewrite(controller, requestBody);
             } catch (cause) {
               const message = String((cause && cause.message) || cause);
+              if (cause && cause.name === 'StaleResult') throw cause;
               const aborted = (cause && cause.name === 'AbortError') || /abort/i.test(message);
               const probeFailed =
                 Boolean(cause) && (cause.name === 'StreamUnavailable' || cause.name === 'StreamProbeTimeout');
@@ -6958,9 +7128,27 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                 throw cause;
               }
             }
-            acceptPayload(payload);
+            if (!acceptPayload(payload)) return;
           } catch (cause) {
             const message = String((cause && cause.message) || cause);
+            if (cause && cause.name === 'StaleResult') {
+              const currentActive = activeRewriteRequestRef.current;
+              const supersededByNewer = Boolean(
+                currentActive &&
+                  (currentActive.requestId !== requestId ||
+                    currentActive.draftVersionId !== draftVersionId ||
+                    currentActive.sessionId !== WINDOW_SESSION_ID),
+              );
+              if (!supersededByNewer) {
+                setRewriteCancel(null);
+                setStreamCancel(null);
+                setStreamText('');
+                streamTextRef.current = '';
+                setStreamPhase('');
+                setRewriteError(t('outcomeStaleResult'));
+              }
+              return;
+            }
             // 主动取消不是错误：保留已出的增量文本，不弹红字；不落盘由 host 保证。
             if ((cause && cause.name === 'AbortError') || /abort/i.test(message)) {
               if (cancelRequestedRef.current) {
@@ -6982,19 +7170,38 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
             streamTextRef.current = '';
             setRewriteError(message);
           } finally {
-            setRewriting(false);
-            setStreamPhase('');
-            setStreamRetry(null);
-            setStreamText('');
+            const active = activeRewriteRequestRef.current;
+            const isActiveRequest = Boolean(
+              active && active.requestId === requestId && active.draftVersionId === draftVersionId,
+            );
+            const ownsUi = abortRef.current === controller || abortRef.current === null;
+            if (ownsUi) {
+              setRewriting(false);
+              setStreamPhase('');
+              setStreamRetry(null);
+              setStreamText('');
+            }
             if (abortRef.current === controller) abortRef.current = null;
-            cancelRequestedRef.current = false;
+            if (isActiveRequest) activeRewriteRequestRef.current = null;
+            if (ownsUi || isActiveRequest) cancelRequestedRef.current = false;
           }
         }
 
         function cancelRewrite() {
-          if (!abortRef.current) return;
+          const controller = abortRef.current;
+          if (!controller) return;
           cancelRequestedRef.current = true;
-          abortRef.current.abort();
+          abortRef.current = null;
+          activeRewriteRequestRef.current = null;
+          try {
+            controller.abort();
+          } catch {
+            // 已结束的请求忽略
+          }
+          // D05：取消后提升本地草稿版本并 best-effort 公告，旧响应即使到达也因三元组不匹配被丢弃。
+          const draftVersionId = nextDraftVersionId();
+          draftVersionRef.current = draftVersionId;
+          announceDraftVersion(draftVersionId, clientContentHash(activeDraftTextRef.current || ''));
         }
 
         /** partial=true：取消时已经流出正文，主文案要区别于「什么都没留下」 */
@@ -7918,6 +8125,8 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         /** 恢复某个历史改写版本：只换面板内容，不重新请求，也不写聊天框 */
         function useRewriteVersion(item) {
           if (!item || typeof item.text !== 'string') return;
+          // D05：恢复/切换历史版本立即废弃在途请求并公告更高草稿版本。
+          invalidateRewriteForDraftChange(item.text);
           const at = timestampValue(item.at);
           const origin = item.origin === 'result' ? 'result' : 'version';
           setVersionUndo({
@@ -12211,6 +12420,11 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         outcomeStatusView,
         outcomeDataAttributes,
         clientContentHash,
+        nextDraftVersionId,
+        nextClientRequestId,
+        draftVersionSeqOf,
+        rewriteResponseMatches,
+        makeDraftVersionAnnouncement,
         normalizeClientContentIssues,
         normalizeClientDelta,
         applyClientDeltaStaleness,

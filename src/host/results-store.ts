@@ -76,6 +76,10 @@ export interface ResultRecord {
   /** C09：所属项目/会话，用于作用域隔离；旧记录缺省 */
   projectId?: string;
   sessionId?: string;
+  /** D05：请求与草稿版本绑定（只存 id/hash；旧记录缺省，不默认绑定当前活跃版本） */
+  requestId?: string;
+  draftVersionId?: string;
+  baseDraftHash?: string;
   /** 本次候选尝试摘要；旧记录缺省 */
   poolAttempts?: PoolAttemptSummary[];
   /** 请求开始时间；旧记录没有该字段，排序时回退 at */
@@ -118,6 +122,12 @@ export interface ResultSummary {
   applied: boolean;
   intent: string;
   truncated: boolean;
+  /** D05：与详情同口径透传归属/绑定；旧记录缺省 */
+  projectId?: string;
+  sessionId?: string;
+  requestId?: string;
+  draftVersionId?: string;
+  baseDraftHash?: string;
   /** 候选尝试摘要，供结果卡展示“本次尝试 N 个候选” */
   poolAttempts?: PoolAttemptSummary[];
   /** 列表预览，不是完整正文；完整正文走单条详情。 */
@@ -145,6 +155,10 @@ export interface AppendResultInput {
   /** C09：项目/会话归属 */
   projectId?: string;
   sessionId?: string;
+  /** D05：请求与草稿版本绑定（只存 id/hash；缺省不写） */
+  requestId?: string;
+  draftVersionId?: string;
+  baseDraftHash?: string;
   timings?: ResultTimings;
   poolAttempts?: PoolAttemptSummary[];
   questions?: RewriteQuestion[];
@@ -491,6 +505,16 @@ function normalizeRecord(value: unknown): ResultRecord | null {
     ...(typeof item.sessionId === 'string' && item.sessionId.trim().length > 0
       ? { sessionId: item.sessionId.trim().slice(0, 128) }
       : {}),
+    ...(typeof item.requestId === 'string' && /^[A-Za-z0-9_.:-]{1,128}$/.test(item.requestId)
+      ? { requestId: item.requestId }
+      : {}),
+    ...(typeof item.draftVersionId === 'string' &&
+    (/^dv-[1-9]\d*-[A-Za-z0-9_-]{1,32}$/.test(item.draftVersionId) || /^hash:[0-9a-f]{16}$/.test(item.draftVersionId))
+      ? { draftVersionId: item.draftVersionId }
+      : {}),
+    ...(typeof item.baseDraftHash === 'string' && /^[0-9a-f]{16}$/.test(item.baseDraftHash)
+      ? { baseDraftHash: item.baseDraftHash }
+      : {}),
     ...(poolAttempts ? { poolAttempts } : {}),
     ...(typeof item.startedAt === 'string' && item.startedAt.length > 0 ? { startedAt: item.startedAt } : {}),
     ...(typeof item.intent === 'string' && item.intent.length > 0 ? { intent: item.intent } : {}),
@@ -552,6 +576,11 @@ function toSummary(record: ResultRecord): ResultSummary {
     applied: record.applied,
     intent: record.intent ?? '',
     truncated: record.truncated === true,
+    ...(record.projectId ? { projectId: record.projectId } : {}),
+    ...(record.sessionId ? { sessionId: record.sessionId } : {}),
+    ...(record.requestId ? { requestId: record.requestId } : {}),
+    ...(record.draftVersionId ? { draftVersionId: record.draftVersionId } : {}),
+    ...(record.baseDraftHash ? { baseDraftHash: record.baseDraftHash } : {}),
     ...(record.poolAttempts ? { poolAttempts: record.poolAttempts } : {}),
     preview: record.text.replace(/\s+/g, ' ').trim().slice(0, 160),
     ...(record.outcome ? { outcome: record.outcome } : {}),
@@ -662,6 +691,14 @@ export function appendResult(dir: string, input: AppendResultInput): StoreWriteR
       ...(input.sessionId && input.sessionId.trim().length > 0
         ? { sessionId: input.sessionId.trim().slice(0, 128) }
         : {}),
+      ...(input.requestId && /^[A-Za-z0-9_.:-]{1,128}$/.test(input.requestId)
+        ? { requestId: input.requestId }
+        : {}),
+      ...(input.draftVersionId &&
+      (/^dv-[1-9]\d*-[A-Za-z0-9_-]{1,32}$/.test(input.draftVersionId) || /^hash:[0-9a-f]{16}$/.test(input.draftVersionId))
+        ? { draftVersionId: input.draftVersionId }
+        : {}),
+      ...(input.baseDraftHash && /^[0-9a-f]{16}$/.test(input.baseDraftHash) ? { baseDraftHash: input.baseDraftHash } : {}),
       ...(poolAttempts ? { poolAttempts } : {}),
       ...(typeof input.startedAt === 'string' && input.startedAt.length > 0 ? { startedAt: input.startedAt } : {}),
       ...(input.intent && input.intent.length > 0 ? { intent: input.intent } : {}),
