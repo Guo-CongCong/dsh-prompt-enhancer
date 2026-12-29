@@ -44,6 +44,14 @@ import {
 import { checkDeliveryConstraints } from '../core/guard.js';
 import { runPipeline } from '../core/pipeline.js';
 import {
+  effectiveReturnReserveMs,
+  realSchedule,
+  remainingModelMs,
+  systemClock,
+  type Clock,
+  type Schedule,
+} from '../core/timeouts.js';
+import {
   buildCompressMessages,
   buildRefinePlan,
   buildRewriteMessages,
@@ -530,14 +538,26 @@ function throwIfRouteCancelled(signal: AbortSignal | undefined): void {
  * D09：等待共享在途 promise 时允许仅取消当前 waiter。
  * abort 只 reject 本次等待（CancelledError），不会 abort/reject 原调用方共享的 promise。
  */
-function waitForPromiseWithSignal<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
-  if (!signal) return promise;
-  if (signal.aborted) return Promise.reject(new CancelledError());
+function waitForPromiseWithSignal<T>(
+  promise: Promise<T>,
+  signal: AbortSignal | undefined,
+  deadline?: number,
+  reserveMs = 0,
+  clock: Clock = systemClock,
+  schedule: Schedule = realSchedule,
+): Promise<T> {
+  // D09：取消优先检查；D07：本 waiter 带独立 deadline，超时只结束这次等待。
+  if (signal?.aborted) return Promise.reject(new CancelledError());
+  const remaining = deadline === undefined ? Number.POSITIVE_INFINITY : remainingModelMs(deadline, reserveMs, clock.now());
+  if (remaining <= 0) return Promise.reject(new RetryBudgetError(retryBudgetMs(), 1));
+  if (!signal && deadline === undefined) return promise;
   return new Promise<T>((resolve, reject) => {
     let settled = false;
-    let onAbort: () => void = () => undefined;
+    let timer: { cancel(): void } | undefined;
+    let onAbort: (() => void) | undefined;
     const cleanup = (): void => {
-      signal.removeEventListener('abort', onAbort);
+      timer?.cancel();
+      if (signal && onAbort) signal.removeEventListener('abort', onAbort);
     };
     const finish = (fn: () => void): void => {
       if (settled) return;
@@ -545,10 +565,17 @@ function waitForPromiseWithSignal<T>(promise: Promise<T>, signal: AbortSignal | 
       cleanup();
       fn();
     };
-    onAbort = () => {
-      finish(() => reject(new CancelledError()));
-    };
-    signal.addEventListener('abort', onAbort, { once: true });
+    const onTimeout = (): void => finish(() => reject(new RetryBudgetError(retryBudgetMs(), 1)));
+    if (signal) {
+      onAbort = () => {
+        finish(() => reject(new CancelledError()));
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+    if (Number.isFinite(remaining)) {
+      timer = schedule(onTimeout, remaining);
+      if (settled) timer.cancel();
+    }
     promise.then(
       (value) => finish(() => resolve(value)),
       (error) => finish(() => reject(error)),
@@ -579,12 +606,15 @@ function requestSignal(timeoutSignal: AbortSignal, clientSignal?: AbortSignal): 
   return clientSignal ? AbortSignal.any([timeoutSignal, clientSignal]) : timeoutSignal;
 }
 
-function timeoutController(timeoutMs: number): { signal: AbortSignal; cancel: () => void } {
+function timeoutController(
+  timeoutMs: number,
+  schedule: Schedule = realSchedule,
+): { signal: AbortSignal; cancel: () => void } {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(new RewriteTimeoutError(timeoutMs)), timeoutMs);
+  const timer = schedule(() => controller.abort(new RewriteTimeoutError(timeoutMs)), Math.max(0, timeoutMs));
   return {
     signal: controller.signal,
-    cancel: () => clearTimeout(timer),
+    cancel: () => timer.cancel(),
   };
 }
 
@@ -701,7 +731,7 @@ function isRetryableFailure(code: string, detail = ''): boolean {
 }
 
 /** 可被取消打断的等待；退避期间点取消必须立刻停，而不是等满 30s */
-function sleepWithAbort(ms: number, signal: AbortSignal): Promise<void> {
+function sleepWithAbort(ms: number, signal: AbortSignal, schedule: Schedule = realSchedule): Promise<void> {
   return new Promise((resolve, reject) => {
     if (signal.aborted) {
       try {
@@ -712,12 +742,16 @@ function sleepWithAbort(ms: number, signal: AbortSignal): Promise<void> {
       }
       return;
     }
-    const timer = setTimeout(() => {
+    let settled = false;
+    let timer: { cancel(): void } | undefined;
+    const cleanup = (): void => {
+      timer?.cancel();
       signal.removeEventListener('abort', onAbort);
-      resolve();
-    }, ms);
-    const onAbort = () => {
-      clearTimeout(timer);
+    };
+    const onAbort = (): void => {
+      if (settled) return;
+      settled = true;
+      cleanup();
       try {
         throwAbortReason(signal);
         reject(new Error('aborted'));
@@ -726,6 +760,13 @@ function sleepWithAbort(ms: number, signal: AbortSignal): Promise<void> {
       }
     };
     signal.addEventListener('abort', onAbort, { once: true });
+    timer = schedule(() => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve();
+    }, Math.max(0, ms));
+    if (settled) timer.cancel();
   });
 }
 
@@ -1169,8 +1210,9 @@ async function callOpenAiChat(
   timeoutMs: number,
   clientSignal?: AbortSignal,
   meta?: { thinkingFallback?: boolean },
+  schedule: Schedule = realSchedule,
 ): Promise<string> {
-  const timeout = timeoutController(timeoutMs);
+  const timeout = timeoutController(timeoutMs, schedule);
   const signal = requestSignal(timeout.signal, clientSignal);
   const plan = thinkingPlanFor(baseURL, model);
   try {
@@ -1227,8 +1269,9 @@ async function streamChatCompletions(
   timeoutMs: number,
   clientSignal: AbortSignal | undefined,
   hooks: { onDelta?: (text: string) => void; onReasoning?: () => void },
+  schedule: Schedule = realSchedule,
 ): Promise<string> {
-  const timeout = timeoutController(timeoutMs);
+  const timeout = timeoutController(timeoutMs, schedule);
   const signal = requestSignal(timeout.signal, clientSignal);
   try {
     if (isClientCancelled(clientSignal)) throw new CancelledError();
@@ -1324,9 +1367,11 @@ async function callOpenAiChatStream(
   clientSignal: AbortSignal | undefined,
   hooks: { onDelta?: (text: string) => void; onReasoning?: () => void },
   meta?: { thinkingFallback?: boolean },
+  clock: Clock = systemClock,
+  schedule: Schedule = realSchedule,
 ): Promise<string> {
   const plan = thinkingPlanFor(baseURL, model);
-  const startedAt = Date.now();
+  const startedAt = clock.now();
   let started = false;
   const wrapped = {
     onDelta: (text: string) => {
@@ -1338,15 +1383,19 @@ async function callOpenAiChatStream(
       hooks.onReasoning?.();
     },
   };
-  const send = (current: ThinkingPlan): Promise<string> =>
-    streamChatCompletions(
+  const send = (current: ThinkingPlan): Promise<string> => {
+    const remaining = timeoutMs - (clock.now() - startedAt);
+    if (remaining <= 0) return Promise.reject(new RewriteTimeoutError(timeoutMs));
+    return streamChatCompletions(
       `${baseURL.replace(/\/+$/, '')}/chat/completions`,
       apiKey,
       chatRequestBody(model, system, user, current, true),
-      Math.max(1_000, timeoutMs - (Date.now() - startedAt)),
+      remaining,
       clientSignal,
       wrapped,
+      schedule,
     );
+  };
   try {
     return await send(plan);
   } catch (error) {
@@ -1454,8 +1503,9 @@ async function callDeepseekDirect(
   model: string | undefined,
   timeoutMs: number,
   clientSignal?: AbortSignal,
+  schedule: Schedule = realSchedule,
 ): Promise<string> {
-  const timeout = timeoutController(timeoutMs);
+  const timeout = timeoutController(timeoutMs, schedule);
   const signal = requestSignal(timeout.signal, clientSignal);
   try {
     if (isClientCancelled(clientSignal)) throw new CancelledError();
@@ -1497,6 +1547,7 @@ async function callDeepseekDirectStream(
   timeoutMs: number,
   clientSignal: AbortSignal | undefined,
   hooks: { onDelta?: (text: string) => void; onReasoning?: () => void },
+  schedule: Schedule = realSchedule,
 ): Promise<string> {
   return streamChatCompletions(
     'https://api.deepseek.com/chat/completions',
@@ -1505,6 +1556,7 @@ async function callDeepseekDirectStream(
     timeoutMs,
     clientSignal,
     hooks,
+    schedule,
   );
 }
 
@@ -1555,12 +1607,13 @@ async function streamOnce(
   timeoutMs: number,
   clientSignal?: AbortSignal,
   hooks?: { onDelta?: (text: string) => void; onReasoning?: () => void },
+  schedule: Schedule = realSchedule,
 ): Promise<string> {
-  const timeout = timeoutController(timeoutMs);
+  const timeout = timeoutController(timeoutMs, schedule);
   const signal = requestSignal(timeout.signal, clientSignal);
   try {
     if (isClientCancelled(clientSignal)) throw new CancelledError();
-    const stream = llm.stream!({ provider, model, signal, messages });
+    const stream = llm.stream!({ provider, model, signal, messages, remainingMs: Math.max(0, timeoutMs) });
     let streamed = '';
     /** 有些 adapter 不分片：文本只出现在 block-end 的完整块里，这里做兜底 */
     let fromBlocks = '';
@@ -1650,11 +1703,20 @@ async function callHostLlm(
   system: string,
   user: string,
   model: string | undefined,
-  timeoutMs: number,
+  remainingProvider: (() => number) | number,
   clientSignal?: AbortSignal,
   hooks?: { onDelta?: (text: string) => void; onReasoning?: () => void },
+  schedule: Schedule = realSchedule,
 ): Promise<{ text: string; model: string }> {
   if (isClientCancelled(clientSignal)) throw new CancelledError();
+  const readRemaining = (): number =>
+    Math.max(0, typeof remainingProvider === 'function' ? remainingProvider() : remainingProvider);
+  const timeoutError = (): Error & { code?: string } => {
+    const error = new RewriteTimeoutError(REWRITE_TIMEOUT_MS) as Error & { code?: string };
+    error.message = `调用超时（${Math.round(readRemaining() / 1000)} 秒未返回）`;
+    error.code = REWRITE_TIMEOUT_CODE;
+    return error;
+  };
   if (typeof llm.stream === 'function') {
     const providers = listProviders(llm);
     if (providers.length === 0) throw new Error(`NO_PROVIDER(${describeProviders(llm)})`);
@@ -1666,47 +1728,91 @@ async function callHostLlm(
       { role: 'user', content: [{ type: 'text', text: `${system}\n\n${user}` }] },
     ];
     let lastError: Error | null = null;
-    // 逐个 route 试：不同部署注册的 provider 不同，账号登录与 API key 是两条路
+    let timedOut = false;
+    // D07：每个 provider、每次合并 system 重试前都重算同一剩余；剩余 <=0 立即停止，不再试下一 provider。
     for (const provider of providers.slice(0, 3)) {
+      if (isClientCancelled(clientSignal)) throw new CancelledError();
+      const beforeProvider = readRemaining();
+      if (beforeProvider <= 0) {
+        lastError = timeoutError();
+        timedOut = true;
+        break;
+      }
       const chosen = model ?? pickModel(llm, provider) ?? 'deepseek-flash';
       try {
-        return { text: await streamOnce(llm, provider, chosen, withSystem, timeoutMs, clientSignal, hooks), model: chosen };
+        return {
+          text: await streamOnce(llm, provider, chosen, withSystem, beforeProvider, clientSignal, hooks, schedule),
+          model: chosen,
+        };
       } catch (error) {
         if (isClientCancelled(clientSignal) || isCancelledError(error)) throw new CancelledError();
         const message = String((error as Error)?.message ?? '');
         lastError = error as Error;
-        if ((error as { code?: unknown })?.code === REWRITE_TIMEOUT_CODE) break;
-        // 参数形态问题：合并 system 再试同一 route
+        if ((error as { code?: unknown })?.code === REWRITE_TIMEOUT_CODE || /timeout|超时/i.test(message)) {
+          timedOut = true;
+          break;
+        }
+        // 参数形态问题：合并 system 再试同一 route（重试前重算剩余）
         if (/INVALID|UNSUPPORTED|BAD_REQUEST|400|MESSAGE/i.test(message)) {
+          const beforeMergeRetry = readRemaining();
+          if (beforeMergeRetry <= 0) {
+            lastError = timeoutError();
+            timedOut = true;
+            break;
+          }
           try {
-            return { text: await streamOnce(llm, provider, chosen, merged, timeoutMs, clientSignal, hooks), model: chosen };
+            return {
+              text: await streamOnce(llm, provider, chosen, merged, beforeMergeRetry, clientSignal, hooks, schedule),
+              model: chosen,
+            };
           } catch (second) {
             if (isClientCancelled(clientSignal) || isCancelledError(second)) throw new CancelledError();
-            if ((second as { code?: unknown })?.code === REWRITE_TIMEOUT_CODE) {
-              lastError = second as Error;
+            const secondMessage = String((second as Error)?.message ?? '');
+            lastError = second as Error;
+            if ((second as { code?: unknown })?.code === REWRITE_TIMEOUT_CODE || /timeout|超时/i.test(secondMessage)) {
+              timedOut = true;
               break;
             }
-            lastError = second as Error;
           }
         }
-        // 换下一个 route 继续
+        // 换下一个 route 继续（循环顶部会重算剩余）
       }
     }
-    throw new Error(`${String(lastError?.message ?? 'LLM_ERROR')} | ${describeProviders(llm)}`);
+    const finalError = new Error(`${String(lastError?.message ?? 'LLM_ERROR')} | ${describeProviders(llm)}`) as Error & {
+      code?: string;
+    };
+    if (timedOut) finalError.code = REWRITE_TIMEOUT_CODE;
+    throw finalError;
   }
 
-  const timeout = timeoutController(timeoutMs);
-  const signal = requestSignal(timeout.signal, clientSignal);
-  try {
-    if (typeof llm.complete === 'function') {
-      const out = await llm.complete({ system, user, model, signal });
+  if (typeof llm.complete === 'function') {
+    const remaining = readRemaining();
+    if (remaining <= 0) throw timeoutError();
+    const timeout = timeoutController(remaining, schedule);
+    const signal = requestSignal(timeout.signal, clientSignal);
+    try {
+      if (isClientCancelled(clientSignal)) throw new CancelledError();
+      const out = await llm.complete({ system, user, model, signal, remainingMs: remaining });
       const text = extractText(out).trim();
       if (text.length > 0) return { text, model: model ?? 'host-default' };
+    } catch (error) {
+      throwAbortReason(signal);
+      throw error;
+    } finally {
+      timeout.cancel();
     }
-    if (typeof llm.chat === 'function') {
+  }
+  if (typeof llm.chat === 'function') {
+    const remaining = readRemaining();
+    if (remaining <= 0) throw timeoutError();
+    const timeout = timeoutController(remaining, schedule);
+    const signal = requestSignal(timeout.signal, clientSignal);
+    try {
+      if (isClientCancelled(clientSignal)) throw new CancelledError();
       const out = await llm.chat({
         model,
         signal,
+        remainingMs: remaining,
         messages: [
           { role: 'system', content: system },
           { role: 'user', content: user },
@@ -1714,14 +1820,14 @@ async function callHostLlm(
       });
       const text = extractText(out).trim();
       if (text.length > 0) return { text, model: model ?? 'host-default' };
+    } catch (error) {
+      throwAbortReason(signal);
+      throw error;
+    } finally {
+      timeout.cancel();
     }
-    throw new Error('NO_STREAM_METHOD');
-  } catch (error) {
-    throwAbortReason(signal);
-    throw error;
-  } finally {
-    timeout.cancel();
   }
+  throw new Error('NO_STREAM_METHOD');
 }
 
 /**
@@ -1836,10 +1942,16 @@ interface RetryEvent {
  */
 async function withChannelRetry<T>(args: {
   deadline: number;
+  /** D07：已按总预算计算好的有效返回预留 */
+  reserveMs: number;
+  clock: Clock;
+  schedule: Schedule;
   signal: AbortSignal;
   sink: RewriteSink;
   /** retry.enabled=false 时回到 0.33：失败立刻换通道 */
   enabled: boolean;
+  /** 单次尝试局部上限（主/备模型超时）；仍会被共享剩余再次截断 */
+  attemptLimitMs?: number;
   /** 已经给客户端发过正文，重试会拼出两段开头，只能 partial 收尾 */
   hasVisibleOutput: () => boolean;
   attempt: (timeoutMs: number) => Promise<T>;
@@ -1850,26 +1962,30 @@ async function withChannelRetry<T>(args: {
   while (true) {
     throwIfRouteCancelled(args.signal);
     attemptNo += 1;
-    const remaining = args.deadline - Date.now();
+    const remaining = remainingModelMs(args.deadline, args.reserveMs, args.clock.now());
     if (remaining <= 0) throw new RetryBudgetError(retryBudgetMs(), attemptNo);
-    const attemptStarted = Date.now();
+    const attemptTimeout = Math.min(args.attemptLimitMs ?? REWRITE_TIMEOUT_MS, remaining);
+    if (attemptTimeout <= 0) throw new RetryBudgetError(retryBudgetMs(), attemptNo);
+    const attemptStarted = args.clock.now();
     try {
-      return await args.attempt(Math.min(REWRITE_TIMEOUT_MS, remaining));
+      return await args.attempt(attemptTimeout);
     } catch (error) {
       if (isClientCancelled(args.signal) || isCancelledError(error) || args.signal.aborted) throw new CancelledError();
       const detail = (error as Error)?.message ?? 'unknown';
       const code = failureCode(detail);
       if (!args.enabled || !isRetryableFailure(code, detail) || args.hasVisibleOutput() || attemptNo >= RETRY_MAX_ATTEMPTS) throw error;
       const wait = retryBackoffMs(code);
-      // 等完这次退避就没有预算做下一次尝试：直接按 TIMEOUT 收尾，不白等
-      if (Date.now() + wait >= args.deadline) throw new RetryBudgetError(retryBudgetMs(), attemptNo + 1);
-      args.onRetry?.({ code, latencyMs: Date.now() - attemptStarted, attempt: attemptNo });
+      // D07：等完这次退避会侵占返回预留/超出 deadline：直接按 TIMEOUT 收尾，不睡眠、不重试
+      if (args.clock.now() + wait + args.reserveMs >= args.deadline) {
+        throw new RetryBudgetError(retryBudgetMs(), attemptNo + 1);
+      }
+      args.onRetry?.({ code, latencyMs: args.clock.now() - attemptStarted, attempt: attemptNo });
       args.sink.phase('retry_wait', {
         retryIn: Math.ceil(wait / 1000),
         attempt: attemptNo,
         max: RETRY_MAX_ATTEMPTS,
       });
-      await sleepWithAbort(wait, args.signal);
+      await sleepWithAbort(wait, args.signal, args.schedule);
       throwIfRouteCancelled(args.signal);
       // 退避结束回到思考态；客户端据此停掉倒计时
       args.sink.phase('thinking');
@@ -1894,6 +2010,10 @@ async function runRewriteChannels(args: {
   sink: RewriteSink;
   /** 请求开始时间 + 总预算 */
   deadline: number;
+  /** D07：统一剩余/调度/有效预留 */
+  reserveMs: number;
+  clock: Clock;
+  schedule: Schedule;
   /** C09：健康状态按项目隔离 */
   projectId?: string;
 }): Promise<{
@@ -1904,7 +2024,8 @@ async function runRewriteChannels(args: {
   /** 是否已向客户端发出过增量；已出字时不能再做 underMin 重试，避免拼出两段开头。 */
   visibleStarted: boolean;
 }> {
-  const { prepared, llm, config, channels, signal, sink, deadline, projectId } = args;
+  const { prepared, llm, config, channels, signal, sink, deadline, projectId, clock, schedule, reserveMs } = args;
+  const remainingNow = (): number => remainingModelMs(deadline, reserveMs, clock.now());
   throwIfRouteCancelled(signal);
   const { messages, model, stage, sourceText, constraintText, classification } = prepared;
   const language = classification.language;
@@ -1981,6 +2102,8 @@ async function runRewriteChannels(args: {
             signal,
             hooks,
             meta,
+            clock,
+            schedule,
           )
         : await callOpenAiChat(
             active.baseURL,
@@ -1991,12 +2114,13 @@ async function runRewriteChannels(args: {
             timeoutMs,
             signal,
             meta,
+            schedule,
           );
     };
     const allCandidates = modelCandidates(active);
     const candidates = allCandidates.slice(0, MODEL_POOL_MAX_ATTEMPTS);
     const health = readModelHealth();
-    const healthNow = Date.now();
+    const healthNow = clock.now();
     let firstFallbackReason: 'quota' | 'rate' | 'error' | undefined;
 
     for (let index = 0; index < candidates.length; index += 1) {
@@ -2015,8 +2139,10 @@ async function runRewriteChannels(args: {
       }
 
       const primaryCandidate = modelName === active.model;
-      const remaining = deadline - Date.now();
-      const budget = primaryCandidate ? Math.min(REWRITE_TIMEOUT_MS, remaining) : backupTimeoutFor(active, modelName, remaining);
+      const remaining = remainingNow();
+      const budget = primaryCandidate
+        ? Math.min(REWRITE_TIMEOUT_MS, remaining)
+        : backupTimeoutFor(active, modelName, remaining);
       const plan = thinkingPlanFor(active.baseURL, modelName);
       // 主模型只要还有正预算就试一次；备用候选不足 1s 直接判超时，避免必然失败的调用
       if (budget <= 0 || (!primaryCandidate && budget < 1_000)) {
@@ -2030,12 +2156,16 @@ async function runRewriteChannels(args: {
         break;
       }
 
-      const startedAt = Date.now();
+      const startedAt = clock.now();
       const attemptMeta: { thinkingFallback?: boolean } = {};
       try {
         authorizedAttempts += 1;
         const generated = await withChannelRetry({
-          deadline: Math.min(deadline, Date.now() + budget),
+          deadline,
+          reserveMs,
+          clock,
+          schedule,
+          attemptLimitMs: budget,
           signal,
           sink,
           enabled: config.values.retryEnabled !== false,
@@ -2044,12 +2174,12 @@ async function runRewriteChannels(args: {
           attempt: async (timeoutMs) => generate(modelName, timeoutMs, attemptMeta),
         });
         throwIfRouteCancelled(signal);
-        await recordModelHealth(active.id, modelName, 'ok', Date.now() - startedAt, undefined, projectId);
+        await recordModelHealth(active.id, modelName, 'ok', clock.now() - startedAt, undefined, projectId);
         poolAttempts.push({
           model: modelName,
           code: 'OK',
           hint: '调用成功',
-          latencyMs: Date.now() - startedAt,
+          latencyMs: clock.now() - startedAt,
           health: 'ok',
           providerId: active.id,
           providerName: active.name,
@@ -2082,12 +2212,12 @@ async function runRewriteChannels(args: {
         const code = failureCode(detail);
         const explanation = explainFailure(code, detail, language);
         const healthStatus = healthStatusFor(explanation.primary);
-        await recordModelHealth(active.id, modelName, healthStatus, Date.now() - startedAt, code, projectId);
+        await recordModelHealth(active.id, modelName, healthStatus, clock.now() - startedAt, code, projectId);
         poolAttempts.push({
           model: modelName,
           code,
           hint: explanation.label,
-          latencyMs: Date.now() - startedAt,
+          latencyMs: clock.now() - startedAt,
           health: healthStatus,
           providerId: active.id,
           providerName: active.name,
@@ -2144,7 +2274,7 @@ async function runRewriteChannels(args: {
     activeAuthorized &&
     globalFallback?.enabled === true &&
     globalFallback.order.length > 0 &&
-    Date.now() < deadline - 1_000
+    remainingNow() > 0
   ) {
     const activeCandidates = modelCandidates(active).slice(0, MODEL_POOL_MAX_ATTEMPTS);
     let crossAttempts = 0;
@@ -2158,9 +2288,9 @@ async function runRewriteChannels(args: {
         if (poolAttempts.length >= MODEL_POOL_MAX_ATTEMPTS) break outer;
         throwIfRouteCancelled(signal);
         if (deltasStarted || partialFailure !== undefined) break outer;
-        if (Date.now() >= deadline - 1_000) break outer;
+        if (remainingNow() <= 0) break outer;
         const health = findModelHealth(readModelHealth(), profile.id, modelName, projectId);
-        if (isModelCooling(health, Date.now())) {
+        if (isModelCooling(health, clock.now())) {
           const status = health!.status === 'ok' ? 'rate' : health!.status;
           const code = status === 'quota' ? 'QUOTA_EXCEEDED' : status === 'rate' ? 'HTTP_429' : 'MODEL_NOT_FOUND';
           poolAttempts.push({
@@ -2181,8 +2311,8 @@ async function runRewriteChannels(args: {
           });
           continue;
         }
-        const startedAt = Date.now();
-        const remaining = deadline - Date.now() - 500;
+        const startedAt = clock.now();
+        const remaining = remainingNow();
         const timeoutMs = backupTimeoutFor(profile, modelName, remaining);
         const plan = thinkingPlanFor(profile.baseURL, modelName);
         if (timeoutMs < 1_000) break outer;
@@ -2199,15 +2329,16 @@ async function runRewriteChannels(args: {
             timeoutMs,
             signal,
             attemptMeta,
+            schedule,
           );
           throwIfRouteCancelled(signal);
-          await recordModelHealth(profile.id, modelName, 'ok', Date.now() - startedAt, undefined, projectId);
+          await recordModelHealth(profile.id, modelName, 'ok', clock.now() - startedAt, undefined, projectId);
           crossAttempts += 1;
           poolAttempts.push({
             model: modelName,
             code: 'OK',
             hint: '调用成功',
-            latencyMs: Date.now() - startedAt,
+            latencyMs: clock.now() - startedAt,
             health: 'ok',
             providerId: profile.id,
             providerName: profile.name,
@@ -2243,12 +2374,12 @@ async function runRewriteChannels(args: {
           const code = failureCode(detail);
           const explanation = explainFailure(code, detail, language);
           const healthStatus = healthStatusFor(explanation.primary);
-          await recordModelHealth(profile.id, modelName, healthStatus, Date.now() - startedAt, code, projectId);
+          await recordModelHealth(profile.id, modelName, healthStatus, clock.now() - startedAt, code, projectId);
           poolAttempts.push({
             model: modelName,
             code,
             hint: explanation.label,
-            latencyMs: Date.now() - startedAt,
+            latencyMs: clock.now() - startedAt,
             health: healthStatus,
             providerId: profile.id,
             providerName: profile.name,
@@ -2291,15 +2422,28 @@ async function runRewriteChannels(args: {
       return undefined;
     }
     try {
+      const remainingBefore = remainingNow();
+      if (remainingBefore <= 0) {
+        const detail = `总预算 ${Math.round(retryBudgetMs() / 1000)} 秒已用尽`;
+        errors.push(detail);
+        failureChannels.push({
+          name: '宿主账号',
+          code: 'TIMEOUT',
+          hint: explainFailure('TIMEOUT', detail, language).label,
+          detail,
+        });
+        return undefined;
+      }
       authorizedAttempts += 1;
       const generated = await callHostLlm(
         llm,
         messages.system,
         messages.user,
         model,
-        REWRITE_TIMEOUT_MS,
+        () => Math.min(REWRITE_TIMEOUT_MS, remainingNow()),
         signal,
         hooksFor(),
+        schedule,
       );
       return { text: generated.text, provider: 'host-llm', model: generated.model };
     } catch (error) {
@@ -2336,6 +2480,10 @@ async function runRewriteChannels(args: {
       const directModel = model ?? 'deepseek-chat';
       const generated = await withChannelRetry({
         deadline,
+        reserveMs,
+        clock,
+        schedule,
+        attemptLimitMs: REWRITE_TIMEOUT_MS,
         signal,
         sink,
         enabled: config.values.retryEnabled !== false,
@@ -2344,8 +2492,8 @@ async function runRewriteChannels(args: {
         attempt: async (timeoutMs) => {
           const hooks = hooksFor();
           return hooks
-            ? await callDeepseekDirectStream(messages.system, messages.user, apiKey, model, timeoutMs, signal, hooks)
-            : await callDeepseekDirect(messages.system, messages.user, apiKey, model, timeoutMs, signal);
+            ? await callDeepseekDirectStream(messages.system, messages.user, apiKey, model, timeoutMs, signal, hooks, schedule)
+            : await callDeepseekDirect(messages.system, messages.user, apiKey, model, timeoutMs, signal, schedule);
         },
       });
       return { text: generated, provider: 'deepseek-api', model: directModel };
@@ -2373,7 +2521,7 @@ async function runRewriteChannels(args: {
     .map((kind) => (kind === 'host' ? attemptHost : attemptDirect));
   if (outcome === undefined) {
     // 预算已花完就不再开下一个通道：再开也只会立刻超时，反而把失败拖长
-    if (Date.now() >= deadline) {
+    if (remainingNow() <= 0) {
       if (!failureChannels.some((channel) => channel.code === 'TIMEOUT')) {
         failureChannels.push({
           name: '时间预算',
@@ -2388,7 +2536,7 @@ async function runRewriteChannels(args: {
         outcome = await attempt();
         throwIfRouteCancelled(signal);
         if (outcome !== undefined) break;
-        if (Date.now() >= deadline) break;
+        if (remainingNow() <= 0) break;
       }
     }
   }
@@ -2523,8 +2671,12 @@ async function compressRefineOutcome(args: {
   channels: EffectiveChannelPolicy;
   signal: AbortSignal;
   deadline: number;
+  /** D07：统一时钟/调度/有效预留 */
+  clock: Clock;
+  schedule: Schedule;
+  reserveMs: number;
 }): Promise<{ outcome: RewriteOutcome; compression?: AutoCompressResult }> {
-  const { prepared, deps, channels, signal, deadline } = args;
+  const { prepared, deps, channels, signal, deadline, clock, schedule, reserveMs } = args;
   throwIfRouteCancelled(signal);
   let before = args.outcome;
   const cap = parseCharCap(prepared.text);
@@ -2612,7 +2764,7 @@ async function compressRefineOutcome(args: {
     }),
   });
 
-  const remaining = deadline - Date.now();
+  const remaining = remainingModelMs(deadline, reserveMs, clock.now());
   if (remaining < 5_000) return fail('compress_budget_exhausted');
   if (isClientCancelled(signal)) throw new CancelledError();
 
@@ -2749,7 +2901,8 @@ async function compressRefineOutcome(args: {
 
   const request = async (payload: { system: string; user: string }): Promise<string> => {
     throwIfRouteCancelled(signal);
-    const timeoutMs = Math.min(REWRITE_TIMEOUT_MS, Math.max(1_000, deadline - Date.now()));
+    const timeoutMs = Math.min(REWRITE_TIMEOUT_MS, remainingModelMs(deadline, reserveMs, clock.now()));
+    if (timeoutMs <= 0) throw new RewriteTimeoutError(0);
     if (before.provider === 'profile') {
       const store = loadProviders();
       // 跨 provider 成功时 active 可能还在冷却；压缩必须回到产出正文的那个 provider
@@ -2758,14 +2911,18 @@ async function compressRefineOutcome(args: {
         if (!target || !isProfileAuthorized(channels, target.id) || (before.profileName !== undefined && target.name !== before.profileName)) {
           throw new Error('compress_channel_mismatch');
         }
+        const targetTimeout = modelTimeoutFor(target, before.modelFallback.to, remainingModelMs(deadline, reserveMs, clock.now()));
+        if (targetTimeout <= 0) throw new RewriteTimeoutError(0);
         return callOpenAiChat(
           target.baseURL,
           target.apiKey,
           before.modelFallback.to,
           payload.system,
           payload.user,
-          modelTimeoutFor(target, before.modelFallback.to, deadline - Date.now()),
+          targetTimeout,
           signal,
+          undefined,
+          schedule,
         );
       }
       const active = activeProfile(store);
@@ -2783,14 +2940,22 @@ async function compressRefineOutcome(args: {
       ) {
         throw new Error('compress_channel_mismatch');
       }
+      const activeTimeout = modelTimeoutFor(
+        active,
+        effectiveModel ?? active.model,
+        remainingModelMs(deadline, reserveMs, clock.now()),
+      );
+      if (activeTimeout <= 0) throw new RewriteTimeoutError(0);
       return callOpenAiChat(
         active.baseURL,
         active.apiKey,
         effectiveModel ?? active.model,
         payload.system,
         payload.user,
-        modelTimeoutFor(active, effectiveModel ?? active.model, deadline - Date.now()),
+        activeTimeout,
         signal,
+        undefined,
+        schedule,
       );
     }
     if (before.provider === 'host-llm') {
@@ -2806,8 +2971,10 @@ async function compressRefineOutcome(args: {
         payload.system,
         payload.user,
         before.model ?? prepared.model,
-        timeoutMs,
+        () => Math.min(REWRITE_TIMEOUT_MS, remainingModelMs(deadline, reserveMs, clock.now())),
         signal,
+        undefined,
+        schedule,
       );
       return generated.text;
     }
@@ -2822,6 +2989,7 @@ async function compressRefineOutcome(args: {
         before.model ?? prepared.model,
         timeoutMs,
         signal,
+        schedule,
       );
     }
     throw new Error('compress_no_model');
@@ -2926,7 +3094,7 @@ async function compressRefineOutcome(args: {
   }
 
   // 低上限：第一次失败后做一次 cap-first（不是普通重试），仍然失败才承认 cap_unreachable。
-  if (Date.now() - deadline > -1_000) {
+  if (remainingModelMs(deadline, reserveMs, clock.now()) < 1_000) {
     return fail('cap_unreachable', 1, first.rejectDetail, first.anchorCoverage, first.criticalCoverage);
   }
   if (!capFirstMessages || calls >= AUTO_COMPRESS_MAX_CALLS) {
@@ -3009,6 +3177,8 @@ function finalizeRewrite(args: {
   version: string;
   started: number;
   signal: AbortSignal;
+  /** D07：耗时/ID 使用注入 clock */
+  clock?: Clock;
   setLastRewrite: (info: LastRewriteInfo) => void;
   setLastFailure: (info: LastFailureInfo) => void;
   /** C07/C09：归属与留存门控 */
@@ -3023,6 +3193,7 @@ function finalizeRewrite(args: {
   cleanupEpochCurrent?: (epoch: number | undefined) => boolean;
 }): Record<string, unknown> {
   const { prepared, finalOutcome, failure, poolAttempts, retryEvents, compression, underMinFailure, version, started, signal } = args;
+  const clock = args.clock ?? systemClock;
   // D09：写盘前 finalize 再确认取消；取消后 results/history/audit/idempotency/cache/lastRewrite 均 0 新增。
   throwIfRouteCancelled(signal);
   const retries = retryEvents?.length ?? 0;
@@ -3125,8 +3296,8 @@ function finalizeRewrite(args: {
     : finalOutcome.provider === 'local-template' && classification.tier === 'deep'
       ? 'standard'
       : classification.tier;
-  const durationMs = Date.now() - started;
-  const finishedAt = new Date().toISOString();
+  const durationMs = clock.now() - started;
+  const finishedAt = new Date(clock.now()).toISOString();
   // 0.53.27 P0-1：响应与落盘记录都带同一份构建指纹
   const build = buildFingerprint();
   const cleanupStale = args.cleanupEpochCurrent ? !args.cleanupEpochCurrent(args.cleanupEpoch) : false;
@@ -3134,7 +3305,7 @@ function finalizeRewrite(args: {
   // 只有第二段扩写与 refine 进入“改写结果”；第一段另由 /constraints 写入。
   // 直接 /rewrite 的 raw 路径是预览能力，不落盘，避免把半成品当成历史结果。
   // refine 按计划新增一条 stage=expand 记录，不覆盖原结果；partial 不落盘。
-  const resultId = `rw-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  const resultId = `rw-${clock.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
   const persistEligible =
     (stage === 'expand' || stage === 'refine') &&
     !finalOutcome.partial &&
@@ -3527,6 +3698,7 @@ function staleRewritePayload(
   stage: string,
   started: number,
   binding?: RewriteOutcomeExtra,
+  clock: Clock = systemClock,
 ): Record<string, unknown> {
   return {
     ok: false,
@@ -3535,7 +3707,7 @@ function staleRewritePayload(
     code: 'stale',
     reason: 'stale',
     stage,
-    durationMs: Math.max(0, Date.now() - started),
+    durationMs: Math.max(0, clock.now() - started),
     ...(binding?.sessionId ? { sessionId: binding.sessionId } : {}),
     ...(binding?.requestId ? { requestId: binding.requestId } : {}),
     ...(binding?.draftVersionId ? { draftVersionId: binding.draftVersionId } : {}),
@@ -3574,8 +3746,12 @@ async function executeRewrite(args: {
   const prepared = prepareRewrite(args.body, args.deps.config);
   const preparedGuard = guardRewriteMessages(prepared, args.deps.config);
   if (!preparedGuard.ok) throw new InputGuardError(preparedGuard);
-  if (args.generationCheck && !args.generationCheck()) return staleRewritePayload(prepared.stage, args.started, args.binding);
-  const deadline = args.started + retryBudgetMs();
+  const clock = args.deps.clock ?? systemClock;
+  const schedule = args.deps.schedule ?? realSchedule;
+  const budgetMs = retryBudgetMs();
+  const reserveMs = effectiveReturnReserveMs(args.deps.returnReserveMs, budgetMs);
+  const deadline = args.started + budgetMs;
+  if (args.generationCheck && !args.generationCheck()) return staleRewritePayload(prepared.stage, args.started, args.binding, clock);
   // D03：增量要求全部属于本地可确定的格式变更且成功时，直接本地返回终稿，0 模型调用。
   const localRefine = prepared.stage === 'refine' && prepared.refinePlan?.allLocalApplied === true;
   const run: {
@@ -3605,9 +3781,12 @@ async function executeRewrite(args: {
         signal: args.signal,
         sink: args.sink,
         deadline,
+        reserveMs,
+        clock,
+        schedule,
         projectId: args.projectId,
       });
-  if (args.generationCheck && !args.generationCheck()) return staleRewritePayload(prepared.stage, args.started, args.binding);
+  if (args.generationCheck && !args.generationCheck()) return staleRewritePayload(prepared.stage, args.started, args.binding, clock);
   throwIfRouteCancelled(args.signal);
   const compressed = localRefine
     ? { outcome: run.finalOutcome, compression: undefined }
@@ -3618,6 +3797,9 @@ async function executeRewrite(args: {
         channels,
         signal: args.signal,
         deadline,
+        clock,
+        schedule,
+        reserveMs,
       });
   let finalOutcome = compressed.outcome;
   throwIfRouteCancelled(args.signal);
@@ -3651,6 +3833,9 @@ async function executeRewrite(args: {
             signal: args.signal,
             sink: args.sink,
             deadline,
+            reserveMs,
+            clock,
+            schedule,
             projectId: args.projectId,
           });
           throwIfRouteCancelled(args.signal);
@@ -3693,14 +3878,14 @@ async function executeRewrite(args: {
       }
     }
   }
-  if (args.generationCheck && !args.generationCheck()) return staleRewritePayload(prepared.stage, args.started, args.binding);
+  if (args.generationCheck && !args.generationCheck()) return staleRewritePayload(prepared.stage, args.started, args.binding, clock);
   throwIfRouteCancelled(args.signal);
   // C01：已进入的改写若运行中策略关闭/版本变化，丢弃结果：不落盘、不更新 lastRewrite
   const endPolicy = args.policy();
   if (!endPolicy.allowed || endPolicy.revision !== startPolicy.revision) {
     throw new AccessDeniedError(endPolicy.allowed ? 'runtime_off' : endPolicy.reason);
   }
-  if (args.generationCheck && !args.generationCheck()) return staleRewritePayload(prepared.stage, args.started, args.binding);
+  if (args.generationCheck && !args.generationCheck()) return staleRewritePayload(prepared.stage, args.started, args.binding, clock);
   return finalizeRewrite({
     prepared,
     finalOutcome,
@@ -3712,6 +3897,7 @@ async function executeRewrite(args: {
     version: buildFingerprint().version,
     started: args.started,
     signal: args.signal,
+    clock,
     setLastRewrite: args.setLastRewrite,
     setLastFailure: args.setLastFailure,
     sessionId: args.sessionId,
@@ -3754,6 +3940,12 @@ export interface CleanupRuntimeBridge {
 export interface PreviewRouteDeps {
   ctx: { get?: (name: string) => unknown; effect?: unknown };
   config: ResolvedConfig;
+  /** D07：可选时钟；缺省 systemClock，预算/耗时/退避统一走它 */
+  clock?: Clock;
+  /** D07：可选调度器；缺省 realSchedule，所有超时/退避/waiter 统一走它 */
+  schedule?: Schedule;
+  /** D07：返回预留配置；注入只能调小，硬上限 500ms */
+  returnReserveMs?: number;
   /** 兼容旧调用方保留；/state 与响应版本统一取自 buildFingerprint() */
   version?: string;
   /** 只读快照，调用时才取，保证数字是最新的 */
@@ -3834,10 +4026,17 @@ function buildNoticeView(text: string, tierOverride: Tier | undefined, config: R
 }
 
 /** 跑一遍完整管线的本地路径，供「完整增强」Tab 使用 */
-async function buildFullView(text: string, tierOverride: Tier | undefined, config: ResolvedConfig) {
+async function buildFullView(
+  text: string,
+  tierOverride: Tier | undefined,
+  config: ResolvedConfig,
+  clock: Clock = systemClock,
+  schedule: Schedule = realSchedule,
+  returnReserveMs?: number,
+) {
   const notice = buildNoticeView(text, tierOverride, config);
   const requestedTier = notice.requestedTier;
-  const started = Date.now();
+  const started = clock.now();
   const engine = createEnhancerEngine({ config, llm: undefined });
   const result = await runPipeline(
     {
@@ -3849,7 +4048,15 @@ async function buildFullView(text: string, tierOverride: Tier | undefined, confi
       contextApproved: false,
       policy: { cloudAllowed: false, projectDisabled: false, sensitiveHit: false, subagent: false },
     },
-    { config, engine, deepAvailable: false, budgets: {} },
+    {
+      config,
+      engine,
+      clock,
+      schedule,
+      ...(returnReserveMs !== undefined ? { returnReserveMs } : {}),
+      deepAvailable: false,
+      budgets: {},
+    },
   );
   const enhanced = result.enhancedText ?? '';
   const rawDiff = enhanced.length > 0 ? diffLines(text, enhanced) : [];
@@ -3874,7 +4081,7 @@ async function buildFullView(text: string, tierOverride: Tier | undefined, confi
       failures: [...(result.guard?.failures ?? [])],
       newFacts: [...(result.guard?.newFacts ?? [])],
     },
-    durationMs: Date.now() - started,
+    durationMs: clock.now() - started,
   };
 }
 
@@ -3890,6 +4097,9 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
   }
 
   const { config } = deps;
+  // D07：整个路由只读使用这一组 clock/schedule；所有请求入口各自只建一次 deadline。
+  const routeClock: Clock = deps.clock ?? systemClock;
+  const routeSchedule: Schedule = deps.schedule ?? realSchedule;
   // C07：stateDir/probeDir 由挂载方注入；测试使用临时目录，生产默认 ~/.dsh/prompt-enhancer
   const injectedStateDir = deps.stateDir ?? deps.probeDir ?? null;
   mountedStateDir =
@@ -4455,7 +4665,9 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
           const tier = pickTier(body.tier);
           const view = body.view === 'full' ? 'full' : 'notice';
           const payload =
-            view === 'full' ? await buildFullView(text, tier, config) : buildNoticeView(text, tier, config);
+            view === 'full'
+              ? await buildFullView(text, tier, config, routeClock, routeSchedule, deps.returnReserveMs)
+              : buildNoticeView(text, tier, config);
           const id = `pv-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
           // C07/C09：无痕或关闭持久化时不写入进程内预览历史
           const traced = sessionId !== undefined && traceRegistry.isTraced(sessionId);
@@ -4515,7 +4727,7 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
           deny(res, 'constraints', policy);
           return;
         }
-        const started = Date.now();
+        const started = routeClock.now();
         const requestCleanupEpoch = getCleanupEpoch();
         try {
           const rawBody = await readJsonBody(req);
@@ -4559,7 +4771,7 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
               projectId,
             });
           }
-          const durationMs = Date.now() - started;
+          const durationMs = routeClock.now() - started;
           const fingerprintVersion = buildFingerprint().version;
           let stored: { ok: boolean; error?: string; code?: string; max?: number; actual?: number } = {
             ok: false,
@@ -4947,7 +5159,7 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
     const operationKey = (sessionId: string, operationId: string): string => `${sessionId || 'global'}\u0000${operationId}`;
     const isOperationTerminal = (status: OperationStatus): boolean =>
       status !== 'queued' && status !== 'running';
-    const pruneOperations = (now = Date.now()): void => {
+    const pruneOperations = (now = routeClock.now()): void => {
       for (const [key, entry] of [...operationRegistry.entries()]) {
         if (isOperationTerminal(entry.status) && now - entry.updatedAt > OPERATION_TTL_MS) {
           operationRegistry.delete(key);
@@ -4966,11 +5178,11 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
       }
     };
     const touchOperation = (entry: OperationEntry): void => {
-      entry.updatedAt = Date.now();
+      entry.updatedAt = routeClock.now();
     };
     const createOperationEntry = (sessionId: string, operationId: string): OperationEntry => {
       pruneOperations();
-      const now = Date.now();
+      const now = routeClock.now();
       const entry: OperationEntry = {
         key: operationKey(sessionId, operationId),
         sessionId: sessionId || 'global',
@@ -5045,6 +5257,10 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
       const persistenceEnabled = config.values.persistenceEnabled !== false;
       const cleanupStaleAtStart = !isCleanupEpochCurrent(args.cleanupEpoch);
       const persistAllowed = persistenceEnabled && !traced && !cleanupStaleAtStart;
+      // D07：本请求 waiter 与执行共享同一绝对 deadline/有效预留；clock/schedule 来自路由注入。
+      const waiterBudgetMs = retryBudgetMs();
+      const waiterReserveMs = effectiveReturnReserveMs(deps.returnReserveMs, waiterBudgetMs);
+      const waiterDeadline = args.started + waiterBudgetMs;
 
       // D05：新字段在 preview-route 内校验（不改 input-guard）；非法直接 400，0 模型/0 落盘。
       if (requestId.length > 0 && !isSafeRequestId(requestId)) {
@@ -5164,7 +5380,7 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
         code: error,
         reason: error,
         stage: stageKey,
-        durationMs: Math.max(0, Date.now() - args.started),
+        durationMs: Math.max(0, routeClock.now() - args.started),
         ...bindingInfo,
         ...(stale ? { stale: true, conflict: true } : { conflict: true }),
         outcome: error === 'request_conflict' ? failedRouteOutcome('request_conflict') : staleRouteOutcome(),
@@ -5199,7 +5415,14 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
           if (existing.status === 'done' && existing.payload) {
             return { ...existing.payload, deduplicated: true };
           }
-          const reused = await waitForPromiseWithSignal(existing.promise, args.signal);
+          const reused = await waitForPromiseWithSignal(
+            existing.promise,
+            args.signal,
+            waiterDeadline,
+            waiterReserveMs,
+            routeClock,
+            routeSchedule,
+          );
           return { ...reused, deduplicated: true };
         }
       }
@@ -5213,7 +5436,14 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
           (existingOperation.status === 'queued' || existingOperation.status === 'running') &&
           existingOperation.inflightPromise
         ) {
-          const attachedPayload = await waitForPromiseWithSignal(existingOperation.inflightPromise, args.signal);
+          const attachedPayload = await waitForPromiseWithSignal(
+            existingOperation.inflightPromise,
+            args.signal,
+            waiterDeadline,
+            waiterReserveMs,
+            routeClock,
+            routeSchedule,
+          );
           return { ...attachedPayload, attached: true };
         }
       }
@@ -5232,7 +5462,7 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
       // A-77 口径 2：新请求携带更高 seq 且绑定基准合法时进站即原子提升；低 seq / 同 seq 异 hash 早退。
       if (draftSeq > 0) {
         if (draftSeq < draftState.activeSeq) {
-          return staleRewritePayload(stageKey, args.started, bindingInfo);
+          return staleRewritePayload(stageKey, args.started, bindingInfo, routeClock);
         }
         if (draftSeq === draftState.activeSeq) {
           if (draftState.activeDraftVersionId !== draftVersionId || draftState.activeDraftHash !== baseDraftHash) {
@@ -5280,7 +5510,7 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
             reason: 'requires_confirmation',
             provider: 'none',
             stage: stageKey,
-            durationMs: Math.max(0, Date.now() - args.started),
+            durationMs: Math.max(0, routeClock.now() - args.started),
             ...bindingInfo,
             requiresConfirmation: true,
             conflicts: d04Processed.conflicts,
@@ -5818,7 +6048,7 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
           deny(res, 'rewrite', entryPolicy);
           return;
         }
-        const started = Date.now();
+        const started = routeClock.now();
         const requestCleanupEpoch = getCleanupEpoch();
         const clientAbort = new AbortController();
         // 只认 res 的 close，且必须还没正常结束；req.close 在 body 读完就会触发，不能当取消。
@@ -5831,7 +6061,7 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
           if (isClientCancelled(clientAbort.signal)) throw new CancelledError();
           const bodyGuard = validateRewriteBody(rawBody, config);
           if (!bodyGuard.ok) {
-            denyInput(res, 'rewrite', bodyGuard, { durationMs: Date.now() - started });
+            denyInput(res, 'rewrite', bodyGuard, { durationMs: routeClock.now() - started });
             return;
           }
           const payload = await runRewriteRequest({
@@ -5848,7 +6078,7 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
           // 取消不是失败：不写错误响应、不触发兜底、不落盘。
           if (isClientCancelled(clientAbort.signal) || isCancelledError(error)) return;
           if (error instanceof InputGuardError) {
-            denyInput(res, 'rewrite', error.issue, { durationMs: Date.now() - started });
+            denyInput(res, 'rewrite', error.issue, { durationMs: routeClock.now() - started });
             return;
           }
           if (error instanceof AccessDeniedError) {
@@ -5868,7 +6098,7 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
           json(res, 200, {
             ok: false,
             error: message,
-            durationMs: Date.now() - started,
+            durationMs: routeClock.now() - started,
             outcome: failedRouteOutcome(safeOutcomeCode(failureCode(message), 'rewrite_failed')),
           });
         } finally {
@@ -5905,7 +6135,7 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
           const policy = currentPolicy();
           return policy.allowed && policy.revision === entryRevision;
         };
-        const started = Date.now();
+        const started = routeClock.now();
         const requestCleanupEpoch = getCleanupEpoch();
         const clientAbort = new AbortController();
         const onClose = () => {
@@ -6410,7 +6640,7 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
           authorizationHint: authorizationHint(policy),
           purpose: AUTO_PURPOSE,
         };
-        const started = Date.now();
+        const started = routeClock.now();
         try {
           const body = await readJsonBody(req);
           // C05：必须显式二次确认；未确认前 0 网络、0 保存
@@ -6436,7 +6666,7 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
             json(res, 200, {
               ok: false,
               error: '这个 key 在 DeepSeek / Kimi / OpenAI 都没有通过验证，请确认是否复制完整、是否已开通',
-              durationMs: Date.now() - started,
+              durationMs: routeClock.now() - started,
               probed: true,
               saved: false,
               ...scope,
@@ -6479,7 +6709,7 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
             activeId: nextStore.activeId,
             vendor: detected.name,
             modelCount: detected.modelCount,
-            durationMs: Date.now() - started,
+            durationMs: routeClock.now() - started,
             probed: true,
             saved: true,
             ...scope,

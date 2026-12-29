@@ -18,7 +18,15 @@ import { preprocess, type PreprocessResult } from './preprocess.js';
 import { modelForRoute, resolveRoute } from './route.js';
 import type { RenderOutput } from './render.js';
 import { sha256 } from './text.js';
-import { systemClock, withTimeout, type Clock } from './timeouts.js';
+import {
+  effectiveReturnReserveMs,
+  realSchedule,
+  remainingModelMs,
+  systemClock,
+  withTimeout,
+  type Clock,
+  type Schedule,
+} from './timeouts.js';
 import { mapChange, mapOutcomeRetention, mapSource, safeOutcomeCode, type RewriteOutcome, type OutcomeGenerationTerminal } from './outcome.js';
 
 export interface EngineInput {
@@ -56,6 +64,10 @@ export interface PipelineDeps {
   config: ResolvedConfig;
   engine: EnhanceEngine;
   clock?: Clock;
+  /** D07：可选调度器；缺省 realSchedule，旧调用行为不变 */
+  schedule?: Schedule;
+  /** D07：返回预留配置；注入只能调小，硬上限 500ms */
+  returnReserveMs?: number;
   budgets?: Partial<Budgets>;
   guard?: (input: GuardInput) => GuardReport;
   cache?: DraftCache;
@@ -285,9 +297,14 @@ function cacheKey(
  */
 export async function runPipeline(request: EnhanceRequest, deps: PipelineDeps): Promise<EnhanceResult> {
   const clock = deps.clock ?? systemClock;
+  const schedule = deps.schedule ?? realSchedule;
   const budgets: Budgets = { ...DEFAULT_BUDGETS, ...deps.budgets };
   const guardFn = deps.guard ?? guardPrompt;
   const started = clock.now();
+  // D07：每次动作入口只建一次绝对 deadline；所有云端尝试共享同一剩余与有效返回预留。
+  const deadline = started + budgets.totalMs;
+  const effectiveReserveMs = effectiveReturnReserveMs(deps.returnReserveMs, budgets.totalMs);
+  const remainingModel = (): number => remainingModelMs(deadline, effectiveReserveMs, clock.now());
 
   const elapsed = (): number => clock.now() - started;
 
@@ -427,9 +444,8 @@ export async function runPipeline(request: EnhanceRequest, deps: PipelineDeps): 
         const maxAttempts = 1 + Math.max(0, deps.config.values.cloudRetry);
         for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
           if (isCancelledSignal()) return cancelledResult();
-          const remaining = budgets.totalMs - elapsed();
-          const cloudBudget = Math.min(budgets.cloudMs, remaining - budgets.guardMs);
-          if (cloudBudget < 50) {
+          const cloudBudget = Math.min(budgets.cloudMs, remainingModel());
+          if (cloudBudget <= 0) {
             cloudFailure = ['budget_exhausted'];
             break;
           }
@@ -442,9 +458,9 @@ export async function runPipeline(request: EnhanceRequest, deps: PipelineDeps): 
             if (!attemptController.signal.aborted) attemptController.abort(externalSignal?.reason);
           };
           if (externalSignal) externalSignal.addEventListener('abort', onExternalAbort, { once: true });
-          const budgetTimer = setTimeout(() => {
+          const budgetTimer = schedule(() => {
             if (!attemptController.signal.aborted) attemptController.abort(new Error('cloud_budget_timeout'));
-          }, Math.max(0, cloudBudget));
+          }, cloudBudget);
           try {
             const cloud = await withTimeout(
               deps.engine.cloud!(
@@ -456,6 +472,7 @@ export async function runPipeline(request: EnhanceRequest, deps: PipelineDeps): 
               cloudBudget,
               () => null,
               externalSignal,
+              schedule,
             );
             // 取消优先于超时/空结果/守卫：不进入下一 attempt，不重试，不写 cache。
             if (cloud.aborted || isCancelledSignal()) return cancelledResult();
@@ -493,7 +510,7 @@ export async function runPipeline(request: EnhanceRequest, deps: PipelineDeps): 
             // 本次云端失败，允许重试；重试仍失败则保留本地结果
             cloudFailure = ['engine_error'];
           } finally {
-            clearTimeout(budgetTimer);
+            budgetTimer.cancel();
             externalSignal?.removeEventListener('abort', onExternalAbort);
           }
         }

@@ -21,7 +21,7 @@ import { loadConfigLayers, resolveConfig, type ConfigLayers } from './config.js'
 import { createEnhancerEngine } from './core/engine.js';
 import { runPipeline } from './core/pipeline.js';
 import { matchGlob, normalizePath, shortHash } from './core/text.js';
-import { systemClock, type Clock } from './core/timeouts.js';
+import { realSchedule, systemClock, type Clock, type Schedule } from './core/timeouts.js';
 import type {
   AgentLoopService,
   CapabilitySnapshot,
@@ -103,6 +103,8 @@ export interface PromptEnhancerRuntimeOptions {
   cwd?: string;
   profile?: 'web' | 'headless';
   clock?: Clock;
+  /** D07：可选调度器；缺省 realSchedule，并透传 runPipeline */
+  schedule?: Schedule;
   budgets?: Partial<Budgets>;
   llm?: LlmService;
   /** 状态目录（幂等与审计），默认为 ~/.dsh/prompt-enhancer */
@@ -211,6 +213,7 @@ export class PromptEnhancerRuntime {
   readonly traceRegistry = new SessionTraceRegistry();
 
   private readonly clock: Clock;
+  private readonly schedule: Schedule;
   private readonly budgets?: Partial<Budgets>;
   private readonly logger?: Logger;
   private readonly stdout: (line: string) => void;
@@ -259,6 +262,7 @@ export class PromptEnhancerRuntime {
     this.cwd = options.cwd ?? process.cwd();
     this.profile = options.profile ?? 'web';
     this.clock = options.clock ?? systemClock;
+    this.schedule = options.schedule ?? realSchedule;
     this.budgets = options.budgets;
     this.logger = options.logger ?? resolveService<Logger>(options.ctx, 'logger');
     this.stdout = options.stdout ?? ((line) => process.stdout.write(`${line}\n`));
@@ -857,6 +861,7 @@ export class PromptEnhancerRuntime {
         config: this.config,
         engine: this.engine,
         clock: this.clock,
+        schedule: this.schedule,
         budgets: {
           cloudMs: this.config.values.cloudTimeoutMs,
           // 真实模型通常在 3s 以上；总预算跟随云超时，避免云刚返回就被端到端截断
@@ -1576,6 +1581,7 @@ export interface CreatePromptEnhancerOptions {
   watchdogMs?: number;
   bindAbstractHost?: boolean;
   clock?: Clock;
+  schedule?: Schedule;
   budgets?: Partial<Budgets>;
   llm?: LlmService;
   stdout?: (line: string) => void;
@@ -1598,6 +1604,7 @@ export function createPromptEnhancer(options: CreatePromptEnhancerOptions): Prom
     cwd,
     profile: options.profile,
     clock: options.clock,
+    schedule: options.schedule,
     budgets: options.budgets,
     llm: options.llm,
     stateDir: options.stateDir ?? (options.homeDir ? join(options.homeDir, '.dsh', 'prompt-enhancer') : undefined),
