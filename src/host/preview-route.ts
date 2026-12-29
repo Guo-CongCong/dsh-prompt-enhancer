@@ -23,7 +23,12 @@
 import { diffLines, foldDiff } from '../core/diff.js';
 import { buildFingerprint } from '../core/build-info.js';
 import { selectTier, type ClassifyResult, type TaskDecision } from '../core/classify.js';
-import { buildConstraintPack } from '../core/constraints.js';
+import {
+  buildConstraintPack,
+  cloneConstraintLedger,
+  processConstraintLedger,
+  type ConstraintLedgerProcessSuccess,
+} from '../core/constraints.js';
 import { createEnhancerEngine } from '../core/engine.js';
 import { planConstraintNoticeDetailed } from '../core/notice.js';
 import { preprocess } from '../core/preprocess.js';
@@ -151,7 +156,16 @@ import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
-import type { ContentIssue, DiffLine, RefineDelta, ResolvedConfig, RetainedProof, Tier } from '../types.js';
+import type {
+  ConstraintConflict,
+  ConstraintLedger,
+  ContentIssue,
+  DiffLine,
+  RefineDelta,
+  ResolvedConfig,
+  RetainedProof,
+  Tier,
+} from '../types.js';
 import {
   computeAccessPolicy,
   copyAccessPolicy,
@@ -266,6 +280,14 @@ interface PreviewBody {
   baseDraftHash?: unknown;
   /** C03：待发送上下文（序列化后 <= CONTEXT_MAX_CHARS，超限拒绝） */
   context?: unknown;
+  /** D04：多轮约束台账协议（仅在携带这些字段时启用；旧请求保持原样） */
+  constraintLedgerVersion?: unknown;
+  constraintLedger?: unknown;
+  constraintIncrement?: unknown;
+  replaceMode?: unknown;
+  replaces?: unknown;
+  turnId?: unknown;
+  conflictResolutions?: unknown;
   applied?: unknown;
   name?: unknown;
   baseURL?: unknown;
@@ -4853,6 +4875,106 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
       }
     };
 
+    // ---------- D06：进程内操作状态表（仅元数据，不存正文、不写盘、不接触 C06 幂等表） ----------
+    type OperationStatus = 'queued' | 'running' | 'done' | 'failed' | 'cancelled' | 'unknown';
+    interface OperationEntry {
+      key: string;
+      sessionId: string;
+      operationId: string;
+      status: OperationStatus;
+      modelCalls: number;
+      startedAt: number;
+      updatedAt: number;
+      resultAvailable: boolean;
+      resultId?: string;
+      inflightPromise?: Promise<Record<string, unknown>>;
+    }
+    const OPERATION_LIMIT = 128;
+    const OPERATION_TTL_MS = 5 * 60 * 1000;
+    const operationRegistry = new Map<string, OperationEntry>();
+    const operationKey = (sessionId: string, operationId: string): string => `${sessionId || 'global'}\u0000${operationId}`;
+    const isOperationTerminal = (status: OperationStatus): boolean =>
+      status !== 'queued' && status !== 'running';
+    const pruneOperations = (now = Date.now()): void => {
+      for (const [key, entry] of [...operationRegistry.entries()]) {
+        if (isOperationTerminal(entry.status) && now - entry.updatedAt > OPERATION_TTL_MS) {
+          operationRegistry.delete(key);
+        }
+      }
+      while (operationRegistry.size > OPERATION_LIMIT) {
+        let victim: string | undefined;
+        for (const [key, entry] of operationRegistry) {
+          if (isOperationTerminal(entry.status)) {
+            victim = key;
+            break;
+          }
+        }
+        if (!victim) break;
+        operationRegistry.delete(victim);
+      }
+    };
+    const touchOperation = (entry: OperationEntry): void => {
+      entry.updatedAt = Date.now();
+    };
+    const createOperationEntry = (sessionId: string, operationId: string): OperationEntry => {
+      pruneOperations();
+      const now = Date.now();
+      const entry: OperationEntry = {
+        key: operationKey(sessionId, operationId),
+        sessionId: sessionId || 'global',
+        operationId,
+        status: 'queued',
+        modelCalls: 0,
+        startedAt: now,
+        updatedAt: now,
+        resultAvailable: false,
+      };
+      operationRegistry.set(entry.key, entry);
+      pruneOperations();
+      return entry;
+    };
+    const removeSessionOperations = (sessionId: string): void => {
+      const prefix = `${sessionId || 'global'}\u0000`;
+      for (const key of [...operationRegistry.keys()]) {
+        if (key.startsWith(prefix)) operationRegistry.delete(key);
+      }
+    };
+    const wrapLlmForOperation = (llm: unknown, onCall: () => void): unknown => {
+      if (!llm || typeof llm !== 'object') return llm;
+      const source = llm as HostLlmLike;
+      const wrapped: HostLlmLike = {
+        ...(typeof source.listProviders === 'function'
+          ? { listProviders: source.listProviders.bind(source) }
+          : {}),
+        ...(typeof source.listModels === 'function' ? { listModels: source.listModels.bind(source) } : {}),
+        ...(typeof source.complete === 'function'
+          ? {
+              complete: (request: Record<string, unknown>) => {
+                onCall();
+                return source.complete!(request);
+              },
+            }
+          : {}),
+        ...(typeof source.chat === 'function'
+          ? {
+              chat: (request: Record<string, unknown>) => {
+                onCall();
+                return source.chat!(request);
+              },
+            }
+          : {}),
+        ...(typeof source.stream === 'function'
+          ? {
+              stream: (request: Record<string, unknown>) => {
+                onCall();
+                return source.stream!(request);
+              },
+            }
+          : {}),
+      };
+      return wrapped;
+    };
+
     const runRewriteRequest = async (args: {
       body: PreviewBody;
       signal: AbortSignal;
@@ -4934,6 +5056,56 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
         )
         .digest('hex');
 
+      // D04：仅当请求明确携带新协议字段时才建账/校验/检测冲突；旧请求完全不进入此分支。
+      const d04Active =
+        body.constraintLedgerVersion === 1 ||
+        body.constraintLedger !== undefined ||
+        body.conflictResolutions !== undefined;
+      let d04Processed: ConstraintLedgerProcessSuccess | null = null;
+      if (d04Active) {
+        if (body.constraintIncrement !== undefined && typeof body.constraintIncrement !== 'string') {
+          return {
+            ok: false,
+            error: 'invalid_field',
+            code: 'invalid_field',
+            reason: 'invalid_field',
+            field: 'constraintIncrement',
+            __httpStatus: 400,
+          };
+        }
+        const hasResolutions = Array.isArray(body.conflictResolutions) && body.conflictResolutions.length > 0;
+        let incrementText: string | null;
+        if (body.constraintIncrement !== undefined) {
+          incrementText = body.constraintIncrement as string;
+        } else if (hasResolutions) {
+          incrementText = null;
+        } else if (stageKey === 'refine') {
+          incrementText = typeof body.text === 'string' ? body.text : '';
+        } else {
+          incrementText =
+            typeof body.constraintText === 'string'
+              ? body.constraintText
+              : typeof body.text === 'string'
+                ? body.text
+                : '';
+        }
+        const processed = processConstraintLedger({
+          ledgerInput: body.constraintLedger,
+          sessionId,
+          requestId,
+          draftVersionId,
+          incrementText,
+          replaceMode: body.replaceMode,
+          turnId: body.turnId,
+          replaces: body.replaces,
+          conflictResolutions: body.conflictResolutions,
+        });
+        if (!processed.ok) {
+          return { ...processed, __httpStatus: 400 };
+        }
+        d04Processed = processed;
+      }
+
       const requestConflictPayload = (error: string, stale: boolean): Record<string, unknown> => ({
         ok: false,
         error,
@@ -4977,6 +5149,20 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
           }
           const reused = await existing.promise;
           return { ...reused, deduplicated: true };
+        }
+      }
+
+      // D06：仅同 operationId 仍在途时附挂同一操作，避免第二次付费调用；不是完成结果去重。
+      if (requestId.length > 0) {
+        pruneOperations();
+        const existingOperation = operationRegistry.get(operationKey(sessionId, requestId));
+        if (
+          existingOperation &&
+          (existingOperation.status === 'queued' || existingOperation.status === 'running') &&
+          existingOperation.inflightPromise
+        ) {
+          const attachedPayload = await existingOperation.inflightPromise;
+          return { ...attachedPayload, attached: true };
         }
       }
 
@@ -5032,24 +5218,105 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
         }
         return true;
       };
-      const execute = (): Promise<Record<string, unknown>> =>
-        executeRewrite({
-          body,
-          deps,
-          policy: currentPolicy,
-          started: args.started,
-          signal: args.signal,
-          sink: args.sink,
-          ...rewriteRuntime,
-          generationCheck,
-          ...(sessionId.length > 0 ? { sessionId } : {}),
-          projectId,
-          traced,
-          persistenceEnabled,
-          binding: bindingInfo,
-          cleanupEpoch: args.cleanupEpoch,
-          cleanupEpochCurrent: isCleanupEpochCurrent,
-        });
+      const execute = (): Promise<Record<string, unknown>> => {
+        // D04：未确认冲突并列返回，0 模型/0 外连/0 results/history/audit 写入，不生成正文。
+        if (d04Processed && d04Processed.requiresConfirmation) {
+          return Promise.resolve({
+            ok: false,
+            error: 'requires_confirmation',
+            code: 'requires_confirmation',
+            reason: 'requires_confirmation',
+            provider: 'none',
+            stage: stageKey,
+            durationMs: Math.max(0, Date.now() - args.started),
+            ...bindingInfo,
+            requiresConfirmation: true,
+            conflicts: d04Processed.conflicts,
+            constraintConflicts: d04Processed.conflicts,
+            constraintLedger: cloneConstraintLedger(d04Processed.ledger),
+            persisted: false,
+          });
+        }
+        const d04Outcome: { ledger: ConstraintLedger; conflicts: ConstraintConflict[] } | null = d04Processed
+          ? { ledger: d04Processed.ledger, conflicts: d04Processed.conflicts }
+          : null;
+        let operationEntry: OperationEntry | undefined = requestId.length > 0 ? createOperationEntry(sessionKey, requestId) : undefined;
+        const entry = operationEntry;
+        if (entry) {
+          entry.status = 'running';
+          touchOperation(entry);
+        }
+        const depsForExecute = entry
+          ? {
+              ...deps,
+              llm: wrapLlmForOperation(deps.llm, () => {
+                entry.modelCalls += 1;
+                touchOperation(entry);
+              }),
+            }
+          : deps;
+        const holder: { promise?: Promise<Record<string, unknown>> } = {};
+        const promise = (async () => {
+          try {
+            const result = await executeRewrite({
+              body,
+              deps: depsForExecute,
+              policy: currentPolicy,
+              started: args.started,
+              signal: args.signal,
+              sink: args.sink,
+              ...rewriteRuntime,
+              generationCheck,
+              ...(sessionId.length > 0 ? { sessionId } : {}),
+              projectId,
+              traced,
+              persistenceEnabled,
+              binding: bindingInfo,
+              cleanupEpoch: args.cleanupEpoch,
+              cleanupEpochCurrent: isCleanupEpochCurrent,
+            });
+            if (entry) {
+              touchOperation(entry);
+              if (result && result.stale === true) entry.status = 'cancelled';
+              else if (result && result.ok === false && result.provider !== 'none' && result.persisted !== true) {
+                entry.status = 'failed';
+              } else {
+                entry.status = 'done';
+              }
+              if (result && typeof result.id === 'string') entry.resultId = result.id;
+              entry.resultAvailable = Boolean(result && result.persisted === true && result.stale !== true);
+            }
+            if (d04Outcome && result && result.stale !== true) {
+              return {
+                ...result,
+                constraintLedger: cloneConstraintLedger(d04Outcome.ledger),
+                constraintConflicts: d04Outcome.conflicts.map((item) => ({ ...item })),
+                requiresConfirmation: false,
+              };
+            }
+            return result;
+          } catch (error) {
+            if (entry) {
+              entry.status =
+                error instanceof CancelledError || isCancelledError(error) || isClientCancelled(args.signal)
+                  ? 'cancelled'
+                  : 'failed';
+              entry.resultAvailable = false;
+              entry.resultId = undefined;
+              touchOperation(entry);
+            }
+            throw error;
+          } finally {
+            if (entry) {
+              if (holder.promise && entry.inflightPromise === holder.promise) delete entry.inflightPromise;
+              touchOperation(entry);
+            }
+          }
+        })();
+        holder.promise = promise;
+        if (entry) entry.inflightPromise = promise;
+        return promise;
+      };
       if (cleanupStaleAtStart) {
         const stalePayload = await execute();
         return {
@@ -5117,6 +5384,8 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
       }
       // D05：会话关闭同时丢弃进程内活跃草稿 id/hash；旧请求由 epoch/generation 判 stale。
       draftVersionStates.delete(sessionId);
+      // D06：同步清理进程内操作状态元数据（不存正文、不写盘）
+      removeSessionOperations(sessionId);
       // C07/C09：同步清除窗口无痕登记、宿主绑定、当前会话对应的 last 记录与 scoped history
       const projectId = resolveProjectId();
       const traceCleared = traceRegistry.clearSession(sessionId);
@@ -5234,6 +5503,8 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
             rewriteIdemBySession.clear();
             // D05：清理进程内草稿版本表（只存 id/hash，不写盘）；在途请求另由 cleanup epoch 判 stale。
             draftVersionStates.clear();
+            // D06：清理进程内操作状态元数据（不存正文、不写盘、不触碰 C06 幂等表）
+            operationRegistry.clear();
             // 保留 generation/sessionEpoch 计数：在途请求由 cleanup epoch 判定 stale 并跳过落盘，
             // 避免提前返回 legacy stale 载荷而丢失 persisted/persistSkipped 回执字段。
             return removed;
@@ -5409,6 +5680,78 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
       },
     });
     disposers.push(offSessionClose);
+
+    // ---------- D06：能力查询（0 模型/0 外连/0 写入/无正文） ----------
+    const offRewriteCapabilities = webServer.register({
+      kind: 'exact',
+      path: `${PREVIEW_ROUTE_PREFIX}/rewrite/capabilities`,
+      handler: async (req, res) => {
+        const method = (req.method ?? 'GET').toUpperCase();
+        if (method !== 'GET') {
+          json(res, 405, { ok: false, error: 'method not allowed' });
+          return;
+        }
+        const streaming = typeof res.write === 'function';
+        json(res, 200, {
+          ok: true,
+          streaming,
+          endpoints: { rewrite: true, stream: streaming },
+          operationStatus: true,
+        });
+      },
+    });
+    disposers.push(offRewriteCapabilities);
+
+    // ---------- D06：操作状态查询（仅内存元数据，无正文，0 模型/0 外连/0 写入） ----------
+    const offRewriteOperation = webServer.register({
+      kind: 'exact',
+      path: `${PREVIEW_ROUTE_PREFIX}/rewrite/operation`,
+      handler: async (req, res) => {
+        const method = (req.method ?? 'GET').toUpperCase();
+        if (method !== 'GET') {
+          json(res, 405, { ok: false, error: 'method not allowed' });
+          return;
+        }
+        const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+        const operationId = (url.searchParams.get('operationId') ?? '').trim();
+        const sessionId = (url.searchParams.get('sessionId') ?? '').trim();
+        if (!isSafeRequestId(operationId)) {
+          json(res, 400, { ok: false, error: 'invalid_field', code: 'invalid_field', field: 'operationId' });
+          return;
+        }
+        if (!isSafeSessionId(sessionId)) {
+          json(res, 400, { ok: false, error: 'invalid_field', code: 'invalid_field', field: 'sessionId' });
+          return;
+        }
+        pruneOperations();
+        const entry = operationRegistry.get(operationKey(sessionId, operationId));
+        if (!entry) {
+          json(res, 200, {
+            ok: true,
+            found: false,
+            operationId,
+            sessionId,
+            status: 'not_found',
+            modelCalls: 0,
+            resultAvailable: false,
+          });
+          return;
+        }
+        json(res, 200, {
+          ok: true,
+          found: true,
+          operationId,
+          sessionId,
+          status: entry.status,
+          modelCalls: entry.modelCalls,
+          startedAt: new Date(entry.startedAt).toISOString(),
+          updatedAt: new Date(entry.updatedAt).toISOString(),
+          resultAvailable: entry.resultAvailable,
+          ...(entry.resultId ? { resultId: entry.resultId } : {}),
+        });
+      },
+    });
+    disposers.push(offRewriteOperation);
 
     const offRewrite = webServer.register({
       kind: 'exact',

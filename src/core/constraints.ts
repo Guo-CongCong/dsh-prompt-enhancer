@@ -8,7 +8,19 @@ import { selectTier, type TaskDecision } from './classify.js';
 import { preprocess, type HardRequirement, type LengthLimits } from './preprocess.js';
 import { renderConstraintOnly, renderMinimalConstraint } from './render.js';
 import type { TaskScene } from './rewrite.js';
-import type { IntentKind, Language, ResolvedConfig } from '../types.js';
+import type {
+  ConstraintConflict,
+  ConstraintConflictChoice,
+  ConstraintConflictStatus,
+  ConstraintLedger,
+  ConstraintLedgerReplaceMode,
+  ConstraintLedgerTurn,
+  ConstraintLedgerTurnStatus,
+  ConstraintResolutionInput,
+  IntentKind,
+  Language,
+  ResolvedConfig,
+} from '../types.js';
 
 export type ConstraintKind = 'boundary' | 'rule' | 'assume' | 'gap' | 'spec';
 
@@ -319,4 +331,607 @@ export function buildConstraintPack(rawText: string, config: ResolvedConfig): Co
     language,
     decision,
   };
+}
+
+// ---------- D04：多轮约束台账、明确替换/撤回、矛盾检测与并列确认（仅内存/请求内，不落盘） ----------
+
+export const CONSTRAINT_LEDGER_MAX_ENTRIES = 20;
+export const CONSTRAINT_LEDGER_MAX_TEXT_CHARS = 300;
+export const CONSTRAINT_LEDGER_MAX_SERIALIZED_BYTES = 4096;
+
+export type ConstraintLedgerErrorCode =
+  | 'invalid_ledger'
+  | 'invalid_increment'
+  | 'invalid_conflict_resolution'
+  | 'ledger_limit_entries'
+  | 'ledger_limit_text'
+  | 'ledger_limit_bytes';
+
+export interface ConstraintLedgerErrorResult {
+  ok: false;
+  error: 'invalid_field';
+  code: ConstraintLedgerErrorCode;
+  reason: ConstraintLedgerErrorCode;
+  field: string;
+  max?: number;
+  actual?: number;
+}
+
+export interface ConstraintLedgerProcessSuccess {
+  ok: true;
+  ledger: ConstraintLedger;
+  conflicts: ConstraintConflict[];
+  requiresConfirmation: boolean;
+}
+
+export type ConstraintLedgerProcessResult = ConstraintLedgerProcessSuccess | ConstraintLedgerErrorResult;
+
+export interface ProcessConstraintLedgerInput {
+  ledgerInput?: unknown;
+  sessionId: string;
+  requestId: string;
+  draftVersionId: string;
+  /** null/undefined 表示本轮不入账（如确认请求或空增量）；空串同样跳过 */
+  incrementText?: string | null;
+  replaceMode?: unknown;
+  turnId?: unknown;
+  replaces?: unknown;
+  conflictResolutions?: unknown;
+}
+
+function constraintLedgerError(
+  code: ConstraintLedgerErrorCode,
+  field: string,
+  extra: { max?: number; actual?: number } = {},
+): ConstraintLedgerErrorResult {
+  return {
+    ok: false,
+    error: 'invalid_field',
+    code,
+    reason: code,
+    field,
+    ...(extra.max !== undefined ? { max: extra.max } : {}),
+    ...(extra.actual !== undefined ? { actual: extra.actual } : {}),
+  };
+}
+
+function utf8Bytes(value: string): number {
+  return new TextEncoder().encode(value).length;
+}
+
+function isSafeLedgerId(value: unknown, maxLen = 64): value is string {
+  return typeof value === 'string' && new RegExp(`^[A-Za-z0-9_.:-]{1,${maxLen}}$`).test(value);
+}
+
+function isReplaceMode(value: unknown): value is ConstraintLedgerReplaceMode {
+  return value === 'add' || value === 'replace' || value === 'withdraw';
+}
+
+function isTurnStatus(value: unknown): value is ConstraintLedgerTurnStatus {
+  return value === 'active' || value === 'superseded' || value === 'withdrawn' || value === 'pending_conflict';
+}
+
+function isConflictStatus(value: unknown): value is ConstraintConflictStatus {
+  return value === 'pending' || value === 'resolved_keep_old' || value === 'resolved_use_new';
+}
+
+export function createEmptyConstraintLedger(sessionId: string): ConstraintLedger {
+  return {
+    schemaVersion: 1,
+    sessionId: sessionId.trim() || 'global',
+    turns: [],
+    conflicts: [],
+  };
+}
+
+export function cloneConstraintLedger(ledger: ConstraintLedger): ConstraintLedger {
+  return {
+    schemaVersion: 1,
+    sessionId: ledger.sessionId,
+    turns: ledger.turns.map((turn) => ({
+      turnId: turn.turnId,
+      seq: turn.seq,
+      source: 'user_explicit',
+      replaceMode: turn.replaceMode,
+      constraintId: turn.constraintId,
+      text: turn.text,
+      status: turn.status,
+      ...(turn.replaces && turn.replaces.length > 0 ? { replaces: turn.replaces.slice() } : {}),
+      ...(turn.replacedBy ? { replacedBy: turn.replacedBy } : {}),
+      originRequestId: turn.originRequestId,
+      draftVersionId: turn.draftVersionId,
+    })),
+    conflicts: ledger.conflicts.map((conflict) => ({
+      conflictId: conflict.conflictId,
+      oldId: conflict.oldId,
+      newId: conflict.newId,
+      oldText: conflict.oldText,
+      newText: conflict.newText,
+      status: conflict.status,
+      ...(conflict.oldConstraintId ? { oldConstraintId: conflict.oldConstraintId } : {}),
+      ...(conflict.newConstraintId ? { newConstraintId: conflict.newConstraintId } : {}),
+    })),
+  };
+}
+
+/** 仅做结构校验与边界校验，不改变内容；任何超限都返回 400 错误，不截断、不静默丢弃。 */
+function parseConstraintLedgerInput(
+  raw: unknown,
+  requestSessionId: string,
+): { ok: true; ledger: ConstraintLedger } | ConstraintLedgerErrorResult {
+  if (raw === undefined) {
+    const sid = requestSessionId.trim() || 'global';
+    if (!isSafeLedgerId(sid, 128)) return constraintLedgerError('invalid_ledger', 'sessionId');
+    return { ok: true, ledger: createEmptyConstraintLedger(sid) };
+  }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return constraintLedgerError('invalid_ledger', 'constraintLedger');
+  }
+  const obj = raw as Record<string, unknown>;
+  if (obj.schemaVersion !== 1) return constraintLedgerError('invalid_ledger', 'constraintLedger.schemaVersion');
+  if (!isSafeLedgerId(obj.sessionId, 128)) return constraintLedgerError('invalid_ledger', 'constraintLedger.sessionId');
+  const ledgerSession = obj.sessionId;
+  const sid = requestSessionId.trim();
+  if (sid.length > 0 && ledgerSession !== sid) {
+    return constraintLedgerError('invalid_ledger', 'sessionId');
+  }
+  if (!Array.isArray(obj.turns)) return constraintLedgerError('invalid_ledger', 'constraintLedger.turns');
+  if (!Array.isArray(obj.conflicts)) return constraintLedgerError('invalid_ledger', 'constraintLedger.conflicts');
+  if (obj.turns.length > CONSTRAINT_LEDGER_MAX_ENTRIES) {
+    return constraintLedgerError('ledger_limit_entries', 'constraintLedger.turns', {
+      max: CONSTRAINT_LEDGER_MAX_ENTRIES,
+      actual: obj.turns.length,
+    });
+  }
+  if (obj.conflicts.length > CONSTRAINT_LEDGER_MAX_ENTRIES) {
+    return constraintLedgerError('ledger_limit_entries', 'constraintLedger.conflicts', {
+      max: CONSTRAINT_LEDGER_MAX_ENTRIES,
+      actual: obj.conflicts.length,
+    });
+  }
+  const turns: ConstraintLedgerTurn[] = [];
+  for (let index = 0; index < obj.turns.length; index += 1) {
+    const item = obj.turns[index];
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      return constraintLedgerError('invalid_ledger', `constraintLedger.turns[${index}]`);
+    }
+    const turn = item as Record<string, unknown>;
+    if (!isSafeLedgerId(turn.turnId, 64)) {
+      return constraintLedgerError('invalid_ledger', `constraintLedger.turns[${index}].turnId`);
+    }
+    if (!Number.isSafeInteger(turn.seq) || (turn.seq as number) <= 0) {
+      return constraintLedgerError('invalid_ledger', `constraintLedger.turns[${index}].seq`);
+    }
+    if (turn.source !== 'user_explicit') {
+      return constraintLedgerError('invalid_ledger', `constraintLedger.turns[${index}].source`);
+    }
+    if (!isReplaceMode(turn.replaceMode)) {
+      return constraintLedgerError('invalid_ledger', `constraintLedger.turns[${index}].replaceMode`);
+    }
+    if (!isSafeLedgerId(turn.constraintId, 64)) {
+      return constraintLedgerError('invalid_ledger', `constraintLedger.turns[${index}].constraintId`);
+    }
+    if (typeof turn.text !== 'string') {
+      return constraintLedgerError('invalid_ledger', `constraintLedger.turns[${index}].text`);
+    }
+    const textLen = Array.from(turn.text).length;
+    if (textLen > CONSTRAINT_LEDGER_MAX_TEXT_CHARS) {
+      return constraintLedgerError('ledger_limit_text', `constraintLedger.turns[${index}].text`, {
+        max: CONSTRAINT_LEDGER_MAX_TEXT_CHARS,
+        actual: textLen,
+      });
+    }
+    if (!isTurnStatus(turn.status)) {
+      return constraintLedgerError('invalid_ledger', `constraintLedger.turns[${index}].status`);
+    }
+    if (turn.replaces !== undefined) {
+      if (!Array.isArray(turn.replaces) || turn.replaces.length > CONSTRAINT_LEDGER_MAX_ENTRIES) {
+        return constraintLedgerError('invalid_ledger', `constraintLedger.turns[${index}].replaces`);
+      }
+      for (const id of turn.replaces) {
+        if (!isSafeLedgerId(id, 64)) {
+          return constraintLedgerError('invalid_ledger', `constraintLedger.turns[${index}].replaces`);
+        }
+      }
+    }
+    if (turn.replacedBy !== undefined && !isSafeLedgerId(turn.replacedBy, 64)) {
+      return constraintLedgerError('invalid_ledger', `constraintLedger.turns[${index}].replacedBy`);
+    }
+    if (typeof turn.originRequestId !== 'string' || typeof turn.draftVersionId !== 'string') {
+      return constraintLedgerError('invalid_ledger', `constraintLedger.turns[${index}]`);
+    }
+    turns.push({
+      turnId: turn.turnId,
+      seq: turn.seq as number,
+      source: 'user_explicit',
+      replaceMode: turn.replaceMode,
+      constraintId: turn.constraintId,
+      text: turn.text,
+      status: turn.status,
+      ...(Array.isArray(turn.replaces) && turn.replaces.length > 0
+        ? { replaces: (turn.replaces as string[]).slice() }
+        : {}),
+      ...(typeof turn.replacedBy === 'string' ? { replacedBy: turn.replacedBy } : {}),
+      originRequestId: turn.originRequestId,
+      draftVersionId: turn.draftVersionId,
+    });
+  }
+  const conflicts: ConstraintConflict[] = [];
+  for (let index = 0; index < obj.conflicts.length; index += 1) {
+    const item = obj.conflicts[index];
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      return constraintLedgerError('invalid_ledger', `constraintLedger.conflicts[${index}]`);
+    }
+    const conflict = item as Record<string, unknown>;
+    if (!isSafeLedgerId(conflict.conflictId, 96)) {
+      return constraintLedgerError('invalid_ledger', `constraintLedger.conflicts[${index}].conflictId`);
+    }
+    if (!isSafeLedgerId(conflict.oldId, 64) || !isSafeLedgerId(conflict.newId, 64)) {
+      return constraintLedgerError('invalid_ledger', `constraintLedger.conflicts[${index}]`);
+    }
+    if (typeof conflict.oldText !== 'string' || typeof conflict.newText !== 'string') {
+      return constraintLedgerError('invalid_ledger', `constraintLedger.conflicts[${index}]`);
+    }
+    if (
+      Array.from(conflict.oldText).length > CONSTRAINT_LEDGER_MAX_TEXT_CHARS ||
+      Array.from(conflict.newText).length > CONSTRAINT_LEDGER_MAX_TEXT_CHARS
+    ) {
+      return constraintLedgerError('ledger_limit_text', `constraintLedger.conflicts[${index}]`, {
+        max: CONSTRAINT_LEDGER_MAX_TEXT_CHARS,
+        actual: Math.max(Array.from(conflict.oldText).length, Array.from(conflict.newText).length),
+      });
+    }
+    if (!isConflictStatus(conflict.status)) {
+      return constraintLedgerError('invalid_ledger', `constraintLedger.conflicts[${index}].status`);
+    }
+    conflicts.push({
+      conflictId: conflict.conflictId,
+      oldId: conflict.oldId,
+      newId: conflict.newId,
+      oldText: conflict.oldText,
+      newText: conflict.newText,
+      status: conflict.status,
+      oldConstraintId:
+        typeof conflict.oldConstraintId === 'string' && isSafeLedgerId(conflict.oldConstraintId, 64)
+          ? conflict.oldConstraintId
+          : conflict.oldId,
+      newConstraintId:
+        typeof conflict.newConstraintId === 'string' && isSafeLedgerId(conflict.newConstraintId, 64)
+          ? conflict.newConstraintId
+          : conflict.newId,
+    });
+  }
+  const ledger: ConstraintLedger = { schemaVersion: 1, sessionId: ledgerSession, turns, conflicts };
+  const bytes = utf8Bytes(JSON.stringify(ledger));
+  if (bytes > CONSTRAINT_LEDGER_MAX_SERIALIZED_BYTES) {
+    return constraintLedgerError('ledger_limit_bytes', 'constraintLedger', {
+      max: CONSTRAINT_LEDGER_MAX_SERIALIZED_BYTES,
+      actual: bytes,
+    });
+  }
+  return { ok: true, ledger };
+}
+
+function parseResolutions(
+  raw: unknown,
+  ledger: ConstraintLedger,
+): { ok: true; resolutions: ConstraintResolutionInput[] } | ConstraintLedgerErrorResult {
+  if (raw === undefined) return { ok: true, resolutions: [] };
+  if (!Array.isArray(raw) || raw.length > CONSTRAINT_LEDGER_MAX_ENTRIES) {
+    return constraintLedgerError('invalid_conflict_resolution', 'conflictResolutions');
+  }
+  const resolutions: ConstraintResolutionInput[] = [];
+  const seen = new Set<string>();
+  for (let index = 0; index < raw.length; index += 1) {
+    const item = raw[index];
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      return constraintLedgerError('invalid_conflict_resolution', `conflictResolutions[${index}]`);
+    }
+    const entry = item as Record<string, unknown>;
+    if (!isSafeLedgerId(entry.conflictId, 96) || seen.has(entry.conflictId)) {
+      return constraintLedgerError('invalid_conflict_resolution', `conflictResolutions[${index}].conflictId`);
+    }
+    if (entry.choice !== 'keep_old' && entry.choice !== 'use_new') {
+      return constraintLedgerError('invalid_conflict_resolution', `conflictResolutions[${index}].choice`);
+    }
+    const conflict = ledger.conflicts.find((candidate) => candidate.conflictId === entry.conflictId);
+    if (!conflict) {
+      return constraintLedgerError('invalid_conflict_resolution', `conflictResolutions[${index}].conflictId`);
+    }
+    if (conflict.status !== 'pending') {
+      const expected = entry.choice === 'keep_old' ? 'resolved_keep_old' : 'resolved_use_new';
+      if (conflict.status !== expected) {
+        return constraintLedgerError('invalid_conflict_resolution', `conflictResolutions[${index}].choice`);
+      }
+    }
+    seen.add(entry.conflictId);
+    resolutions.push({ conflictId: entry.conflictId, choice: entry.choice as ConstraintConflictChoice });
+  }
+  return { ok: true, resolutions };
+}
+
+function extractMinValues(text: string): number[] {
+  const values: number[] = [];
+  const patterns = [
+    /(?:至少|不少于|不低于|最少|起码|at\s+least|no\s+less\s+than|not\s+less\s+than|minimum(?:\s+of)?|>=|≥)\s*(\d+(?:\.\d+)?)/gi,
+    /(\d+(?:\.\d+)?)\s*(?:个)?(?:字|词|字符|条|页|项|段|句|chars?|words?|items?|lines?)?\s*(?:以上|起|or\s+more|at\s+least)/gi,
+  ];
+  for (const pattern of patterns) {
+    let match: RegExpExecArray | null;
+    while ((match = pattern.exec(text)) !== null) {
+      const value = Number(match[1]);
+      if (Number.isFinite(value)) values.push(value);
+    }
+  }
+  return values;
+}
+
+function extractMaxValues(text: string): number[] {
+  const values: number[] = [];
+  const patterns = [
+    /(?:不超过|最多|至多|不高于|不能超过|不得超过|at\s+most|no\s+more\s+than|not\s+more\s+than|maximum(?:\s+of)?|<=|≤)\s*(\d+(?:\.\d+)?)/gi,
+    /(\d+(?:\.\d+)?)\s*(?:个)?(?:字|词|字符|条|页|项|段|句|chars?|words?|items?|lines?)?\s*(?:以内|以下|内|or\s+less|or\s+fewer)/gi,
+  ];
+  for (const pattern of patterns) {
+    let match: RegExpExecArray | null;
+    while ((match = pattern.exec(text)) !== null) {
+      const value = Number(match[1]);
+      if (Number.isFinite(value)) values.push(value);
+    }
+  }
+  return values;
+}
+
+function normalizeKeyword(raw: string): string {
+  return raw
+    .trim()
+    .replace(/^[“”"'「」《》【】\[\]()（）]+|[“”"'「」《》【】\[\]()（）。，,；;：:]+$/g, '')
+    .toLowerCase();
+}
+
+function extractKeywords(text: string, mode: 'keep' | 'drop'): string[] {
+  const keepRe =
+    /(?:必须保留|必须包含|必须带上|务必保留|不能删除|不可删除|不得删除|must\s+keep|must\s+preserve|must\s+include|保留|keep)\s*["“”'「」《》]?\s*([^\s，,。；;、"'“”「」《》]{1,30})/gi;
+  const dropRe =
+    /(?:不要|不能出现|不得出现|禁止|不得包含|不能包含|删除|删掉|移除|去掉|do\s+not\s+include|must\s+not\s+include|remove|delete|without)\s*["“”'「」《》]?\s*([^\s，,。；;、"'“”「」《》]{1,30})/gi;
+  const pattern = mode === 'keep' ? keepRe : dropRe;
+  const out: string[] = [];
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(text)) !== null) {
+    const keyword = normalizeKeyword(match[1] || '');
+    if (keyword.length > 0) out.push(keyword);
+  }
+  return out;
+}
+
+function keywordsOverlap(a: string, b: string): boolean {
+  if (a.length === 0 || b.length === 0) return false;
+  if (a === b) return true;
+  if (a.length >= 2 && b.includes(a)) return true;
+  if (b.length >= 2 && a.includes(b)) return true;
+  return false;
+}
+
+/** D04 确定性矛盾规则：相反数值上下限、同一关键词必须保留 vs 不要/删除。 */
+export function detectConstraintConflict(oldText: string, newText: string): boolean {
+  const oldMin = extractMinValues(oldText);
+  const oldMax = extractMaxValues(oldText);
+  const newMin = extractMinValues(newText);
+  const newMax = extractMaxValues(newText);
+  for (const min of oldMin) {
+    for (const max of newMax) {
+      if (min > max) return true;
+    }
+  }
+  for (const max of oldMax) {
+    for (const min of newMin) {
+      if (max < min) return true;
+    }
+  }
+  const oldKeep = extractKeywords(oldText, 'keep');
+  const oldDrop = extractKeywords(oldText, 'drop');
+  const newKeep = extractKeywords(newText, 'keep');
+  const newDrop = extractKeywords(newText, 'drop');
+  for (const a of oldKeep) {
+    for (const b of newDrop) {
+      if (keywordsOverlap(a, b)) return true;
+    }
+  }
+  for (const a of oldDrop) {
+    for (const b of newKeep) {
+      if (keywordsOverlap(a, b)) return true;
+    }
+  }
+  return false;
+}
+
+function classifyReplaceMode(text: string): ConstraintLedgerReplaceMode {
+  if (/(?:取消|撤回|删掉要求|删除要求|去掉要求|不再)/.test(text)) return 'withdraw';
+  if (/(?:改成|改为|替换为|换成|替换成|调整为|改写为|turn\s+into|replace\s+with)/i.test(text)) return 'replace';
+  return 'add';
+}
+
+function syncConflictTexts(ledger: ConstraintLedger): void {
+  for (const conflict of ledger.conflicts) {
+    const oldTurn = ledger.turns.find((turn) => turn.constraintId === conflict.oldId);
+    const newTurn = ledger.turns.find((turn) => turn.constraintId === conflict.newId);
+    if (oldTurn) conflict.oldText = oldTurn.text;
+    if (newTurn) conflict.newText = newTurn.text;
+    conflict.oldConstraintId = conflict.oldId;
+    conflict.newConstraintId = conflict.newId;
+  }
+}
+
+export function processConstraintLedger(input: ProcessConstraintLedgerInput): ConstraintLedgerProcessResult {
+  const parsed = parseConstraintLedgerInput(input.ledgerInput, input.sessionId);
+  if (!parsed.ok) return parsed;
+  const ledger = cloneConstraintLedger(parsed.ledger);
+  const resolutionsParsed = parseResolutions(input.conflictResolutions, ledger);
+  if (!resolutionsParsed.ok) return resolutionsParsed;
+
+  // 1）先应用用户确认：keep_old → 新项 withdrawn、旧项 active；use_new → 旧项 superseded、新项 active。
+  for (const resolution of resolutionsParsed.resolutions) {
+    const conflict = ledger.conflicts.find((item) => item.conflictId === resolution.conflictId);
+    if (!conflict || conflict.status !== 'pending') continue;
+    const oldTurn = ledger.turns.find((turn) => turn.constraintId === conflict.oldId);
+    const newTurn = ledger.turns.find((turn) => turn.constraintId === conflict.newId);
+    if (resolution.choice === 'keep_old') {
+      conflict.status = 'resolved_keep_old';
+      if (newTurn) newTurn.status = 'withdrawn';
+      if (oldTurn) oldTurn.status = 'active';
+    } else {
+      conflict.status = 'resolved_use_new';
+      if (oldTurn) {
+        oldTurn.status = 'superseded';
+        oldTurn.replacedBy = newTurn ? newTurn.constraintId : conflict.newId;
+      }
+      if (newTurn) newTurn.status = 'active';
+    }
+  }
+
+  // 2）仍有未确认冲突：并列返回，不继续新增，也不自动选边。
+  const pendingBefore = ledger.conflicts.filter((item) => item.status === 'pending');
+  if (pendingBefore.length > 0) {
+    syncConflictTexts(ledger);
+    return { ok: true, ledger, conflicts: ledger.conflicts.slice(), requiresConfirmation: true };
+  }
+
+  // 3）本轮增量入账：只有非空增量才新增 turn。
+  const rawIncrement = input.incrementText === null || input.incrementText === undefined ? '' : input.incrementText;
+  if (rawIncrement.trim().length > 0) {
+    const text = rawIncrement.trim();
+    const textLen = Array.from(text).length;
+    if (textLen > CONSTRAINT_LEDGER_MAX_TEXT_CHARS) {
+      return constraintLedgerError('ledger_limit_text', 'constraintIncrement', {
+        max: CONSTRAINT_LEDGER_MAX_TEXT_CHARS,
+        actual: textLen,
+      });
+    }
+    if (ledger.turns.length >= CONSTRAINT_LEDGER_MAX_ENTRIES) {
+      return constraintLedgerError('ledger_limit_entries', 'constraintLedger.turns', {
+        max: CONSTRAINT_LEDGER_MAX_ENTRIES,
+        actual: ledger.turns.length + 1,
+      });
+    }
+    let replaceMode: ConstraintLedgerReplaceMode;
+    if (input.replaceMode !== undefined) {
+      if (!isReplaceMode(input.replaceMode)) {
+        return constraintLedgerError('invalid_increment', 'replaceMode');
+      }
+      replaceMode = input.replaceMode;
+    } else {
+      replaceMode = classifyReplaceMode(text);
+    }
+    let explicitReplaces: string[] | undefined;
+    if (input.replaces !== undefined) {
+      if (!Array.isArray(input.replaces) || input.replaces.length > CONSTRAINT_LEDGER_MAX_ENTRIES) {
+        return constraintLedgerError('invalid_increment', 'replaces');
+      }
+      explicitReplaces = [];
+      for (const id of input.replaces) {
+        if (!isSafeLedgerId(id, 64)) return constraintLedgerError('invalid_increment', 'replaces');
+        explicitReplaces.push(id);
+      }
+    }
+    const maxSeq = ledger.turns.reduce((max, turn) => Math.max(max, turn.seq), 0);
+    const seq = maxSeq + 1;
+    let turnId = isSafeLedgerId(input.turnId, 64) ? input.turnId : `turn-${seq}`;
+    if (ledger.turns.some((turn) => turn.turnId === turnId)) {
+      if (isSafeLedgerId(input.turnId, 64)) return constraintLedgerError('invalid_increment', 'turnId');
+      let suffix = 1;
+      while (ledger.turns.some((turn) => turn.turnId === `turn-${seq}-${suffix}`)) suffix += 1;
+      turnId = `turn-${seq}-${suffix}`;
+    }
+    let constraintId = `c-${seq}`;
+    let cidSuffix = 1;
+    while (ledger.turns.some((turn) => turn.constraintId === constraintId)) {
+      constraintId = `c-${seq}-${cidSuffix}`;
+      cidSuffix += 1;
+    }
+    const activeOld = ledger.turns.filter((turn) => turn.status === 'active');
+    const targets =
+      replaceMode === 'add'
+        ? []
+        : explicitReplaces && explicitReplaces.length > 0
+          ? activeOld.filter(
+              (turn) => explicitReplaces!.includes(turn.constraintId) || explicitReplaces!.includes(turn.turnId),
+            )
+          : activeOld.slice();
+    for (const target of targets) {
+      target.status = replaceMode === 'replace' ? 'superseded' : 'withdrawn';
+      target.replacedBy = constraintId;
+    }
+    const newTurn: ConstraintLedgerTurn = {
+      turnId,
+      seq,
+      source: 'user_explicit',
+      replaceMode,
+      constraintId,
+      text,
+      status: replaceMode === 'withdraw' ? 'withdrawn' : 'active',
+      ...(targets.length > 0 ? { replaces: targets.map((turn) => turn.constraintId) } : {}),
+      originRequestId: input.requestId || `request-${seq}`,
+      draftVersionId: input.draftVersionId || `version-${seq}`,
+    };
+    ledger.turns.push(newTurn);
+    if (newTurn.status === 'active') {
+      const remainingActiveOld = ledger.turns.filter(
+        (turn) => turn.constraintId !== newTurn.constraintId && turn.status === 'active',
+      );
+      let conflictFound = false;
+      for (const oldTurn of remainingActiveOld) {
+        if (!detectConstraintConflict(oldTurn.text, newTurn.text)) continue;
+        const duplicate = ledger.conflicts.some(
+          (item) =>
+            item.status === 'pending' && item.oldId === oldTurn.constraintId && item.newId === newTurn.constraintId,
+        );
+        if (duplicate) continue;
+        let conflictId = `cf-${oldTurn.constraintId}-${newTurn.constraintId}`;
+        let suffix = 1;
+        while (ledger.conflicts.some((item) => item.conflictId === conflictId)) {
+          conflictId = `cf-${oldTurn.constraintId}-${newTurn.constraintId}-${suffix}`;
+          suffix += 1;
+        }
+        ledger.conflicts.push({
+          conflictId,
+          oldId: oldTurn.constraintId,
+          newId: newTurn.constraintId,
+          oldText: oldTurn.text,
+          newText: newTurn.text,
+          status: 'pending',
+          oldConstraintId: oldTurn.constraintId,
+          newConstraintId: newTurn.constraintId,
+        });
+        conflictFound = true;
+      }
+      if (conflictFound) newTurn.status = 'pending_conflict';
+    }
+  }
+
+  // 4）最终边界复核：条目 ≤20、单条文本 ≤300、总序列化 ≤4KiB；超限 400。
+  if (ledger.turns.length > CONSTRAINT_LEDGER_MAX_ENTRIES) {
+    return constraintLedgerError('ledger_limit_entries', 'constraintLedger.turns', {
+      max: CONSTRAINT_LEDGER_MAX_ENTRIES,
+      actual: ledger.turns.length,
+    });
+  }
+  for (const turn of ledger.turns) {
+    const len = Array.from(turn.text).length;
+    if (len > CONSTRAINT_LEDGER_MAX_TEXT_CHARS) {
+      return constraintLedgerError('ledger_limit_text', `constraintLedger.turns.${turn.turnId}.text`, {
+        max: CONSTRAINT_LEDGER_MAX_TEXT_CHARS,
+        actual: len,
+      });
+    }
+  }
+  syncConflictTexts(ledger);
+  const bytes = utf8Bytes(JSON.stringify(ledger));
+  if (bytes > CONSTRAINT_LEDGER_MAX_SERIALIZED_BYTES) {
+    return constraintLedgerError('ledger_limit_bytes', 'constraintLedger', {
+      max: CONSTRAINT_LEDGER_MAX_SERIALIZED_BYTES,
+      actual: bytes,
+    });
+  }
+  const requiresConfirmation = ledger.conflicts.some((item) => item.status === 'pending');
+  return { ok: true, ledger, conflicts: ledger.conflicts.slice(), requiresConfirmation };
 }

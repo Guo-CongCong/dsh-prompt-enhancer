@@ -585,3 +585,47 @@ export interface PanelState {
   preview: PreviewProposal | null;
   metrics: RuntimeMetrics;
 }
+
+/** D04：多轮约束台账（仅随请求/响应传递，不写入 results/history/audit/localStorage）。 */
+export type ConstraintLedgerReplaceMode = 'add' | 'replace' | 'withdraw';
+export type ConstraintLedgerTurnStatus = 'active' | 'superseded' | 'withdrawn' | 'pending_conflict';
+export type ConstraintConflictStatus = 'pending' | 'resolved_keep_old' | 'resolved_use_new';
+export type ConstraintConflictChoice = 'keep_old' | 'use_new';
+
+export interface ConstraintLedgerTurn {
+  turnId: string;
+  seq: number;
+  source: 'user_explicit';
+  replaceMode: ConstraintLedgerReplaceMode;
+  constraintId: string;
+  text: string;
+  status: ConstraintLedgerTurnStatus;
+  replaces?: string[];
+  replacedBy?: string;
+  originRequestId: string;
+  draftVersionId: string;
+}
+
+export interface ConstraintConflict {
+  conflictId: string;
+  oldId: string;
+  newId: string;
+  oldText: string;
+  newText: string;
+  status: ConstraintConflictStatus;
+  /** 并列展示用：约束条 id（与 oldId/newId 同值，便于客户端直接读取） */
+  oldConstraintId?: string;
+  newConstraintId?: string;
+}
+
+export interface ConstraintLedger {
+  schemaVersion: 1;
+  sessionId: string;
+  turns: ConstraintLedgerTurn[];
+  conflicts: ConstraintConflict[];
+}
+
+export interface ConstraintResolutionInput {
+  conflictId: string;
+  choice: ConstraintConflictChoice;
+}
