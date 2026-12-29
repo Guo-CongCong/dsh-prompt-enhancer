@@ -794,6 +794,27 @@ window.__ModuleLoader__.load({
       outcomeSource: '来源',
       outcomeReason: '原因',
       outcomeLegacyHint: '旧数据缺少 outcome，无法验证内容/变化/来源',
+      modelRequested: '请求模型',
+      modelActual: '实际模型',
+      modelSourceLabel: '来源',
+      modelFallbackReasonLabel: '回退原因',
+      modelSourceTiming: '生成 {gen}ms / 总 {total}ms',
+      modelSourceUnverified: '未验证',
+      modelSource_profile: '配置模型',
+      modelSource_host: '宿主模型',
+      modelSource_direct: '直连',
+      modelSource_local: '本地模板',
+      modelSource_none: '无模型',
+      modelFallback_none: '无',
+      modelFallback_quota: '额度不足',
+      modelFallback_rate: '频率限制',
+      modelFallback_error: '调用失败',
+      modelFallback_auth: '鉴权失败',
+      modelFallback_global_fallback: '跨配置兜底',
+      modelFallback_host_fallback: '宿主通道兜底',
+      modelFallback_direct_fallback: '直连通道兜底',
+      modelFallback_local_fallback: '本地模板兜底',
+      modelSourceBanner: '请求模型 {from} → 实际模型 {to} · 回退原因 {reason}（{label}）',
       outcomeStaleResult: '结果已过期/未采用',
       conflictNeedsConfirm: '检测到约束冲突，请确认保留旧项或采用新项',
       conflictOldLabel: '旧约束',
@@ -1321,6 +1342,27 @@ window.__ModuleLoader__.load({
       outcomeSource: 'source',
       outcomeReason: 'reason',
       outcomeLegacyHint: 'Old data has no outcome; content/change/source cannot be verified',
+      modelRequested: 'Requested model',
+      modelActual: 'Actual model',
+      modelSourceLabel: 'Source',
+      modelFallbackReasonLabel: 'Fallback reason',
+      modelSourceTiming: 'generation {gen}ms / total {total}ms',
+      modelSourceUnverified: 'Unverified',
+      modelSource_profile: 'Profile',
+      modelSource_host: 'Host',
+      modelSource_direct: 'Direct',
+      modelSource_local: 'Local template',
+      modelSource_none: 'No model',
+      modelFallback_none: 'None',
+      modelFallback_quota: 'Quota',
+      modelFallback_rate: 'Rate limit',
+      modelFallback_error: 'Call failed',
+      modelFallback_auth: 'Auth failed',
+      modelFallback_global_fallback: 'Cross-profile fallback',
+      modelFallback_host_fallback: 'Host channel fallback',
+      modelFallback_direct_fallback: 'Direct channel fallback',
+      modelFallback_local_fallback: 'Local template fallback',
+      modelSourceBanner: 'Requested model {from} → actual model {to} · fallback reason {reason} ({label})',
       outcomeStaleResult: 'Result expired / not adopted',
       conflictNeedsConfirm: 'Constraint conflict detected; choose to keep the old item or use the new item',
       conflictOldLabel: 'Old constraint',
@@ -5192,6 +5234,128 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
       };
     }
 
+    const CLIENT_MODEL_SOURCE_KINDS = ['profile', 'host', 'direct', 'local', 'none'];
+    const CLIENT_MODEL_SOURCE_FALLBACKS = [
+      'quota',
+      'rate',
+      'error',
+      'auth',
+      'global_fallback',
+      'host_fallback',
+      'direct_fallback',
+      'local_fallback',
+    ];
+    const CLIENT_MODEL_SOURCE_TEXT_LIMIT = 128;
+
+    /** D10：客户端窄校验 modelSource；旧记录缺字段返回 undefined，不补造。 */
+    function normalizeClientModelSource(value) {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+      const narrowText = (raw) => {
+        if (typeof raw !== 'string' || raw.length > CLIENT_MODEL_SOURCE_TEXT_LIMIT) return undefined;
+        if (/[\u0000-\u001f\u007f]/.test(raw)) return undefined;
+        return raw.trim();
+      };
+      const requestedModel = narrowText(value.requestedModel);
+      const actualModel = narrowText(value.actualModel);
+      if (requestedModel === undefined || actualModel === undefined) return undefined;
+      if (!CLIENT_MODEL_SOURCE_KINDS.includes(value.source)) return undefined;
+      const fallbackReason = value.fallbackReason === null
+        ? null
+        : CLIENT_MODEL_SOURCE_FALLBACKS.includes(value.fallbackReason)
+          ? value.fallbackReason
+          : undefined;
+      if (fallbackReason === undefined) return undefined;
+      const narrowMs = (raw) => {
+        if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0) return undefined;
+        return Math.round(raw);
+      };
+      const durationMs = narrowMs(value.durationMs);
+      const generationMs = narrowMs(value.generationMs);
+      const fallbackMs = narrowMs(value.fallbackMs);
+      if (durationMs === undefined || generationMs === undefined || fallbackMs === undefined) return undefined;
+      if (typeof value.strictSample !== 'boolean' || typeof value.verified !== 'boolean') return undefined;
+      return {
+        requestedModel,
+        actualModel,
+        source: value.source,
+        fallbackReason,
+        durationMs,
+        generationMs,
+        fallbackMs,
+        strictSample: value.strictSample,
+        verified: value.verified,
+      };
+    }
+
+    /** D10：结果卡/历史卡统一模型来源视图；旧记录/未验证一律显示“未验证”。 */
+    function resolveModelSourceView(value, translate) {
+      const tr = typeof translate === 'function' ? translate : (key) => key;
+      const unverified = {
+        verified: false,
+        unverified: true,
+        requestedModel: '',
+        actualModel: '',
+        source: '',
+        sourceLabel: '',
+        fallbackReason: null,
+        fallbackLabel: '',
+        generationMs: null,
+        durationMs: null,
+        fields: [],
+        text: tr('modelSourceUnverified'),
+        bannerText: '',
+      };
+      const normalized = normalizeClientModelSource(value);
+      if (!normalized || normalized.verified !== true) return unverified;
+      const sourceLabel = tr(`modelSource_${normalized.source}`);
+      const fallbackLabel = normalized.fallbackReason
+        ? tr(`modelFallback_${normalized.fallbackReason}`)
+        : tr('modelFallback_none');
+      const requestedText = normalized.requestedModel || '—';
+      const actualText = normalized.actualModel || '—';
+      const fallbackText = normalized.fallbackReason
+        ? `${fallbackLabel}（${normalized.fallbackReason}）`
+        : fallbackLabel;
+      const timingText = tr('modelSourceTiming')
+        .replace('{gen}', String(normalized.generationMs))
+        .replace('{total}', String(normalized.durationMs));
+      const fields = [
+        `${tr('modelRequested')}：${requestedText}`,
+        `${tr('modelActual')}：${actualText}`,
+        `${tr('modelSourceLabel')}：${sourceLabel}`,
+        `${tr('modelFallbackReasonLabel')}：${fallbackText}`,
+        timingText,
+      ];
+      const bannerText = normalized.fallbackReason
+        ? tr('modelSourceBanner')
+            .replace('{from}', requestedText)
+            .replace('{to}', actualText)
+            .replace('{reason}', normalized.fallbackReason)
+            .replace('{label}', fallbackLabel)
+        : '';
+      return {
+        verified: true,
+        unverified: false,
+        requestedModel: normalized.requestedModel,
+        actualModel: normalized.actualModel,
+        source: normalized.source,
+        sourceLabel,
+        fallbackReason: normalized.fallbackReason,
+        fallbackLabel,
+        generationMs: normalized.generationMs,
+        durationMs: normalized.durationMs,
+        fields,
+        text: fields.join(' · '),
+        bannerText,
+      };
+    }
+
+    function modelSourceFallbackBannerText(fallback, modelSource, translate) {
+      const view = resolveModelSourceView(modelSource, translate);
+      if (!view.verified || !view.fallbackReason) return '';
+      return view.bannerText;
+    }
+
     /** 恢复历史结果/版本时，把结构化待确认项与 fallback 元数据一并带入 rewrite 状态。 */
     function buildRestoredRewrite(item, origin, context) {
       const questions = Array.isArray(item.questions) ? item.questions.slice() : null;
@@ -5206,6 +5370,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
             finalText: typeof ctx.finalText === 'string' ? ctx.finalText : typeof item.text === 'string' ? item.text : undefined,
           })
         : undefined;
+      const modelSource = normalizeClientModelSource(item.modelSource);
       return {
         id: typeof item.id === 'string' ? item.id : '',
         text: item.text,
@@ -5223,6 +5388,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         contentIssues,
         ...(item.retained && typeof item.retained === 'object' ? { retained: item.retained } : {}),
         ...(delta ? { delta } : {}),
+        ...(modelSource ? { modelSource } : {}),
         ...(questions !== null ? { questions } : {}),
         ...(assumptions !== null ? { assumptions } : {}),
         ...(fallback.present ? { fallbackHint: fallback.value } : {}),
@@ -5267,6 +5433,8 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         });
         if (delta) version.delta = delta;
       }
+      const modelSource = normalizeClientModelSource(payload.modelSource);
+      if (modelSource) version.modelSource = modelSource;
       return version;
     }
 
@@ -8283,7 +8451,9 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           return new Date(parsed).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
         }
 
-        function modelFallbackText(fallback) {
+        function modelFallbackText(fallback, modelSource) {
+          const sourceText = modelSourceFallbackBannerText(fallback, modelSource, t);
+          if (sourceText) return sourceText;
           const index = Number.isFinite(Number(fallback && fallback.index)) ? Number(fallback.index) : 2;
           const key = fallback && fallback.reason === 'quota' ? 'modelFallbackBanner' : 'modelFallbackUnavailable';
           const target =
@@ -9174,6 +9344,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           const time = formatDuration(rewrite.durationMs);
           return `${provider}${model}${time ? ` · ${time}` : ''}`;
         })();
+        const rewriteModelSourceView = rewrite ? resolveModelSourceView(rewrite.modelSource, t) : null;
         const rewriteContentIssues = rewrite
           ? normalizeClientContentIssues(
               rewrite.contentIssues !== undefined ? rewrite.contentIssues : rewrite.expandHardening && rewrite.expandHardening.issues,
@@ -10362,6 +10533,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                 : resultDetail.expandHardening && resultDetail.expandHardening.issues,
             );
             const detailOutcomeView = outcomeStatusView(resolveClientOutcome(resultDetail.outcome, resultDetail), t, detailContentIssues);
+            const detailModelSourceView = resolveModelSourceView(resultDetail.modelSource, t);
             const detailDeltaView = deltaStatusView(resultDetail.delta, t, { finalText: String(resultDetail.text || '') });
             body.push(
               h(
@@ -10469,6 +10641,23 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                       detailDeltaView.label,
                     ),
                   ),
+                ),
+                h(
+                  'div',
+                  {
+                    className: `pe-model-source${detailModelSourceView.verified ? '' : ' pe-model-source-unverified'}`,
+                    key: 'detail-model-source',
+                    'data-pe-model-source': detailModelSourceView.verified ? 'verified' : 'unverified',
+                    'data-pe-model-source-requested': detailModelSourceView.requestedModel,
+                    'data-pe-model-source-actual': detailModelSourceView.actualModel,
+                    'data-pe-model-source-source': detailModelSourceView.source,
+                    'data-pe-model-source-reason': detailModelSourceView.fallbackReason || '',
+                  },
+                  ...(detailModelSourceView.verified
+                    ? detailModelSourceView.fields.map((part, index) =>
+                        h('span', { className: 'pe-model-source-item', key: `detail-ms-${index}` }, part),
+                      )
+                    : [h('span', { className: 'pe-model-source-item', key: 'detail-ms-unverified' }, detailModelSourceView.text)]),
                 ),
                 resultDetail.truncated
                   ? h('div', { className: 'pe-result-warning' }, t('resultTruncated'))
@@ -10665,6 +10854,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                           : item.expandHardening && item.expandHardening.issues,
                       );
                       const itemOutcomeView = outcomeStatusView(resolveClientOutcome(item.outcome, item), t, itemContentIssues);
+                      const itemModelSourceView = resolveModelSourceView(item.modelSource, t);
                       const itemDeltaView = item.delta !== undefined
                         ? deltaStatusView(item.delta, t, { finalText: typeof item.text === 'string' ? item.text : '' })
                         : null;
@@ -10685,6 +10875,18 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                           h('span', null, formatHistoryTimestamp(item.at)),
                           h('span', null, resultProviderLabel(item.provider)),
                           h('span', null, item.model || t('modelUnknown')),
+                          h(
+                            'span',
+                            {
+                              className: `pe-model-source-inline${itemModelSourceView.verified ? '' : ' pe-model-source-unverified'}`,
+                              'data-pe-model-source': itemModelSourceView.verified ? 'verified' : 'unverified',
+                              'data-pe-model-source-requested': itemModelSourceView.requestedModel,
+                              'data-pe-model-source-actual': itemModelSourceView.actualModel,
+                              'data-pe-model-source-source': itemModelSourceView.source,
+                              'data-pe-model-source-reason': itemModelSourceView.fallbackReason || '',
+                            },
+                            itemModelSourceView.text,
+                          ),
                           h('span', null, `${item.chars} ${t('chars')}`),
                           h('span', null, item.applied ? t('resultWritten') : t('resultUnwritten')),
                           itemOutcomeView.unverified || itemOutcomeView.contentFailed || itemContentIssues.length > 0
@@ -11956,11 +12158,19 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                         : rewrite.stage === 'constraint'
                           ? null
                           : h('div', { className: 'pe-hint' }, t('rewriteHint')),
-                    rewrite.modelFallback && rewrite.modelFallback.to
+                    (rewrite.modelFallback && rewrite.modelFallback.to) ||
+                    (rewriteModelSourceView && rewriteModelSourceView.verified && rewriteModelSourceView.fallbackReason)
                       ? h(
                           'div',
-                          { className: 'pe-model-fallback', 'data-pe-model-fallback': 'true' },
-                          modelFallbackText(rewrite.modelFallback),
+                          {
+                            className: 'pe-model-fallback',
+                            'data-pe-model-fallback': 'true',
+                            'data-pe-model-fallback-reason':
+                              (rewriteModelSourceView && rewriteModelSourceView.fallbackReason) ||
+                              (rewrite.modelFallback && rewrite.modelFallback.reason) ||
+                              '',
+                          },
+                          modelFallbackText(rewrite.modelFallback, rewrite.modelSource),
                         )
                       : null,
                     Array.isArray(rewrite.poolAttempts) && rewrite.poolAttempts.length > 0
@@ -12109,6 +12319,25 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                           ]
                         : null,
                     ),
+                    rewriteModelSourceView
+                      ? h(
+                          'div',
+                          {
+                            className: `pe-model-source${rewriteModelSourceView.verified ? '' : ' pe-model-source-unverified'}`,
+                            key: 'rewrite-model-source',
+                            'data-pe-model-source': rewriteModelSourceView.verified ? 'verified' : 'unverified',
+                            'data-pe-model-source-requested': rewriteModelSourceView.requestedModel,
+                            'data-pe-model-source-actual': rewriteModelSourceView.actualModel,
+                            'data-pe-model-source-source': rewriteModelSourceView.source,
+                            'data-pe-model-source-reason': rewriteModelSourceView.fallbackReason || '',
+                          },
+                          ...(rewriteModelSourceView.verified
+                            ? rewriteModelSourceView.fields.map((part, index) =>
+                                h('span', { className: 'pe-model-source-item', key: `rewrite-ms-${index}` }, part),
+                              )
+                            : [h('span', { className: 'pe-model-source-item', key: 'rewrite-ms-unverified' }, rewriteModelSourceView.text)]),
+                        )
+                      : null,
                     rewriteOutcomeView && (rewriteOutcomeView.contentFailed || rewriteContentIssues.length > 0)
                       ? h(
                           'div',
@@ -13024,6 +13253,9 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         cleanupLayerLabel,
         normalizeRewritePayload,
         resolveClientOutcome,
+        normalizeClientModelSource,
+        resolveModelSourceView,
+        modelSourceFallbackBannerText,
         buildIncompleteDraft,
         isValidClientOutcome,
         legacyClientOutcome,

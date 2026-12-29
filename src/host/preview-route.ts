@@ -141,6 +141,7 @@ import {
   markResultApplied,
   readResultRecords,
   RESULT_TEXT_LIMIT,
+  type ResultModelSource,
   type ResultStage,
 } from './results-store.js';
 import {
@@ -1901,9 +1902,20 @@ interface LastRewriteInfo {
   retained?: RetainedProof;
   /** D03：再次修改逐条落实证明（不写 audit/diagnostics） */
   delta?: RefineDelta;
+  /** D10：统一模型来源标注；新记录必填，旧记录缺省不合成 */
+  modelSource?: ResultModelSource;
 }
 
-type LastFailureInfo = FailureReport & { at: string; channel: string; sessionId?: string; projectId?: string };
+type LastFailureInfo = FailureReport & {
+  at: string;
+  channel: string;
+  sessionId?: string;
+  projectId?: string;
+  /** D10：失败旁路同口径模型来源标注（按需） */
+  modelSource?: ResultModelSource;
+};
+
+type ChannelFallbackReason = 'host_fallback' | 'direct_fallback';
 
 interface PreparedRewrite {
   text: string;
@@ -2072,6 +2084,8 @@ async function runRewriteChannels(args: {
   retryEvents: RetryEvent[];
   /** 是否已向客户端发出过增量；已出字时不能再做 underMin 重试，避免拼出两段开头。 */
   visibleStarted: boolean;
+  /** D10：宿主/直连通道是否属于前序通道失败后的降级切换 */
+  channelFallbackReason?: ChannelFallbackReason;
 }> {
   const { prepared, llm, config, channels, signal, sink, deadline, projectId, clock, schedule, reserveMs } = args;
   const remainingNow = (): number => remainingModelMs(deadline, reserveMs, clock.now());
@@ -2093,6 +2107,10 @@ async function runRewriteChannels(args: {
   /** 已发给客户端的正文，用于「已出字后不能重试」的 partial 收尾 */
   let visibleText = '';
   let partialFailure: FailureReport | undefined;
+  // D10：记录通道切换来源，供 modelSource.fallbackReason 映射 host_fallback/direct_fallback。
+  let profileFailureSeen = false;
+  let hostFailureSeen = false;
+  let directFailureSeen = false;
 
   /** 谁先出字谁拥有增量；后续通道只负责兜底结果 */
   const hooksFor = (): { onDelta?: (text: string) => void; onReasoning?: () => void } | undefined => {
@@ -2314,6 +2332,9 @@ async function runRewriteChannels(args: {
       detail: '',
     });
   }
+  if (active && activeAuthorized && outcome === undefined && partialFailure === undefined) {
+    profileFailureSeen = true;
+  }
 
   // 1.5) 跨 provider 兜底：仅在 active 同 provider 候选全部失败、没出字、没取消、
   // 预算还够一次短调用时触发。默认关闭，顺序由用户在配置页显式选择。
@@ -2507,6 +2528,7 @@ async function runRewriteChannels(args: {
       return { text: generated.text, provider: 'host-llm', model: generated.model };
     } catch (error) {
       if (isClientCancelled(signal) || isCancelledError(error)) throw new CancelledError();
+      hostFailureSeen = true;
       const detail = failureDetail(error, 'llm_failed');
       const code = failureCode(detail);
       const disposition = retryDisposition(code, detail);
@@ -2560,6 +2582,7 @@ async function runRewriteChannels(args: {
       return { text: generated, provider: 'deepseek-api', model: directModel };
     } catch (error) {
       if (isClientCancelled(signal) || isCancelledError(error)) throw new CancelledError();
+      directFailureSeen = true;
       const detail = failureDetail(error);
       const code = failureCode(detail);
       const disposition = retryDisposition(code, detail);
@@ -2605,6 +2628,13 @@ async function runRewriteChannels(args: {
     }
   }
 
+  let channelFallbackReason: ChannelFallbackReason | undefined;
+  if (outcome?.provider === 'host-llm' && (profileFailureSeen || directFailureSeen)) {
+    channelFallbackReason = 'host_fallback';
+  } else if (outcome?.provider === 'deepseek-api' && (profileFailureSeen || hostFailureSeen)) {
+    channelFallbackReason = 'direct_fallback';
+  }
+
   // 3.5) A3 opt-in 硬失败：已有配置、一次都没成功、也没出过字时，不再伪装成本地模板。
   // 没有 active 配置的首次使用不在此列，仍走 4) 的模板，保证空手也能用。
   if (config.values.fallbackPolicy === 'error' &&
@@ -2628,6 +2658,7 @@ async function runRewriteChannels(args: {
       poolAttempts,
       retryEvents,
       visibleStarted: deltasStarted,
+      ...(channelFallbackReason ? { channelFallbackReason } : {}),
     };
   }
 
@@ -2660,7 +2691,14 @@ async function runRewriteChannels(args: {
         )
       : undefined);
 
-  return { finalOutcome, failure, poolAttempts, retryEvents, visibleStarted: deltasStarted };
+  return {
+    finalOutcome,
+    failure,
+    poolAttempts,
+    retryEvents,
+    visibleStarted: deltasStarted,
+    ...(channelFallbackReason ? { channelFallbackReason } : {}),
+  };
 }
 
 interface AutoCompressResult {
@@ -3226,6 +3264,136 @@ interface UnderMinRetryInfo {
   recovered: boolean;
 }
 
+function modelSourceKindFromProvider(provider: RewriteOutcome['provider']): ResultModelSource['source'] {
+  if (provider === 'profile') return 'profile';
+  if (provider === 'host-llm') return 'host';
+  if (provider === 'deepseek-api') return 'direct';
+  if (provider === 'local-template') return 'local';
+  return 'none';
+}
+
+function resolveModelSourceRequestedModel(args: {
+  finalOutcome: RewriteOutcome;
+  preparedModel?: string;
+  requestedProfileModel?: string;
+}): string {
+  const preparedModel = typeof args.preparedModel === 'string' ? args.preparedModel.trim() : '';
+  const profileModel = typeof args.requestedProfileModel === 'string' ? args.requestedProfileModel.trim() : '';
+  const provider = args.finalOutcome.provider;
+  if (provider === 'profile') {
+    if (profileModel.length > 0) return profileModel;
+    const fallback = args.finalOutcome.modelFallback;
+    const from = fallback && typeof fallback.from === 'string' ? fallback.from.trim() : '';
+    if (from.length > 0) return from;
+    return String(args.finalOutcome.model ?? '').trim();
+  }
+  if (provider === 'deepseek-api') {
+    return preparedModel.length > 0 ? preparedModel : 'deepseek-chat';
+  }
+  if (provider === 'host-llm') {
+    return preparedModel;
+  }
+  // local-template / none：配置仍存在时保留已配置主模型，否则回退到本次配置/空串。
+  if (profileModel.length > 0) return profileModel;
+  return preparedModel;
+}
+
+function resolveModelSourceFallbackReason(
+  finalOutcome: RewriteOutcome,
+  channelFallbackReason?: ChannelFallbackReason,
+): ResultModelSource['fallbackReason'] {
+  const fallback = finalOutcome.modelFallback;
+  if (fallback && typeof fallback === 'object') {
+    const scope = (fallback as { scope?: unknown }).scope;
+    if (scope === 'provider' || scope === 'global' || scope === 'global_fallback') return 'global_fallback';
+    if (scope === 'host' || scope === 'host_fallback') return 'host_fallback';
+    if (scope === 'direct' || scope === 'direct_fallback') return 'direct_fallback';
+    if (scope === 'local' || scope === 'local_fallback') return 'local_fallback';
+    const reason = (fallback as { reason?: unknown }).reason;
+    if (reason === 'quota' || reason === 'rate' || reason === 'error' || reason === 'auth') return reason;
+    return 'error';
+  }
+  if (channelFallbackReason === 'host_fallback' || channelFallbackReason === 'direct_fallback') {
+    return channelFallbackReason;
+  }
+  if (finalOutcome.provider === 'local-template') {
+    // local_refine 的确定性格式改写不是失败降级；其余本地模板兜底映射 local_fallback。
+    if (finalOutcome.fallbackReason === 'local_format_only') return null;
+    return 'local_fallback';
+  }
+  return null;
+}
+
+/** D10：统一计算 modelSource；所有字段只含安全枚举/模型名/非负整数。 */
+function buildRewriteModelSource(args: {
+  preparedModel?: string;
+  finalOutcome: RewriteOutcome;
+  durationMs: number;
+  poolAttempts?: FailureAttempt[];
+  compression?: AutoCompressResult;
+  underMinFailure?: UnderMinRetryInfo;
+  requestedProfileModel?: string;
+  channelFallbackReason?: ChannelFallbackReason;
+}): ResultModelSource {
+  const source = modelSourceKindFromProvider(args.finalOutcome.provider);
+  const requestedModel = resolveModelSourceRequestedModel({
+    finalOutcome: args.finalOutcome,
+    preparedModel: args.preparedModel,
+    requestedProfileModel: args.requestedProfileModel,
+  });
+  const actualModel =
+    args.finalOutcome.provider === 'local-template' || args.finalOutcome.provider === 'none'
+      ? ''
+      : String(args.finalOutcome.model ?? args.preparedModel ?? '').trim();
+  const fallbackReason = resolveModelSourceFallbackReason(args.finalOutcome, args.channelFallbackReason);
+  const rawDuration = Number.isFinite(args.durationMs) ? args.durationMs : 0;
+  const durationMs = Math.max(0, Math.round(rawDuration));
+  let generationMs = 0;
+  if (actualModel.length > 0 && source !== 'local' && source !== 'none' && args.finalOutcome.partial !== true) {
+    if (source === 'profile') {
+      const attempts = Array.isArray(args.poolAttempts) ? args.poolAttempts : [];
+      for (let index = attempts.length - 1; index >= 0; index -= 1) {
+        const attempt = attempts[index];
+        if (
+          attempt &&
+          attempt.code === 'OK' &&
+          attempt.skipped !== true &&
+          typeof attempt.latencyMs === 'number' &&
+          Number.isFinite(attempt.latencyMs) &&
+          attempt.latencyMs >= 0
+        ) {
+          generationMs = Math.round(attempt.latencyMs);
+          break;
+        }
+      }
+    } else {
+      // host/direct 没有单步分段耗时：按端到端口径记 generationMs，fallbackMs 为 0。
+      generationMs = durationMs;
+    }
+  }
+  const fallbackMs = Math.max(0, durationMs - generationMs);
+  const strictSample =
+    source === 'profile' &&
+    args.finalOutcome.provider === 'profile' &&
+    requestedModel.length > 0 &&
+    actualModel === requestedModel &&
+    !args.finalOutcome.modelFallback &&
+    args.finalOutcome.partial !== true &&
+    args.compression?.shortCapDegraded !== true &&
+    args.underMinFailure === undefined;
+  return {
+    requestedModel,
+    actualModel,
+    source,
+    fallbackReason,
+    durationMs,
+    generationMs,
+    fallbackMs,
+    strictSample,
+    verified: true,
+  };
+}
+
 /**
  * 生成后处理：分节所需的问题清单、档位说明、诊断状态、落盘与响应体。
  * 取消时抛 CancelledError：两条端点都不得写出半截状态。
@@ -3255,6 +3423,9 @@ function finalizeRewrite(args: {
   /** C08：请求开始时捕获的清理代际；落盘/写内存前失配则跳过 */
   cleanupEpoch?: number;
   cleanupEpochCurrent?: (epoch: number | undefined) => boolean;
+  /** D10：本次请求开始时配置的 profile 主模型与通道降级来源 */
+  requestedProfileModel?: string;
+  channelFallbackReason?: ChannelFallbackReason;
 }): Record<string, unknown> {
   const { prepared, finalOutcome, failure, poolAttempts, retryEvents, compression, underMinFailure, version, started, signal } = args;
   const clock = args.clock ?? systemClock;
@@ -3362,6 +3533,16 @@ function finalizeRewrite(args: {
       : classification.tier;
   const durationMs = clock.now() - started;
   const finishedAt = new Date(clock.now()).toISOString();
+  const modelSource = buildRewriteModelSource({
+    preparedModel: model,
+    finalOutcome,
+    durationMs,
+    poolAttempts,
+    compression,
+    underMinFailure,
+    requestedProfileModel: args.requestedProfileModel,
+    channelFallbackReason: args.channelFallbackReason,
+  });
   // 0.53.27 P0-1：响应与落盘记录都带同一份构建指纹
   const build = buildFingerprint();
   const cleanupStale = args.cleanupEpochCurrent ? !args.cleanupEpochCurrent(args.cleanupEpoch) : false;
@@ -3496,6 +3677,7 @@ function finalizeRewrite(args: {
     contentIssues,
     ...(retained ? { retained } : {}),
     ...(refineDelta ? { delta: refineDelta } : {}),
+    modelSource,
   });
 
   let persisted = false;
@@ -3515,6 +3697,7 @@ function finalizeRewrite(args: {
         channel: failedChannel?.name ?? '',
         ...(args.sessionId ? { sessionId: args.sessionId } : {}),
         ...(args.projectId ? { projectId: args.projectId } : {}),
+        modelSource,
       });
     }
   }
@@ -3559,6 +3742,7 @@ function finalizeRewrite(args: {
         ...(contentIssues.length > 0 ? { contentIssues } : {}),
         ...(retained ? { retained } : {}),
         ...(refineDelta ? { delta: refineDelta } : {}),
+        modelSource,
       });
       persisted = stored.ok;
       if (!stored.ok) {
@@ -3606,6 +3790,7 @@ function finalizeRewrite(args: {
     ...finalOutcome,
     text: finalText,
     outcome: report,
+    modelSource,
     contentIssues,
     ...(retained ? { retained } : {}),
     ...(refineDelta ? { delta: refineDelta } : {}),
@@ -3812,6 +3997,7 @@ async function executeRewrite(args: {
   if (!preparedGuard.ok) throw new InputGuardError(preparedGuard);
   const clock = args.deps.clock ?? systemClock;
   const schedule = args.deps.schedule ?? realSchedule;
+  const requestedProfileModel = activeProfile(loadProviders())?.model ?? '';
   const budgetMs = retryBudgetMs();
   const reserveMs = effectiveReturnReserveMs(args.deps.returnReserveMs, budgetMs);
   const deadline = args.started + budgetMs;
@@ -3824,6 +4010,7 @@ async function executeRewrite(args: {
     poolAttempts: FailureAttempt[];
     retryEvents: RetryEvent[];
     visibleStarted: boolean;
+    channelFallbackReason?: ChannelFallbackReason;
   } = localRefine
     ? {
         finalOutcome: {
@@ -3870,6 +4057,7 @@ async function executeRewrite(args: {
   let failure = run.failure;
   let poolAttempts = run.poolAttempts;
   let retryEvents = run.retryEvents;
+  let channelFallbackReason = run.channelFallbackReason;
   let underMinFailure: UnderMinRetryInfo | undefined;
   // 只在 expand / profile / 非 partial 且客户端还没看到正文时做一次定向重试；
   // 流式已出字时无法安全重试，保持原有收尾行为，不额外改写落盘结论。
@@ -3922,6 +4110,7 @@ async function executeRewrite(args: {
         finalOutcome = secondOutcome;
         failure = retryRun?.failure;
         poolAttempts = [...run.poolAttempts, ...(retryRun?.poolAttempts ?? [])];
+        channelFallbackReason = retryRun?.channelFallbackReason;
         if (second.underMin) {
           underMinFailure = {
             attempted: true,
@@ -3971,6 +4160,8 @@ async function executeRewrite(args: {
     binding: args.binding,
     cleanupEpoch: args.cleanupEpoch,
     cleanupEpochCurrent: args.cleanupEpochCurrent,
+    requestedProfileModel,
+    ...(channelFallbackReason ? { channelFallbackReason } : {}),
   });
 }
 
@@ -4361,10 +4552,8 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
   };
   const disposers: Array<() => void> = [];
   /** 仅进程内存：供诊断显示“最近一次失败”，不落盘、不带原文。 */
-  let lastFailure: (FailureReport & { at: string; channel: string; sessionId?: string; projectId?: string }) | undefined;
-  let lastRewrite:
-    | { provider: string; name?: string; model: string; at: string; durationMs: number; validSample?: boolean; sessionId?: string; projectId?: string; outcome?: OutcomeReport }
-    | undefined;
+  let lastFailure: LastFailureInfo | undefined;
+  let lastRewrite: LastRewriteInfo | undefined;
 
   /**
    * 诊断「模型与基线」块。
@@ -4417,7 +4606,7 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
     };
   };
 
-  const modelDiagnostics = () => {
+  const modelDiagnostics = (includeModelSource = true) => {
     const active = activeProfile(loadProviders());
     // 0.46 T1：把「配置的模型」和「最近一次实际产出模型」拆成两个字段。
     // 0.45 只有一个 current，额度切换后 pro 配置 + lite 样本被算成 mismatch，
@@ -4521,6 +4710,7 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
         sample: scopedRecords.length - currentRows.length,
         note: '仅统计当前版本+当前模型；旧版本/旧模型样本保留但已剔除',
       },
+      ...(includeModelSource && lastRewrite?.modelSource ? { modelSource: lastRewrite.modelSource } : {}),
     };
   };
 
@@ -4615,7 +4805,7 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
           historySize: traced ? 0 : scopedHistory.length,
           lastRewrite: traced ? null : scoped ? (matchesScope(lastRewrite) ? lastRewrite : null) : lastRewrite ?? null,
           lastFailure: traced ? null : scoped ? (matchesScope(lastFailure) ? lastFailure : null) : lastFailure ?? null,
-          model: modelDiagnostics(),
+          model: modelDiagnostics(!traced),
           pool: poolDiagnostics(),
         });
       },
@@ -4842,6 +5032,18 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
             error: cleanupStale ? 'cleanup_stale' : traced ? 'trace' : 'persistence_disabled',
           };
           if (persistAllowed) {
+            const constraintDurationMs = Math.max(0, Math.round(durationMs));
+            const constraintModelSource: ResultModelSource = {
+              requestedModel: activeProfile(loadProviders())?.model ?? '',
+              actualModel: '',
+              source: 'local',
+              fallbackReason: null,
+              durationMs: constraintDurationMs,
+              generationMs: 0,
+              fallbackMs: constraintDurationMs,
+              strictSample: false,
+              verified: true,
+            };
             stored = appendResult(stateDir(), {
               id,
               at,
@@ -4864,6 +5066,7 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
                 version: fingerprintVersion,
                 stage: 'constraint',
               },
+              modelSource: constraintModelSource,
             });
           }
           if (stored.ok === false && stored.code === 'result_too_large') {

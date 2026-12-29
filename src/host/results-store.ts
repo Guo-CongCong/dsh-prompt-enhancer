@@ -32,6 +32,30 @@ const STORED_FALLBACK_HINT_LIMIT = 240;
 
 export type ResultStage = 'constraint' | 'expand';
 
+export type ModelSourceKind = 'profile' | 'host' | 'direct' | 'local' | 'none';
+export type ModelSourceFallbackReason =
+  | 'quota'
+  | 'rate'
+  | 'error'
+  | 'auth'
+  | 'global_fallback'
+  | 'host_fallback'
+  | 'direct_fallback'
+  | 'local_fallback';
+
+/** D10：统一模型来源标注；旧记录缺省，读取/写入只透传窄字段，不合成。 */
+export interface ResultModelSource {
+  requestedModel: string;
+  actualModel: string;
+  source: ModelSourceKind;
+  fallbackReason: ModelSourceFallbackReason | null;
+  durationMs: number;
+  generationMs: number;
+  fallbackMs: number;
+  strictSample: boolean;
+  verified: boolean;
+}
+
 /** 0.39 T5：可选分段耗时；旧记录没有该字段，读取/展示照常。 */
 export interface ResultTimings {
   queueMs?: number;
@@ -109,6 +133,8 @@ export interface ResultRecord {
   retained?: RetainedProof;
   /** D03：再次修改逐条落实证明（旧记录缺省；只进 results 层） */
   delta?: RefineDelta;
+  /** D10：真实模型与降级标注；旧记录缺省，不合成 */
+  modelSource?: ResultModelSource;
 }
 
 export interface ResultSummary {
@@ -138,6 +164,8 @@ export interface ResultSummary {
   contentIssues?: ContentIssue[];
   /** D03：再次修改逐条落实证明（旧记录缺省=无证明/未验证） */
   delta?: RefineDelta;
+  /** D10：与详情同口径的 modelSource；旧记录缺省 */
+  modelSource?: ResultModelSource;
 }
 
 export interface AppendResultInput {
@@ -172,6 +200,8 @@ export interface AppendResultInput {
   retained?: RetainedProof;
   /** D03：可选再次修改落实证明（只进 results 层） */
   delta?: RefineDelta;
+  /** D10：可选统一模型来源标注；非法/缺省不写入 */
+  modelSource?: ResultModelSource;
 }
 
 /** 列表查询：只作用于摘要，不返回正文。 */
@@ -224,6 +254,64 @@ function bytesOf(value: string): number {
 
 function finiteTiming(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.round(value) : undefined;
+}
+
+const MODEL_SOURCE_KINDS = new Set<ModelSourceKind>(['profile', 'host', 'direct', 'local', 'none']);
+const MODEL_SOURCE_FALLBACKS = new Set<ModelSourceFallbackReason>([
+  'quota',
+  'rate',
+  'error',
+  'auth',
+  'global_fallback',
+  'host_fallback',
+  'direct_fallback',
+  'local_fallback',
+]);
+const MODEL_SOURCE_TEXT_LIMIT = 128;
+
+function narrowModelSourceText(value: unknown): string | undefined {
+  if (typeof value !== 'string' || value.length > MODEL_SOURCE_TEXT_LIMIT) return undefined;
+  if (/[\u0000-\u001f\u007f]/.test(value)) return undefined;
+  return value.trim();
+}
+
+function finiteModelSourceMs(value: unknown): number | undefined {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return undefined;
+  return Math.round(value);
+}
+
+/** D10：只保留固定字段并做枚举/长度/有限数字校验；不复制任何额外字段，防原文/key 泄漏。 */
+export function normalizeModelSource(value: unknown): ResultModelSource | undefined {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const item = value as Record<string, unknown>;
+  const requestedModel = narrowModelSourceText(item.requestedModel);
+  const actualModel = narrowModelSourceText(item.actualModel);
+  if (requestedModel === undefined || actualModel === undefined) return undefined;
+  if (typeof item.source !== 'string' || !MODEL_SOURCE_KINDS.has(item.source as ModelSourceKind)) return undefined;
+  const fallbackReason =
+    item.fallbackReason === null
+      ? null
+      : typeof item.fallbackReason === 'string' &&
+          MODEL_SOURCE_FALLBACKS.has(item.fallbackReason as ModelSourceFallbackReason)
+        ? (item.fallbackReason as ModelSourceFallbackReason)
+        : undefined;
+  if (fallbackReason === undefined) return undefined;
+  const durationMs = finiteModelSourceMs(item.durationMs);
+  const generationMs = finiteModelSourceMs(item.generationMs);
+  const fallbackMs = finiteModelSourceMs(item.fallbackMs);
+  if (durationMs === undefined || generationMs === undefined || fallbackMs === undefined) return undefined;
+  if (typeof item.strictSample !== 'boolean' || typeof item.verified !== 'boolean') return undefined;
+  return {
+    requestedModel,
+    actualModel,
+    source: item.source as ModelSourceKind,
+    fallbackReason,
+    durationMs,
+    generationMs,
+    fallbackMs,
+    strictSample: item.strictSample,
+    verified: item.verified,
+  };
 }
 
 /** 只接受非负有限数；旧记录/坏字段不生成 timings，避免诊断页被 NaN 污染。 */
@@ -489,6 +577,7 @@ function normalizeRecord(value: unknown): ResultRecord | null {
   const contentIssues = normalizeStoredContentIssues(item.contentIssues);
   const retained = normalizeStoredRetained(item.retained);
   const delta = normalizeRefineDelta(item.delta, item.text);
+  const modelSource = normalizeModelSource(item.modelSource);
   const record: ResultRecord = {
     id: item.id,
     at: typeof item.at === 'string' ? item.at : '',
@@ -526,6 +615,7 @@ function normalizeRecord(value: unknown): ResultRecord | null {
     ...(contentIssues ? { contentIssues } : {}),
     ...(retained ? { retained } : {}),
     ...(delta ? { delta } : {}),
+    ...(modelSource ? { modelSource } : {}),
   };
   if (isRewriteOutcome(item.outcome)) {
     record.outcome = item.outcome;
@@ -586,6 +676,7 @@ function toSummary(record: ResultRecord): ResultSummary {
     ...(record.outcome ? { outcome: record.outcome } : {}),
     ...(record.contentIssues ? { contentIssues: record.contentIssues } : {}),
     ...(record.delta ? { delta: record.delta } : {}),
+    ...(record.modelSource ? { modelSource: record.modelSource } : {}),
   };
 }
 
@@ -675,6 +766,7 @@ export function appendResult(dir: string, input: AppendResultInput): StoreWriteR
       : undefined;
     const retained = normalizeStoredRetained(input.retained);
     const delta = normalizeRefineDelta(input.delta, clipped.text);
+    const modelSource = normalizeModelSource(input.modelSource);
     const record: ResultRecord = {
       id: input.id,
       at: input.at ?? new Date().toISOString(),
@@ -711,6 +803,7 @@ export function appendResult(dir: string, input: AppendResultInput): StoreWriteR
       ...(contentIssues ? { contentIssues } : {}),
       ...(retained ? { retained } : {}),
       ...(delta ? { delta } : {}),
+      ...(modelSource ? { modelSource } : {}),
     };
     appendFileSync(resultsPath(dir), `${JSON.stringify(record)}\n`, 'utf8');
     if (existing.length + 1 > RESULTS_LIMIT) {
