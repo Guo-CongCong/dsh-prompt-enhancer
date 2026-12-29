@@ -521,6 +521,41 @@ function isClientCancelled(signal: AbortSignal | undefined): boolean {
   );
 }
 
+/** D09：路由内取消检查；外层 clientAbort.signal 只要 aborted 即取消（超时由内层 requestSignal 负责）。 */
+function throwIfRouteCancelled(signal: AbortSignal | undefined): void {
+  if (signal?.aborted || isClientCancelled(signal)) throw new CancelledError();
+}
+
+/**
+ * D09：等待共享在途 promise 时允许仅取消当前 waiter。
+ * abort 只 reject 本次等待（CancelledError），不会 abort/reject 原调用方共享的 promise。
+ */
+function waitForPromiseWithSignal<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.reject(new CancelledError());
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    let onAbort: () => void = () => undefined;
+    const cleanup = (): void => {
+      signal.removeEventListener('abort', onAbort);
+    };
+    const finish = (fn: () => void): void => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      fn();
+    };
+    onAbort = () => {
+      finish(() => reject(new CancelledError()));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => finish(() => resolve(value)),
+      (error) => finish(() => reject(error)),
+    );
+  });
+}
+
 /** 把 timeout / client abort 的 reason 传出来；不要只凭 AbortError 猜文案。 */
 function throwAbortReason(signal: AbortSignal | undefined): void {
   if (!signal?.aborted) return;
@@ -1813,6 +1848,7 @@ async function withChannelRetry<T>(args: {
 }): Promise<T> {
   let attemptNo = 0;
   while (true) {
+    throwIfRouteCancelled(args.signal);
     attemptNo += 1;
     const remaining = args.deadline - Date.now();
     if (remaining <= 0) throw new RetryBudgetError(retryBudgetMs(), attemptNo);
@@ -1820,7 +1856,7 @@ async function withChannelRetry<T>(args: {
     try {
       return await args.attempt(Math.min(REWRITE_TIMEOUT_MS, remaining));
     } catch (error) {
-      if (isClientCancelled(args.signal) || isCancelledError(error)) throw new CancelledError();
+      if (isClientCancelled(args.signal) || isCancelledError(error) || args.signal.aborted) throw new CancelledError();
       const detail = (error as Error)?.message ?? 'unknown';
       const code = failureCode(detail);
       if (!args.enabled || !isRetryableFailure(code, detail) || args.hasVisibleOutput() || attemptNo >= RETRY_MAX_ATTEMPTS) throw error;
@@ -1834,7 +1870,7 @@ async function withChannelRetry<T>(args: {
         max: RETRY_MAX_ATTEMPTS,
       });
       await sleepWithAbort(wait, args.signal);
-      if (isClientCancelled(args.signal)) throw new CancelledError();
+      throwIfRouteCancelled(args.signal);
       // 退避结束回到思考态；客户端据此停掉倒计时
       args.sink.phase('thinking');
     }
@@ -1869,6 +1905,7 @@ async function runRewriteChannels(args: {
   visibleStarted: boolean;
 }> {
   const { prepared, llm, config, channels, signal, sink, deadline, projectId } = args;
+  throwIfRouteCancelled(signal);
   const { messages, model, stage, sourceText, constraintText, classification } = prepared;
   const language = classification.language;
   const errors: string[] = [];
@@ -1963,7 +2000,7 @@ async function runRewriteChannels(args: {
     let firstFallbackReason: 'quota' | 'rate' | 'error' | undefined;
 
     for (let index = 0; index < candidates.length; index += 1) {
-      if (isClientCancelled(signal)) throw new CancelledError();
+      throwIfRouteCancelled(signal);
       if (deltasStarted) break;
       const modelName = candidates[index];
       const entry = findModelHealth(health, active.id, modelName, projectId);
@@ -2006,6 +2043,7 @@ async function runRewriteChannels(args: {
           onRetry,
           attempt: async (timeoutMs) => generate(modelName, timeoutMs, attemptMeta),
         });
+        throwIfRouteCancelled(signal);
         await recordModelHealth(active.id, modelName, 'ok', Date.now() - startedAt, undefined, projectId);
         poolAttempts.push({
           model: modelName,
@@ -2039,7 +2077,7 @@ async function runRewriteChannels(args: {
         };
         break;
       } catch (error) {
-        if (isClientCancelled(signal) || isCancelledError(error)) throw new CancelledError();
+        if (isClientCancelled(signal) || isCancelledError(error) || signal.aborted) throw new CancelledError();
         const detail = (error as Error)?.message ?? 'unknown';
         const code = failureCode(detail);
         const explanation = explainFailure(code, detail, language);
@@ -2118,7 +2156,7 @@ async function runRewriteChannels(args: {
       // 跨 provider 每个只取主模型 + 池首项，避免把一次兜底拖成全量巡检
       for (const modelName of modelCandidates(profile).slice(0, 2)) {
         if (poolAttempts.length >= MODEL_POOL_MAX_ATTEMPTS) break outer;
-        if (isClientCancelled(signal)) throw new CancelledError();
+        throwIfRouteCancelled(signal);
         if (deltasStarted || partialFailure !== undefined) break outer;
         if (Date.now() >= deadline - 1_000) break outer;
         const health = findModelHealth(readModelHealth(), profile.id, modelName, projectId);
@@ -2162,6 +2200,7 @@ async function runRewriteChannels(args: {
             signal,
             attemptMeta,
           );
+          throwIfRouteCancelled(signal);
           await recordModelHealth(profile.id, modelName, 'ok', Date.now() - startedAt, undefined, projectId);
           crossAttempts += 1;
           poolAttempts.push({
@@ -2198,7 +2237,7 @@ async function runRewriteChannels(args: {
           };
           break outer;
         } catch (error) {
-          if (isClientCancelled(signal) || isCancelledError(error)) throw new CancelledError();
+          if (isClientCancelled(signal) || isCancelledError(error) || signal.aborted) throw new CancelledError();
           crossAttempts += 1;
           const detail = (error as Error)?.message ?? 'unknown';
           const code = failureCode(detail);
@@ -2345,7 +2384,9 @@ async function runRewriteChannels(args: {
       }
     } else {
       for (const attempt of attempts) {
+        throwIfRouteCancelled(signal);
         outcome = await attempt();
+        throwIfRouteCancelled(signal);
         if (outcome !== undefined) break;
         if (Date.now() >= deadline) break;
       }
@@ -2354,15 +2395,14 @@ async function runRewriteChannels(args: {
 
   // 3.5) A3 opt-in 硬失败：已有配置、一次都没成功、也没出过字时，不再伪装成本地模板。
   // 没有 active 配置的首次使用不在此列，仍走 4) 的模板，保证空手也能用。
-  if (
-    config.values.fallbackPolicy === 'error' &&
+  if (config.values.fallbackPolicy === 'error' &&
     active !== null &&
     authorizedAttempts > 0 &&
     outcome === undefined &&
     !deltasStarted &&
     visibleText.trim().length === 0
   ) {
-    if (isClientCancelled(signal)) throw new CancelledError();
+    throwIfRouteCancelled(signal);
     const hardFailure = buildFailureReport(
       failureChannels.length > 0
         ? failureChannels
@@ -2381,7 +2421,7 @@ async function runRewriteChannels(args: {
 
   // 4) 兜底：本地场景模板，保证用户点了就有东西
   // 客户端已经断开时不能再走兜底：否则取消会变成一次模板生成并落盘。
-  if (isClientCancelled(signal)) throw new CancelledError();
+  throwIfRouteCancelled(signal);
   const local = localRewrite(sourceText, classification.intent, language, prepared.decision);
   const localText =
     stage === 'refine' && constraintText.trim().length > 0
@@ -2485,6 +2525,7 @@ async function compressRefineOutcome(args: {
   deadline: number;
 }): Promise<{ outcome: RewriteOutcome; compression?: AutoCompressResult }> {
   const { prepared, deps, channels, signal, deadline } = args;
+  throwIfRouteCancelled(signal);
   let before = args.outcome;
   const cap = parseCharCap(prepared.text);
   if (
@@ -2707,6 +2748,7 @@ async function compressRefineOutcome(args: {
   });
 
   const request = async (payload: { system: string; user: string }): Promise<string> => {
+    throwIfRouteCancelled(signal);
     const timeoutMs = Math.min(REWRITE_TIMEOUT_MS, Math.max(1_000, deadline - Date.now()));
     if (before.provider === 'profile') {
       const store = loadProviders();
@@ -2790,9 +2832,10 @@ async function compressRefineOutcome(args: {
   try {
     const candidate = await request(messages);
     calls = 1;
+    throwIfRouteCancelled(signal);
     first = evaluate(candidate);
   } catch (error) {
-    if (isClientCancelled(signal) || isCancelledError(error)) throw new CancelledError();
+    if (isClientCancelled(signal) || isCancelledError(error) || signal.aborted) throw new CancelledError();
     const code = String((error as Error)?.message ?? '');
     if (code === 'compress_channel_mismatch' || code === 'compress_channel_unavailable' || code === 'compress_no_model') {
       // 0.46 T2：压缩模型不可用（额度耗尽/通道切换/未配置）时，不能让超限正文原样放行。
@@ -2905,9 +2948,10 @@ async function compressRefineOutcome(args: {
   try {
     const candidate = await request(capFirstRepair);
     calls += 1;
+    throwIfRouteCancelled(signal);
     second = evaluate(candidate);
   } catch (error) {
-    if (isClientCancelled(signal) || isCancelledError(error)) throw new CancelledError();
+    if (isClientCancelled(signal) || isCancelledError(error) || signal.aborted) throw new CancelledError();
     return fail('cap_unreachable', calls, first.rejectDetail, first.anchorCoverage, first.criticalCoverage);
   }
   const settledSecond = settle(second, calls);
@@ -2979,6 +3023,8 @@ function finalizeRewrite(args: {
   cleanupEpochCurrent?: (epoch: number | undefined) => boolean;
 }): Record<string, unknown> {
   const { prepared, finalOutcome, failure, poolAttempts, retryEvents, compression, underMinFailure, version, started, signal } = args;
+  // D09：写盘前 finalize 再确认取消；取消后 results/history/audit/idempotency/cache/lastRewrite 均 0 新增。
+  throwIfRouteCancelled(signal);
   const retries = retryEvents?.length ?? 0;
   const retryCodes = [...new Set((retryEvents ?? []).map((event) => event.code))];
   const { stage, requestedTier, classification, scene, model } = prepared;
@@ -3523,6 +3569,7 @@ async function executeRewrite(args: {
 }): Promise<Record<string, unknown>> {
   const startPolicy = args.policy();
   if (!startPolicy.allowed) throw new AccessDeniedError(startPolicy.reason);
+  throwIfRouteCancelled(args.signal);
   const channels = startPolicy.channels;
   const prepared = prepareRewrite(args.body, args.deps.config);
   const preparedGuard = guardRewriteMessages(prepared, args.deps.config);
@@ -3561,6 +3608,7 @@ async function executeRewrite(args: {
         projectId: args.projectId,
       });
   if (args.generationCheck && !args.generationCheck()) return staleRewritePayload(prepared.stage, args.started, args.binding);
+  throwIfRouteCancelled(args.signal);
   const compressed = localRefine
     ? { outcome: run.finalOutcome, compression: undefined }
     : await compressRefineOutcome({
@@ -3572,6 +3620,7 @@ async function executeRewrite(args: {
         deadline,
       });
   let finalOutcome = compressed.outcome;
+  throwIfRouteCancelled(args.signal);
   let failure = run.failure;
   let poolAttempts = run.poolAttempts;
   let retryEvents = run.retryEvents;
@@ -3592,6 +3641,7 @@ async function executeRewrite(args: {
       try {
         // C03：重试追加约束后必须复检长度与敏感；不通过则不发起重试
         const retryPrepared = withUnderMinRetryConstraint(prepared, first.minChars);
+        throwIfRouteCancelled(args.signal);
         if (guardRewriteMessages(retryPrepared, args.deps.config).ok) {
           retryRun = await runRewriteChannels({
             prepared: retryPrepared,
@@ -3603,9 +3653,10 @@ async function executeRewrite(args: {
             deadline,
             projectId: args.projectId,
           });
+          throwIfRouteCancelled(args.signal);
         }
       } catch (error) {
-        if (isClientCancelled(args.signal) || isCancelledError(error)) throw new CancelledError();
+        if (isClientCancelled(args.signal) || isCancelledError(error) || args.signal.aborted) throw new CancelledError();
         retryRun = undefined;
       }
       if (retryRun) retryEvents = [...retryEvents, ...retryRun.retryEvents];
@@ -3643,6 +3694,7 @@ async function executeRewrite(args: {
     }
   }
   if (args.generationCheck && !args.generationCheck()) return staleRewritePayload(prepared.stage, args.started, args.binding);
+  throwIfRouteCancelled(args.signal);
   // C01：已进入的改写若运行中策略关闭/版本变化，丢弃结果：不落盘、不更新 lastRewrite
   const endPolicy = args.policy();
   if (!endPolicy.allowed || endPolicy.revision !== startPolicy.revision) {
@@ -5147,7 +5199,7 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
           if (existing.status === 'done' && existing.payload) {
             return { ...existing.payload, deduplicated: true };
           }
-          const reused = await existing.promise;
+          const reused = await waitForPromiseWithSignal(existing.promise, args.signal);
           return { ...reused, deduplicated: true };
         }
       }
@@ -5161,7 +5213,7 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
           (existingOperation.status === 'queued' || existingOperation.status === 'running') &&
           existingOperation.inflightPromise
         ) {
-          const attachedPayload = await existingOperation.inflightPromise;
+          const attachedPayload = await waitForPromiseWithSignal(existingOperation.inflightPromise, args.signal);
           return { ...attachedPayload, attached: true };
         }
       }
@@ -5298,7 +5350,7 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
           } catch (error) {
             if (entry) {
               entry.status =
-                error instanceof CancelledError || isCancelledError(error) || isClientCancelled(args.signal)
+                error instanceof CancelledError || isCancelledError(error) || isClientCancelled(args.signal) || args.signal.aborted
                   ? 'cancelled'
                   : 'failed';
               entry.resultAvailable = false;

@@ -69,7 +69,8 @@ export type ReasonCode =
   | 'sensitive_blocked'
   | 'invalid_field'
   | 'field_too_long'
-  | 'composed_too_long';
+  | 'composed_too_long'
+  | 'cancelled';
 
 /** 意图类型 */
 export type IntentKind =
@@ -236,6 +237,8 @@ export interface EnhanceResult {
   source: EngineSource;
   durationMs: number;
   reasonCode?: ReasonCode;
+  /** D09：本次请求被取消（不得冒充成功/预览，也不得落盘） */
+  cancelled?: boolean;
   /** 本轮尝试云增强的次数；0 表示未走云 */
   cloudAttempts?: number;
   /** 云候选未通过的原因（仅内部诊断，不进审计） */
@@ -486,6 +489,8 @@ export interface SubmitInput {
   /** 用户是否已确认把结构化上下文标签用于增强（P3 的确认机制） */
   contextApproved?: boolean;
   tier?: Tier;
+  /** D09：可选外部取消信号；缺省行为与旧调用完全一致 */
+  signal?: AbortSignal;
 }
 
 export interface SubmitOutcome {

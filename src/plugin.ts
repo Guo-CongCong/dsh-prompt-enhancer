@@ -184,6 +184,22 @@ function withOutcome(result: EnhanceResult, outcome: RewriteOutcome): EnhanceRes
   return { ...result, outcome, contentIssues: result.contentIssues ?? [] };
 }
 
+function isCancellationLikeError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const value = error as { name?: unknown; code?: unknown; message?: unknown };
+  const name = typeof value.name === 'string' ? value.name : '';
+  const code = typeof value.code === 'string' ? value.code : '';
+  const message = typeof value.message === 'string' ? value.message : '';
+  return (
+    name === 'AbortError' ||
+    name === 'CancelledError' ||
+    code === 'ABORT_ERR' ||
+    code === 'CLIENT_CANCELLED' ||
+    code === 'CANCELLED' ||
+    /\b(?:abort|aborted|cancel|cancelled|canceled)\b|取消/i.test(message)
+  );
+}
+
 export class PromptEnhancerRuntime {
   readonly ctx: HostContext;
   readonly config: ResolvedConfig;
@@ -572,6 +588,52 @@ export class PromptEnhancerRuntime {
   async submit(input: SubmitInput): Promise<SubmitOutcome> {
     const text = typeof input.text === 'string' ? input.text : '';
     const tier = input.tier ?? this.activeTier;
+
+    /** D09：取消 early-return 口径：保留实际 cloudAttempts/source，不冒充成功，也不产生任何持久化痕迹。 */
+    const cancelledOutcome = (base?: EnhanceResult): SubmitOutcome => {
+      const sourceKind: 'none' | 'local' | 'cloud' =
+        base?.source === 'cloud' ? 'cloud' : base?.source === 'local' ? 'local' : 'none';
+      const provider = sourceKind === 'cloud' ? 'host-llm' : sourceKind === 'local' ? 'local-template' : '';
+      const cancelledBase: EnhanceResult = {
+        status: 'failed',
+        appliedTier: tier,
+        changes: [],
+        placeholders: [],
+        guard: { ...NEUTRAL_GUARD, passed: false, pasteSafe: false },
+        source: base?.source ?? 'none',
+        durationMs: base?.durationMs ?? 0,
+        reasonCode: 'cancelled',
+        cancelled: true,
+        cloudAttempts: base?.cloudAttempts ?? 0,
+        ...(base?.cloudFailure ? { cloudFailure: [...base.cloudFailure] } : {}),
+        ...(base?.route ? { route: base.route } : {}),
+      };
+      const result = withOutcome(
+        cancelledBase,
+        pluginOutcome({
+          terminal: 'cancelled',
+          content: 'fail',
+          contentBasis: 'guard',
+          change: 'unverified',
+          retentionStatus: 'not_attempted',
+          retentionReason: 'cancelled',
+          source: { kind: sourceKind, provider, model: '', fallback: base?.outcome?.source.fallback === true },
+          reasonCode: 'cancelled',
+        }),
+      );
+      return { text, result, applied: false };
+    };
+    const isResultCancelled = (value: EnhanceResult | undefined): boolean =>
+      Boolean(
+        input.signal?.aborted === true ||
+          value?.cancelled === true ||
+          value?.outcome?.generation.terminal === 'cancelled' ||
+          value?.reasonCode === 'cancelled',
+      );
+
+    // 已取消的 signal 不得触碰会话/策略/幂等/模型/审计/快照；直接返回原 text。
+    if (input.signal?.aborted === true) return cancelledOutcome();
+
     const sessionId = input.sessionId || 'unknown-session';
     const turnId = input.turnId || `auto-${++this.turnCounter}`;
     const requestCleanupEpoch = this.cleanupEpoch;
@@ -581,6 +643,7 @@ export class PromptEnhancerRuntime {
     const shouldApply =
       input.apply ??
       (this.config.values.interactionMode === 'auto' || (!modeExplicit && !this.canPreview()));
+    const previousLastSessionId = this.lastSessionId;
     this.lastSessionId = sessionId;
     const startPolicy = this.effectivePolicy();
     // C07：无痕会话；persistence.enabled=false 同时停用 store/preview/idempotency/缓存
@@ -745,6 +808,7 @@ export class PromptEnhancerRuntime {
       return { text, result: skippedResult, applied: false };
     };
 
+    let lastPipelineResult: EnhanceResult | undefined;
     try {
       if (!startPolicy.allowed) return deniedOutcome(startPolicy);
       const inputGuard = validateSubmitInput(input, this.config);
@@ -801,7 +865,16 @@ export class PromptEnhancerRuntime {
         },
         cache: new CleanupEpochDraftCache(this.cache, () => this.cleanupEpoch, requestCleanupEpoch),
         deepAvailable: Boolean(resolveService<SystemPromptService>(this.ctx, 'systemPrompt')),
+        signal: input.signal,
       });
+      lastPipelineResult = result;
+
+      // D09 / A-79：runPipeline 返回后、adjustOutcome/lastResult/afterResult/idem 之前先判断取消，
+      // 命中即 early-return，保持原 text，且不写 audit/SessionStore/sessions/idempotency/cache。
+      if (isResultCancelled(result)) {
+        this.lastSessionId = previousLastSessionId;
+        return cancelledOutcome(result);
+      }
 
       // C01：已进入流水线的结果若策略关闭/版本变化，整份丢弃，不落正文/快照/idempotency
       const afterPolicy = this.effectivePolicy();
@@ -904,7 +977,12 @@ export class PromptEnhancerRuntime {
       else this.lastResultValue = undefined;
       this.afterResult(request, result);
       return { text, result, applied: false };
-    } catch {
+    } catch (error) {
+      // D09：catch 分支同样先判断取消，禁止把取消落到既有失败留痕/internal_error。
+      if (Boolean(input.signal?.aborted) || isResultCancelled(lastPipelineResult) || isCancellationLikeError(error)) {
+        this.lastSessionId = previousLastSessionId;
+        return cancelledOutcome(lastPipelineResult);
+      }
       const staleCatch = !epochCurrent();
       const retentionReason = staleCatch
         ? 'cleanup_stale'

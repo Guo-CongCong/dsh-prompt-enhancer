@@ -628,6 +628,10 @@ window.__ModuleLoader__.load({
       partialHint: '内容可能不完整',
       cancelledPartial: '已取消（部分内容）',
       cancelPartialKept: '已取消，保留已生成的部分内容（不写入记录）',
+      incompleteDraft: '未完成草稿（不可作为合格新稿）',
+      incompleteDraftConnection: '连接中断，已保留未完成草稿（不写入记录）',
+      connectionInterrupted: '连接中断',
+      discardIncomplete: '丢弃半成品',
       models: '配置',
       providersTitle: '模型配置',
       providersHint: '模型改写优先用「当前使用」的配置；没有配置时回退内置通道或本地模板。',
@@ -1151,6 +1155,10 @@ window.__ModuleLoader__.load({
       partialHint: 'Content may be incomplete',
       cancelledPartial: 'Cancelled (partial)',
       cancelPartialKept: 'Cancelled — the partial result is kept and not saved to history',
+      incompleteDraft: 'Incomplete draft (not a valid new prompt)',
+      incompleteDraftConnection: 'Connection lost — incomplete draft kept, not saved to history',
+      connectionInterrupted: 'Connection lost',
+      discardIncomplete: 'Discard draft',
       models: 'Configuration',
       providersTitle: 'Model configuration',
       providersHint: 'Model rewrite prefers the active profile; without one it falls back to the built-in channel or the local template.',
@@ -4899,6 +4907,39 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
       return isValidClientOutcome(outcome) ? outcome : legacyClientOutcome(source);
     }
 
+    /**
+     * D09：流式已收到至少一个 delta 后取消/断流时的半成品草稿。
+     * 只存在于当前窗口内存；带 incomplete/partial 标记与不合格 outcome，绝不当完整稿落盘。
+     */
+    function buildIncompleteDraft(input) {
+      const source = input && typeof input === 'object' ? input : {};
+      const reason = source.reason === 'connection_lost' ? 'connection_lost' : 'user_cancel';
+      const cancelled = reason === 'user_cancel';
+      const code = cancelled ? 'cancelled' : 'stream_interrupted';
+      const at = Number.isFinite(Number(source.at)) ? Number(source.at) : Date.now();
+      const durationMs = Math.max(0, Math.round(Number(source.durationMs) || 0));
+      return {
+        at,
+        durationMs,
+        text: typeof source.text === 'string' ? source.text : '',
+        incomplete: true,
+        partial: true,
+        requestId: typeof source.requestId === 'string' ? source.requestId : '',
+        draftVersionId: typeof source.draftVersionId === 'string' ? source.draftVersionId : '',
+        reason,
+        outcome: {
+          schemaVersion: 1,
+          verified: true,
+          generation: { terminal: cancelled ? 'cancelled' : 'failed', reasonCode: code },
+          content: { verdict: 'fail', basis: 'guard' },
+          change: { verdict: 'unverified' },
+          retention: { status: 'not_attempted', reason: 'not_stored' },
+          source: { kind: 'none', provider: '', model: '', fallback: false },
+          reason: { code },
+        },
+      };
+    }
+
     const CONTENT_ISSUE_CODES = [
       'length_overflow',
       'trim_complete_failed',
@@ -6728,6 +6769,9 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           setRewriteAt(0);
           setRewriteError('');
           setRewriteDraft('');
+          setStreamCancel(null);
+          setStreamText('');
+          streamTextRef.current = '';
           setRefineDraft('');
           setRefineSource('');
           setEditingRewrite(false);
@@ -6759,6 +6803,9 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           setEditing(null);
           setEditingRewrite(false);
           setRewriteDraft('');
+          setStreamCancel(null);
+          setStreamText('');
+          streamTextRef.current = '';
           setLeaveGuard(null);
           setRestoreCandidate(null);
           const trigger = dockRef.current && dockRef.current.querySelector('.pe-dock-main');
@@ -7038,9 +7085,34 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
             throw staleResultError();
           }
           setStreamPhase('thinking');
+          let sawDelta = false;
           while (true) {
-            const event = await reader.next(0);
-            if (!event) throw new Error(t('failed'));
+            let event;
+            try {
+              event = await reader.next(0);
+            } catch (cause) {
+              if (cause && cause.name === 'AbortError') throw cause;
+              if (sawDelta && streamTextRef.current.length > 0) {
+                reader.cancel();
+                throw Object.assign(new Error('stream_interrupted'), {
+                  name: 'StreamConnectionError',
+                  generationSent: true,
+                  partialReceived: true,
+                });
+              }
+              throw cause;
+            }
+            if (!event) {
+              if (sawDelta && streamTextRef.current.length > 0) {
+                reader.cancel();
+                throw Object.assign(new Error('stream_interrupted'), {
+                  name: 'StreamConnectionError',
+                  generationSent: true,
+                  partialReceived: true,
+                });
+              }
+              throw new Error(t('failed'));
+            }
             if (!requestStillActive()) {
               reader.cancel();
               throw staleResultError();
@@ -7061,6 +7133,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
             } else if (event.type === 'delta') {
               const piece = typeof event.text === 'string' ? event.text : '';
               if (piece.length > 0) {
+                sawDelta = true;
                 streamTextRef.current += piece;
                 setStreamText(streamTextRef.current);
               }
@@ -7444,7 +7517,14 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                   cause.name === 'StreamUnavailable' ||
                   cause.name === 'StreamConnectionError' ||
                   cause.name === 'PlainConnectionError');
-              if (!cancelRequestedRef.current && uncertain) {
+              const partialInterrupted = Boolean(
+                useStreaming &&
+                  streamTextRef.current.length > 0 &&
+                  cause &&
+                  cause.name === 'StreamConnectionError' &&
+                  cause.partialReceived === true,
+              );
+              if (!cancelRequestedRef.current && uncertain && !partialInterrupted) {
                 // D06：不 abort、不自动回退/重发；先查同一 operationId 状态，再按分支复用或报状态不明。
                 setStreamPhase('');
                 const resolved = await resolveUncertainOperation(
@@ -7486,15 +7566,51 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
               }
               return;
             }
+            // D09：流式已收到至少一个 delta 后连接中断：半成品只能留在当前窗口内存区，按未完成草稿处理。
+            const partialInterrupted = Boolean(
+              useStreaming &&
+                streamTextRef.current.length > 0 &&
+                cause &&
+                cause.name === 'StreamConnectionError' &&
+                cause.partialReceived === true,
+            );
+            if (partialInterrupted) {
+              const partial = streamTextRef.current;
+              const durationMs = Math.max(0, Date.now() - startedAt);
+              setRewriteCancel(null);
+              setStreamCancel(
+                buildIncompleteDraft({
+                  at: Date.now(),
+                  durationMs,
+                  text: partial,
+                  requestId,
+                  draftVersionId,
+                  reason: 'connection_lost',
+                }),
+              );
+              setRewriteError('');
+              return;
+            }
             // 主动取消不是错误：保留已出的增量文本，不弹红字；不落盘由 host 保证。
             if ((cause && cause.name === 'AbortError') || /abort/i.test(message)) {
               if (cancelRequestedRef.current) {
                 const partial = streamTextRef.current;
                 const durationMs = Math.max(0, Date.now() - startedAt);
-                if (partial.length > 0) {
-                  setStreamCancel({ at: Date.now(), durationMs, text: partial });
+                if (useStreaming && partial.length > 0) {
+                  // D09：仅流式收到过 delta 时保留半成品；独立内存区，不写 versions/localStorage/results/history。
+                  setStreamCancel(
+                    buildIncompleteDraft({
+                      at: Date.now(),
+                      durationMs,
+                      text: partial,
+                      requestId,
+                      draftVersionId,
+                      reason: 'user_cancel',
+                    }),
+                  );
                   setRewriteCancel(null);
                 } else {
+                  // 非流式取消或首段前取消：保留上一份完整稿，不伪造半成品草稿。
                   setRewriteCancel({ at: Date.now(), durationMs });
                 }
               }
@@ -11650,19 +11766,68 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                   );
                 }
               } else if (streamCancel) {
-                // 取消时已有增量：残稿留在当前面板，但不写记录、不产生 error 条
-                body.push(cancelNotice(true));
+                // 取消/断流时已有增量：半成品只留在当前窗口内存，不写记录、不产生 error 条。
+                const partialInterruptedUi = streamCancel.reason === 'connection_lost';
+                if (partialInterruptedUi) {
+                  body.push(
+                    h(
+                      'div',
+                      {
+                        className: 'pe-note is-cancelled is-incomplete',
+                        key: 'rewrite-incomplete-notice',
+                        'data-pe-incomplete-notice': 'true',
+                        role: 'status',
+                        'aria-live': 'polite',
+                      },
+                      h(
+                        'div',
+                        { className: 'pe-hrow' },
+                        h('span', null, t('connectionInterrupted')),
+                        h('span', { className: 'pe-spacer' }),
+                        h('span', { className: 'pe-hint' }, t('incompleteDraftConnection')),
+                      ),
+                    ),
+                  );
+                } else {
+                  body.push(cancelNotice(true));
+                }
                 body.push(
                   h(
                     'div',
-                    { className: 'pe-card pe-partial', key: 'rewrite-partial', 'data-pe-partial': 'true' },
+                    {
+                      className: 'pe-card pe-partial',
+                      key: 'rewrite-partial',
+                      'data-pe-partial': 'true',
+                      'data-pe-incomplete': 'true',
+                      'data-pe-incomplete-reason': partialInterruptedUi ? 'connection_lost' : 'user_cancel',
+                    },
                     h(
                       'div',
                       { className: 'pe-card-head' },
-                      h('span', { className: 'pe-card-title' }, t('resultTitle')),
-                      h('span', { className: 'pe-lasttag' }, t('cancelledPartial')),
+                      h('span', { className: 'pe-card-title' }, t('incompleteDraft')),
+                      h(
+                        'span',
+                        { className: 'pe-lasttag', 'data-pe-incomplete-tag': 'true' },
+                        partialInterruptedUi ? t('connectionInterrupted') : t('cancelledPartial'),
+                      ),
+                      h('span', { className: 'pe-spacer' }),
+                      h(
+                        'button',
+                        {
+                          type: 'button',
+                          className: 'pe-btn pe-btn-ghost pe-btn-xs',
+                          'data-pe-action': 'discard-incomplete',
+                          onClick: () => {
+                            setStreamCancel(null);
+                            setStreamText('');
+                            streamTextRef.current = '';
+                            setRewriteError('');
+                          },
+                        },
+                        t('discardIncomplete'),
+                      ),
                     ),
-                    h('div', { className: 'pe-rich pe-stream-body' }, streamCancel.text),
+                    h('div', { className: 'pe-rich pe-stream-body', 'data-pe-incomplete-text': 'true' }, streamCancel.text),
                   ),
                 );
               } else if (rewrite) {
@@ -12314,7 +12479,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         } else if (viewState === 'busy') {
           footNote = streamPhase === 'thinking' ? t('thinking') : t('footBusy');
         } else if (streamCancel) {
-          footNote = t('cancelPartialKept');
+          footNote = streamCancel.reason === 'connection_lost' ? t('incompleteDraftConnection') : t('cancelPartialKept');
         } else if (rewriteCancel && stageTwoPending) {
           footNote = t('cancelKeptLast');
         } else if (rewriteCancel) {
@@ -12859,6 +13024,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         cleanupLayerLabel,
         normalizeRewritePayload,
         resolveClientOutcome,
+        buildIncompleteDraft,
         isValidClientOutcome,
         legacyClientOutcome,
         outcomeStatusView,
