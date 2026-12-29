@@ -21,6 +21,26 @@ export type FailurePrimary =
   | 'no_config'
   | 'unknown';
 
+/** D08：面向重试/切换决策的七类失败；与面向展示的 FailurePrimary 分开。 */
+export type FailureClass =
+  | 'auth'
+  | 'quota'
+  | 'rate_limit'
+  | 'transient'
+  | 'unreachable'
+  | 'ambiguous'
+  | 'config';
+
+export interface RetryDisposition {
+  class: FailureClass;
+  /** 同候选是否允许限次退避重试（最多 3 次总尝试） */
+  retrySameCandidate: boolean;
+  /** 是否允许在 C04 授权范围内继续切下一模型/配置/通道 */
+  allowFallbackSwitch: boolean;
+  /** 同候选的最大总尝试次数 */
+  maxAttempts: number;
+}
+
 export interface FailureExplanation {
   primary: FailurePrimary;
   label: string;
@@ -55,6 +75,8 @@ export interface FailureAttempt {
 
 export interface FailureReport {
   primary: FailurePrimary;
+  /** D08：重试/切换分类，与 buildFailureReport 选出的主因同口径 */
+  class?: FailureClass;
   channels: FailureChannel[];
   hint: string;
   /** 同一 provider 的模型池全部失败时为 true */
@@ -196,6 +218,121 @@ export function isRetryableFailureCode(code: string, detail = ''): boolean {
   return code === 'HTTP_429' || /^HTTP_5\d\d$/.test(code);
 }
 
+/**
+ * D08：按机器码/错误详情给出七类失败。
+ *
+ * 只看协议码与错误语义，不读 key、不依赖响应正文落盘：调用方只传已经提炼的
+ * failureCode + 错误详情（可能含短响应片段），落盘字段只使用这里返回的枚举。
+ */
+export function classifyFailure(code: string, detail = ''): FailureClass {
+  const rawCode = String(code || '').trim();
+  const codeUpper = rawCode.toUpperCase();
+  const rawDetail = String(detail || '').trim();
+  const raw = `${rawCode} ${rawDetail}`.trim();
+
+  // config：确定性配置/请求形态问题（404、模型不存在、非 API 端点、无 key、无候选等）。
+  if (
+    /^(?:HTTP_404|MODEL_NOT_FOUND|MODEL_NOT_OPEN|NOT_API_ENDPOINT|NO_KEY|NO_ACTIVE|NO_MODEL|NO_CHANNEL|NO_HOST_LLM|NO_HOST_LLM_ENDPOINT|NO_PROVIDER|NO_STREAM_METHOD|MISSING_CREDENTIAL|HTTP_400|INVALID_MESSAGE|INVALID_REQUEST_FORMAT|BAD_REQUEST|UNSUPPORTED|UNSUPPORTED_PARAMETER)$/.test(
+      codeUpper,
+    ) ||
+    /^NO_[A-Z0-9_]+$/.test(codeUpper) ||
+    /\b(?:MISSING_CREDENTIAL|INVALID_MESSAGE|INVALID_REQUEST_FORMAT|BAD_REQUEST|UNSUPPORTED(?:_PARAMETER)?|NO_KEY|NO_ACTIVE)\b/i.test(
+      rawDetail,
+    ) ||
+    /NOT_API_ENDPOINT|not_api_endpoint|<!doctype\s+html|<html[\s>]|content-type\s*:\s*text\/html/i.test(raw) ||
+    /\bMODEL_NOT_FOUND\b|\bMODEL_NOT_OPEN\b|model[_\s-]?not[_\s-]?found|Model Not Exist|model.*does not exist|模型不存在|模型未开通/i.test(
+      raw,
+    ) ||
+    /未配置\s*API\s*key|未配置\s*key|未启用模型配置|没有可尝试的候选/i.test(raw)
+  ) {
+    return 'config';
+  }
+
+  // auth：401/403、AUTH_401、无效 key、鉴权失败；也包括宿主账号凭据未开放。
+  if (
+    /\b(?:HTTP_401|AUTH_401|HTTP_403|AUTH|AUTH_FAILED|AUTHENTICATION(?:_FAILED)?|UNAUTHORIZED|FORBIDDEN|INVALID_API_KEY)\b/.test(
+      codeUpper,
+    ) ||
+    /\b(?:HTTP_401|AUTH_401|HTTP_403)\b/i.test(rawDetail) ||
+    /\bAUTH(?:_FAILED)?\b|\bAUTHENTICATION(?:_FAILED)?\b|invalid\s+(?:api\s*)?key|invalid_api_key|unauthorized|forbidden|auth\s*failed|鉴权失败|鉴权|认证失败|密钥无效|api\s*key\s*(?:无效|错误)/i.test(
+      rawDetail,
+    )
+  ) {
+    return 'auth';
+  }
+
+  // quota：额度上限/余额不足优先于 429 限流（429 也可能带额度停用文案）。
+  if (
+    /\b(?:QUOTA_EXCEEDED|HTTP_402|BALANCE_402|INSUFFICIENT_BALANCE|INSUFFICIENT_QUOTA|SETLIMITEXCEEDED|SAFE_EXPERIENCEMODE)\b/.test(
+      codeUpper,
+    ) ||
+    /\b(?:QUOTA_EXCEEDED|HTTP_402|BALANCE_402|SETLIMITEXCEEDED|SAFE_EXPERIENCEMODE)\b/i.test(rawDetail) ||
+    /402|insufficient.*(?:balance|quota|credit)|balance.*(?:low|empty|insufficient)|余额不足|额度不足|欠费|quota\s*(?:exceeded|exhausted|limit)|usage\s*limit|额度上限|用量上限|配额.*(?:上限|用尽|耗尽)/i.test(
+      raw,
+    )
+  ) {
+    return 'quota';
+  }
+
+  // rate_limit：普通 429 限流（非额度上限）。
+  if (
+    /\b(?:HTTP_429|RATE_429|RATE_LIMIT|TOO_MANY_REQUESTS)\b/.test(codeUpper) ||
+    /\b(?:HTTP_429|RATE_429)\b/i.test(rawDetail) ||
+    /429|rate\s*limit|too\s+many\s+requests|限流|请求过于频繁/i.test(raw)
+  ) {
+    return 'rate_limit';
+  }
+
+  // unreachable：明确未建立连接的 DNS/连接拒绝；与传输层抖动分开。
+  if (
+    /\b(?:ENOTFOUND|EAI_AGAIN|ECONNREFUSED)\b|connect(?:ion)?\s+refused|getaddrinfo|name or service not known|temporary failure in name resolution|dns\s*(?:lookup|failure|error|failed)?|无法解析域名|DNS\s*失败/i.test(
+      raw,
+    )
+  ) {
+    return 'unreachable';
+  }
+
+  // transient：HTTP 5xx 与 NETWORK 中的传输层抖动（A-82 兼容口径：仍需同候选限次重试）。
+  if (
+    /^HTTP_5\d\d$/.test(codeUpper) ||
+    /\b(?:SERVER_ERROR|INTERNAL_SERVER_ERROR|SERVICE_UNAVAILABLE|BAD_GATEWAY|GATEWAY_TIMEOUT|OVERLOADED)\b/i.test(
+      raw,
+    ) ||
+    /\b(?:NETWORK|TIMEOUT|REWRITE_TIMEOUT|ECONNRESET|ECONNABORTED|EPIPE|UND_ERR_[A-Z_]+)\b|terminated|other side closed|socket hang\s*up|premature close|连接重置|网络异常|传输中断/i.test(
+      raw,
+    ) ||
+    codeUpper === 'TIMEOUT' ||
+    codeUpper === 'REWRITE_TIMEOUT'
+  ) {
+    return 'transient';
+  }
+
+  // ambiguous：无网络特征的 UNKNOWN、JSON/响应解析/格式错误；不得自动重试或换通道。
+  return 'ambiguous';
+}
+
+/**
+ * 统一的重试/切换决策：
+ * - 仅 rate_limit / transient / unreachable 允许同候选最多 3 次总尝试；
+ * - ambiguous 禁止自动切下一模型/provider/通道；
+ * - 其余（auth/quota/config）不重试同候选，但切换仍由各通道的 C04 许可清单约束。
+ */
+export function retryDisposition(code: string, detail = ''): RetryDisposition {
+  const failureClass = classifyFailure(code, detail);
+  const codeUpper = String(code || '').trim().toUpperCase();
+  const retrySameCandidate =
+    (failureClass === 'rate_limit' || failureClass === 'transient' || failureClass === 'unreachable') &&
+    // D07：预算/调用超时走既有 TIMEOUT 收口，不在通道层重复撞 90s。
+    codeUpper !== 'TIMEOUT' &&
+    codeUpper !== 'REWRITE_TIMEOUT';
+  return {
+    class: failureClass,
+    retrySameCandidate,
+    allowFallbackSwitch: failureClass !== 'ambiguous',
+    maxAttempts: retrySameCandidate ? 3 : 1,
+  };
+}
+
 /** 当前通道顺序里的主因：有额度上限先归额度，否则第一个非网络错误。 */
 export function buildFailureReport(
   channels: FailureChannel[],
@@ -206,8 +343,12 @@ export function buildFailureReport(
   if (usable.length === 0) {
     if (channels.length === 0) return undefined;
     const primary: FailurePrimary = 'unknown';
+    const source = channels.find((channel) => channel.code === 'NO_ACTIVE') ?? channels[0];
+    const sourceCode = failureCode(source.code, source.code);
+    const failureClass = classifyFailure(sourceCode, source.detail ?? '');
     return {
       primary,
+      class: failureClass,
       channels,
       hint: bilingual(primary, language).label,
       ...(extras?.poolExhausted ? { poolExhausted: true } : {}),
@@ -224,9 +365,11 @@ export function buildFailureReport(
     return explainFailure(code, channel.detail ?? '', language).primary !== 'network';
   });
   const picked = firstQuota ?? firstNonNetwork ?? usable[0];
+  const pickedCode = failureCode(picked.code, picked.code);
   const explanation = explainFailure(picked.code, picked.detail ?? '', language);
   return {
     primary: explanation.primary,
+    class: classifyFailure(pickedCode, picked.detail ?? ''),
     channels,
     hint: explanation.label,
     ...(extras?.poolExhausted ? { poolExhausted: true } : {}),

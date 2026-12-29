@@ -13,6 +13,7 @@ import {
 import type { ResolvedConfig } from '../types.js';
 import type { ClassifyResult, TaskDecision } from './classify.js';
 import { selectTier } from './classify.js';
+import { classifyFailure, failureCode, retryDisposition } from './failure-text.js';
 import { guardPrompt, type GuardInput } from './guard.js';
 import { preprocess, type PreprocessResult } from './preprocess.js';
 import { modelForRoute, resolveRoute } from './route.js';
@@ -462,13 +463,24 @@ export async function runPipeline(request: EnhanceRequest, deps: PipelineDeps): 
             if (!attemptController.signal.aborted) attemptController.abort(new Error('cloud_budget_timeout'));
           }, cloudBudget);
           try {
-            const cloud = await withTimeout(
+            // D08：把 engine.cloud 的异步拒绝从 withTimeout 的“超时兜底”里区分出来，
+            // 才能真正进入 catch 按 classifyFailure/retryDisposition 分类；真超时仍走 timedOut。
+            let cloudThrew = false;
+            let thrownByCloud: unknown;
+            const trackedCloud = Promise.resolve(
               deps.engine.cloud!(
                 { request, preprocessed: pre, classification, decision: classification.decision, route },
                 draft,
                 attemptController.signal,
                 attempt,
               ),
+            ).catch((error: unknown) => {
+              cloudThrew = true;
+              thrownByCloud = error;
+              return null as never;
+            });
+            const cloud = await withTimeout(
+              trackedCloud,
               cloudBudget,
               () => null,
               externalSignal,
@@ -476,6 +488,7 @@ export async function runPipeline(request: EnhanceRequest, deps: PipelineDeps): 
             );
             // 取消优先于超时/空结果/守卫：不进入下一 attempt，不重试，不写 cache。
             if (cloud.aborted || isCancelledSignal()) return cancelledResult();
+            if (cloudThrew) throw thrownByCloud;
             if (cloud.timedOut) {
               attemptController.abort();
               cloudFailure = ['timeout'];
@@ -507,7 +520,45 @@ export async function runPipeline(request: EnhanceRequest, deps: PipelineDeps): 
               break;
             }
             if (isCancellationLikeError(error)) return cancelledResult();
-            // 本次云端失败，允许重试；重试仍失败则保留本地结果
+            // D08：pipeline 与路由共用 classifyFailure/retryDisposition；不写 model-health：
+            // EnhanceEngine.cloud 没有稳定 provider/model 身份，禁止伪造冷却 key，冷却复用由路由承担。
+            const err = error as { message?: unknown; code?: unknown; cause?: unknown; status?: unknown } | undefined;
+            const maybeCause = err?.cause as { code?: unknown; message?: unknown } | undefined;
+            let detail =
+              typeof err?.message === 'string' && err.message.length > 0 ? err.message : String(error);
+            if (/^[45]\d\d$/.test(detail.trim())) detail = `HTTP_${detail.trim()}`;
+            const networkCode = [maybeCause?.code, maybeCause?.message, err?.code].find(
+              (value): value is string =>
+                typeof value === 'string' &&
+                /^(?:ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ECONNABORTED|EPIPE|UND_ERR_[A-Z_]+)$/i.test(value),
+            );
+            if (networkCode && !detail.includes(networkCode)) detail += ` | ${networkCode}`;
+            const status = typeof err?.status === 'number' ? err.status : Number(err?.status);
+            if (Number.isFinite(status) && status >= 400 && status <= 599 && !new RegExp(`HTTP_?${status}\\b`, 'i').test(detail)) {
+              detail += ` HTTP_${status}`;
+            }
+            if (
+              typeof err?.code === 'string' &&
+              /^[A-Z][A-Z0-9_]{2,}$/.test(err.code) &&
+              !detail.includes(err.code)
+            ) {
+              detail += ` | ${err.code}`;
+            }
+            const code = failureCode(detail);
+            const failureClass = classifyFailure(code, detail);
+            const disposition = retryDisposition(code, detail);
+            // auth/quota/config/ambiguous 立即停止；rate_limit/transient/unreachable 在既有上限内重试。
+            if (
+              failureClass === 'auth' ||
+              failureClass === 'quota' ||
+              failureClass === 'config' ||
+              failureClass === 'ambiguous' ||
+              !disposition.retrySameCandidate
+            ) {
+              cloudFailure = ['engine_error'];
+              break;
+            }
+            // 本次云端失败，允许在 maxAttempts 内重试；重试仍失败则保留本地结果
             cloudFailure = ['engine_error'];
           } finally {
             budgetTimer.cancel();

@@ -94,9 +94,10 @@ import {
 } from '../eval/refine.js';
 import {
   buildFailureReport,
+  classifyFailure,
   explainFailure,
   failureCode,
-  isRetryableFailureCode,
+  retryDisposition,
   type FailureChannel,
   type FailureAttempt,
   type FailurePrimary,
@@ -722,14 +723,6 @@ function retryBackoffMs(code: string): number {
   return code === 'HTTP_429' ? 30_000 : 2_000;
 }
 
-/**
- * 退避前再看一眼语义：429 也可能是额度上限/账号余额停用，不是限流。
- * 这类错误重试只会白等，必须立即降级；纯 rate limit 仍按 30s 退避。
- */
-function isRetryableFailure(code: string, detail = ''): boolean {
-  return isRetryableFailureCode(code, detail);
-}
-
 /** 可被取消打断的等待；退避期间点取消必须立刻停，而不是等满 30s */
 function sleepWithAbort(ms: number, signal: AbortSignal, schedule: Schedule = realSchedule): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -1112,8 +1105,43 @@ async function recordModelHealth(
   );
 }
 
-/** 额度只冷却当前模型；限流/超时短冷却；鉴权、模型不存在、400 这类确定性错误长冷却 */
-function healthStatusFor(primary: FailurePrimary): Exclude<ModelHealthStatus, 'ok'> {
+/**
+ * D08：只保留错误消息与网络 errno/cause 机器码，不把响应正文或 key 带进决策；
+ * 兼容旧测试里错误只保留 message 的形态（如 TypeError('terminated')）。
+ */
+function failureDetail(error: unknown, fallback = 'unknown'): string {
+  const err = error as { message?: unknown; cause?: unknown; code?: unknown } | undefined;
+  const base =
+    typeof err?.message === 'string' && err.message.length > 0
+      ? err.message
+      : error === undefined || error === null
+        ? fallback
+        : String(error);
+  const maybeCause = err?.cause as { code?: unknown; message?: unknown } | undefined;
+  const extraCandidates = [maybeCause?.code, maybeCause?.message, err?.code];
+  const networkCode = extraCandidates.find(
+    (value): value is string =>
+      typeof value === 'string' && /^(?:ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ECONNABORTED|EPIPE|UND_ERR_[A-Z_]+)$/i.test(value),
+  );
+  return networkCode && !base.includes(networkCode) ? `${base} | ${networkCode}` : base;
+}
+
+/**
+ * D08：按分类给模型健康档位（不扩展落盘 schema）。
+ * quota→quota，rate_limit→rate，其余→error；A-82 兼容口径：NETWORK 传输抖动
+ * 与 TIMEOUT 保持旧 rate 档（旧测试固定 terminated 已出字 health=rate）。
+ */
+function healthStatusFor(primary: FailurePrimary, code = '', detail = ''): Exclude<ModelHealthStatus, 'ok'> {
+  if (code.length > 0) {
+    const failureClass = classifyFailure(code, detail);
+    if (failureClass === 'quota') return 'quota';
+    if (failureClass === 'rate_limit') return 'rate';
+    if (failureClass === 'unreachable') return 'error';
+    if (failureClass === 'transient') {
+      return code === 'NETWORK' || code === 'TIMEOUT' ? 'rate' : 'error';
+    }
+    return 'error';
+  }
   if (primary === 'quota') return 'quota';
   if (primary === 'rate_limit' || primary === 'timeout' || primary === 'network') return 'rate';
   return 'error';
@@ -1729,6 +1757,21 @@ async function callHostLlm(
     ];
     let lastError: Error | null = null;
     let timedOut = false;
+    // D08：host 多 provider 也读统一分类：只有 rate_limit/transient/unreachable 才继续下一 provider；
+    // 旧测试固定的 MISSING_CREDENTIAL（宿主凭据未开放）保留换下一 provider 的兼容路径。
+    const canTryNextHostProvider = (message: string): boolean => {
+      if (/\bMISSING_CREDENTIAL\b/i.test(message)) return true;
+      const disposition = retryDisposition(failureCode(message), message);
+      return (
+        disposition.class === 'rate_limit' ||
+        disposition.class === 'transient' ||
+        disposition.class === 'unreachable'
+      );
+    };
+    const isMergeableSystemShape = (message: string): boolean => {
+      if (!/INVALID|UNSUPPORTED|BAD_REQUEST|400|MESSAGE/i.test(message)) return false;
+      return retryDisposition(failureCode(message), message).class === 'config';
+    };
     // D07：每个 provider、每次合并 system 重试前都重算同一剩余；剩余 <=0 立即停止，不再试下一 provider。
     for (const provider of providers.slice(0, 3)) {
       if (isClientCancelled(clientSignal)) throw new CancelledError();
@@ -1746,14 +1789,14 @@ async function callHostLlm(
         };
       } catch (error) {
         if (isClientCancelled(clientSignal) || isCancelledError(error)) throw new CancelledError();
-        const message = String((error as Error)?.message ?? '');
+        const message = failureDetail(error, '');
         lastError = error as Error;
         if ((error as { code?: unknown })?.code === REWRITE_TIMEOUT_CODE || /timeout|超时/i.test(message)) {
           timedOut = true;
           break;
         }
-        // 参数形态问题：合并 system 再试同一 route（重试前重算剩余）
-        if (/INVALID|UNSUPPORTED|BAD_REQUEST|400|MESSAGE/i.test(message)) {
+        // 参数形态问题：合并 system 再试同一 route（重试前重算剩余；仅 config/400 形态受分类约束）
+        if (isMergeableSystemShape(message)) {
           const beforeMergeRetry = readRemaining();
           if (beforeMergeRetry <= 0) {
             lastError = timeoutError();
@@ -1767,15 +1810,18 @@ async function callHostLlm(
             };
           } catch (second) {
             if (isClientCancelled(clientSignal) || isCancelledError(second)) throw new CancelledError();
-            const secondMessage = String((second as Error)?.message ?? '');
+            const secondMessage = failureDetail(second, '');
             lastError = second as Error;
             if ((second as { code?: unknown })?.code === REWRITE_TIMEOUT_CODE || /timeout|超时/i.test(secondMessage)) {
               timedOut = true;
               break;
             }
+            if (!canTryNextHostProvider(secondMessage)) break;
+            continue;
           }
         }
-        // 换下一个 route 继续（循环顶部会重算剩余）
+        // auth/quota/config/ambiguous 不切下一 provider；只有瞬时类（或旧 MISSING_CREDENTIAL 兼容）才继续。
+        if (!canTryNextHostProvider(message)) break;
       }
     }
     const finalError = new Error(`${String(lastError?.message ?? 'LLM_ERROR')} | ${describeProviders(llm)}`) as Error & {
@@ -1935,9 +1981,10 @@ interface RetryEvent {
 }
 
 /**
- * 单通道重试：只处理 429 / 5xx / 网络瞬时故障 / UNKNOWN，最多 3 次，退避计入总预算。
+ * 单通道重试（D08）：统一走 retryDisposition，仅 rate_limit / transient / unreachable
+ * 允许同候选最多 3 次总尝试；auth / quota / config / ambiguous 立即抛出，不退避。
  *
- * 不换通道——换通道仍由 runRewriteChannels 的四级顺序负责；
+ * 不换通道——换通道仍由 runRewriteChannels 的四级顺序与 C04 授权清单负责；
  * 这里只回答「同一个通道要不要再试一次」。
  */
 async function withChannelRetry<T>(args: {
@@ -1971,9 +2018,11 @@ async function withChannelRetry<T>(args: {
       return await args.attempt(attemptTimeout);
     } catch (error) {
       if (isClientCancelled(args.signal) || isCancelledError(error) || args.signal.aborted) throw new CancelledError();
-      const detail = (error as Error)?.message ?? 'unknown';
+      const detail = failureDetail(error);
       const code = failureCode(detail);
-      if (!args.enabled || !isRetryableFailure(code, detail) || args.hasVisibleOutput() || attemptNo >= RETRY_MAX_ATTEMPTS) throw error;
+      const disposition = retryDisposition(code, detail);
+      // D08：仅 rate_limit / transient / unreachable 同候选限次重试；auth/quota/config/ambiguous 立即抛出。
+      if (!args.enabled || !disposition.retrySameCandidate || args.hasVisibleOutput() || attemptNo >= RETRY_MAX_ATTEMPTS) throw error;
       const wait = retryBackoffMs(code);
       // D07：等完这次退避会侵占返回预留/超出 deadline：直接按 TIMEOUT 收尾，不睡眠、不重试
       if (args.clock.now() + wait + args.reserveMs >= args.deadline) {
@@ -2036,6 +2085,8 @@ async function runRewriteChannels(args: {
     retryEvents.push(event);
   };
   let outcome: RewriteOutcome | undefined;
+  /** D08：ambiguous 立即终止本次动作的全部后续云端切换（候选/全局/宿主/直连）。 */
+  let ambiguousTerminal = false;
   /** 只有真正进入授权通道调用/尝试才计数，供 fallbackPolicy=error 与矩阵核对 */
   let authorizedAttempts = 0;
   let deltasStarted = false;
@@ -2208,10 +2259,12 @@ async function runRewriteChannels(args: {
         break;
       } catch (error) {
         if (isClientCancelled(signal) || isCancelledError(error) || signal.aborted) throw new CancelledError();
-        const detail = (error as Error)?.message ?? 'unknown';
+        const detail = failureDetail(error);
         const code = failureCode(detail);
+        const disposition = retryDisposition(code, detail);
+        if (disposition.class === 'ambiguous') ambiguousTerminal = true;
         const explanation = explainFailure(code, detail, language);
-        const healthStatus = healthStatusFor(explanation.primary);
+        const healthStatus = healthStatusFor(explanation.primary, code, detail);
         await recordModelHealth(active.id, modelName, healthStatus, clock.now() - startedAt, code, projectId);
         poolAttempts.push({
           model: modelName,
@@ -2235,7 +2288,7 @@ async function runRewriteChannels(args: {
         errors.push(`配置「${active.name}」模型 ${modelName} 调用失败：${detail}`);
         firstFallbackReason ??= healthStatus;
         if (settlePartial('profile', active.name, modelName, detail)) break;
-        if (deltasStarted) break;
+        if (disposition.class === 'ambiguous' || deltasStarted) break;
       }
     }
 
@@ -2269,6 +2322,7 @@ async function runRewriteChannels(args: {
     outcome === undefined &&
     partialFailure === undefined &&
     !deltasStarted &&
+    !ambiguousTerminal &&
     poolExhausted &&
     active !== null &&
     activeAuthorized &&
@@ -2370,10 +2424,11 @@ async function runRewriteChannels(args: {
         } catch (error) {
           if (isClientCancelled(signal) || isCancelledError(error) || signal.aborted) throw new CancelledError();
           crossAttempts += 1;
-          const detail = (error as Error)?.message ?? 'unknown';
+          const detail = failureDetail(error);
           const code = failureCode(detail);
+          const disposition = retryDisposition(code, detail);
           const explanation = explainFailure(code, detail, language);
-          const healthStatus = healthStatusFor(explanation.primary);
+          const healthStatus = healthStatusFor(explanation.primary, code, detail);
           await recordModelHealth(profile.id, modelName, healthStatus, clock.now() - startedAt, code, projectId);
           poolAttempts.push({
             model: modelName,
@@ -2395,6 +2450,10 @@ async function runRewriteChannels(args: {
             detail,
           });
           errors.push(`跨配置「${profile.name}」模型 ${modelName} 调用失败：${detail}`);
+          if (disposition.class === 'ambiguous') {
+            ambiguousTerminal = true;
+            break outer;
+          }
         }
       }
     }
@@ -2448,8 +2507,10 @@ async function runRewriteChannels(args: {
       return { text: generated.text, provider: 'host-llm', model: generated.model };
     } catch (error) {
       if (isClientCancelled(signal) || isCancelledError(error)) throw new CancelledError();
-      const detail = (error as Error)?.message ?? 'llm_failed';
+      const detail = failureDetail(error, 'llm_failed');
       const code = failureCode(detail);
+      const disposition = retryDisposition(code, detail);
+      if (disposition.class === 'ambiguous') ambiguousTerminal = true;
       errors.push(detail);
       failureChannels.push({
         name: '宿主账号',
@@ -2499,8 +2560,10 @@ async function runRewriteChannels(args: {
       return { text: generated, provider: 'deepseek-api', model: directModel };
     } catch (error) {
       if (isClientCancelled(signal) || isCancelledError(error)) throw new CancelledError();
-      const detail = (error as Error)?.message ?? 'unknown';
+      const detail = failureDetail(error);
       const code = failureCode(detail);
+      const disposition = retryDisposition(code, detail);
+      if (disposition.class === 'ambiguous') ambiguousTerminal = true;
       if (!settlePartial('deepseek-api', '直连', model ?? 'deepseek-chat', detail)) {
         errors.push(`直连失败：${detail}`);
         failureChannels.push({
@@ -2519,7 +2582,7 @@ async function runRewriteChannels(args: {
   const attempts = configuredOrder
     .filter((kind) => (kind === 'host' ? isHostAuthorized(channels) : isDirectAuthorized(channels)))
     .map((kind) => (kind === 'host' ? attemptHost : attemptDirect));
-  if (outcome === undefined) {
+  if (outcome === undefined && !ambiguousTerminal) {
     // 预算已花完就不再开下一个通道：再开也只会立刻超时，反而把失败拖长
     if (remainingNow() <= 0) {
       if (!failureChannels.some((channel) => channel.code === 'TIMEOUT')) {
@@ -2536,6 +2599,7 @@ async function runRewriteChannels(args: {
         outcome = await attempt();
         throwIfRouteCancelled(signal);
         if (outcome !== undefined) break;
+        if (ambiguousTerminal) break;
         if (remainingNow() <= 0) break;
       }
     }
