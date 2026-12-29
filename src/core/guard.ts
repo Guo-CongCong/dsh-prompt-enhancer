@@ -1,4 +1,4 @@
-import type { GuardFailure, GuardReport, Language, Tier } from '../types.js';
+import type { ContentIssue, GuardFailure, GuardReport, Language, RetainedProof, Tier } from '../types.js';
 import { countFences, factTokens, fencesBalanced, graphemeLength, intentAnchors, uniq } from './text.js';
 import { extractRequirementContext, type HardRequirement, type LengthLimits } from './preprocess.js';
 import { decideTask, type TaskDecision } from './classify.js';
@@ -255,6 +255,10 @@ export interface DeliveryCheckResult {
   items: DeliveryCheckItem[];
   blocked: boolean;
   manualReview: boolean;
+  /** D02：可选报告字段（不改变 status/blocked/manualReview 旧协议） */
+  contentIssues?: ContentIssue[];
+  /** D02：可选保留项复验报告 */
+  retained?: RetainedProof;
 }
 
 export interface DeliveryCheckOptions {

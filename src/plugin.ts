@@ -21,7 +21,7 @@ import { loadConfigLayers, resolveConfig, type ConfigLayers } from './config.js'
 import { createEnhancerEngine } from './core/engine.js';
 import { runPipeline } from './core/pipeline.js';
 import { matchGlob, normalizePath, shortHash } from './core/text.js';
-import { systemClock, type Clock } from './core/timeouts.js';
+import { realSchedule, systemClock, type Clock, type Schedule } from './core/timeouts.js';
 import type {
   AgentLoopService,
   CapabilitySnapshot,
@@ -68,6 +68,18 @@ import {
   type InputGuardIssue,
 } from './core/input-guard.js';
 import { SessionTraceRegistry, diagnosticErrorCategory, projectIdForCwd } from './core/retention.js';
+import {
+  mapChange,
+  mapOutcomeRetention,
+  mapSource,
+  safeOutcomeCode,
+  safeOutcomeReasonCodes,
+  type OutcomeChangeVerdict,
+  type OutcomeContentVerdict,
+  type OutcomeGenerationTerminal,
+  type OutcomeRetentionStatus,
+  type RewriteOutcome,
+} from './core/outcome.js';
 
 const SYSTEM_PROMPT_SECTION = [
   '【提示词增强器已启用】用户消息可能包含【任务】【交付要求】【约束】等结构，',
@@ -91,6 +103,8 @@ export interface PromptEnhancerRuntimeOptions {
   cwd?: string;
   profile?: 'web' | 'headless';
   clock?: Clock;
+  /** D07：可选调度器；缺省 realSchedule，并透传 runPipeline */
+  schedule?: Schedule;
   budgets?: Partial<Budgets>;
   llm?: LlmService;
   /** 状态目录（幂等与审计），默认为 ~/.dsh/prompt-enhancer */
@@ -116,6 +130,78 @@ export interface SlashOutcome {
  * 插件运行时。拦截器、引擎、面板三个组件单向依赖（§1.2）：
  * 面板只读快照，拦截器调用引擎，引擎不知道宿主存在。
  */
+function pluginOutcome(input: {
+  terminal: OutcomeGenerationTerminal;
+  content: OutcomeContentVerdict;
+  contentBasis?: string;
+  contentReasonCodes?: unknown;
+  change: OutcomeChangeVerdict;
+  changeReasonCodes?: unknown;
+  retentionStatus: OutcomeRetentionStatus;
+  retentionReason?: string;
+  source?: { provider?: string; model?: string; kind?: 'none' | 'local' | 'cloud'; fallback?: boolean; fallbackReason?: string };
+  reasonCode: string;
+  reasonDetail?: string;
+}): RewriteOutcome {
+  const reasonCode = safeOutcomeCode(input.reasonCode, 'unknown');
+  const contentReasonCodes = safeOutcomeReasonCodes(input.contentReasonCodes);
+  const changeReasonCodes = safeOutcomeReasonCodes(input.changeReasonCodes);
+  return {
+    schemaVersion: 1,
+    verified: true,
+    generation: {
+      terminal: input.terminal,
+      ...(input.terminal !== 'completed' ? { reasonCode } : {}),
+    },
+    content: {
+      verdict: input.content,
+      basis: input.contentBasis ?? 'status',
+      ...(contentReasonCodes ? { reasonCodes: contentReasonCodes } : {}),
+    },
+    change: {
+      verdict: input.change,
+      ...(changeReasonCodes ? { reasonCodes: changeReasonCodes } : {}),
+    },
+    retention: {
+      status: input.retentionStatus,
+      ...(input.retentionStatus !== 'saved'
+        ? { reason: safeOutcomeCode(input.retentionReason ?? reasonCode, reasonCode) }
+        : {}),
+    },
+    source: mapSource({
+      provider: input.source?.provider ?? '',
+      model: input.source?.model ?? '',
+      source: input.source?.kind === 'cloud' ? 'cloud' : input.source?.kind === 'local' ? 'local' : 'none',
+      modelFallback: input.source?.fallback === true,
+      fallbackReason: input.source?.fallbackReason,
+    }),
+    reason: {
+      code: reasonCode,
+      ...(input.reasonDetail ? { detail: input.reasonDetail } : {}),
+    },
+  };
+}
+
+function withOutcome(result: EnhanceResult, outcome: RewriteOutcome): EnhanceResult {
+  return { ...result, outcome, contentIssues: result.contentIssues ?? [] };
+}
+
+function isCancellationLikeError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const value = error as { name?: unknown; code?: unknown; message?: unknown };
+  const name = typeof value.name === 'string' ? value.name : '';
+  const code = typeof value.code === 'string' ? value.code : '';
+  const message = typeof value.message === 'string' ? value.message : '';
+  return (
+    name === 'AbortError' ||
+    name === 'CancelledError' ||
+    code === 'ABORT_ERR' ||
+    code === 'CLIENT_CANCELLED' ||
+    code === 'CANCELLED' ||
+    /\b(?:abort|aborted|cancel|cancelled|canceled)\b|取消/i.test(message)
+  );
+}
+
 export class PromptEnhancerRuntime {
   readonly ctx: HostContext;
   readonly config: ResolvedConfig;
@@ -127,6 +213,7 @@ export class PromptEnhancerRuntime {
   readonly traceRegistry = new SessionTraceRegistry();
 
   private readonly clock: Clock;
+  private readonly schedule: Schedule;
   private readonly budgets?: Partial<Budgets>;
   private readonly logger?: Logger;
   private readonly stdout: (line: string) => void;
@@ -175,6 +262,7 @@ export class PromptEnhancerRuntime {
     this.cwd = options.cwd ?? process.cwd();
     this.profile = options.profile ?? 'web';
     this.clock = options.clock ?? systemClock;
+    this.schedule = options.schedule ?? realSchedule;
     this.budgets = options.budgets;
     this.logger = options.logger ?? resolveService<Logger>(options.ctx, 'logger');
     this.stdout = options.stdout ?? ((line) => process.stdout.write(`${line}\n`));
@@ -504,6 +592,52 @@ export class PromptEnhancerRuntime {
   async submit(input: SubmitInput): Promise<SubmitOutcome> {
     const text = typeof input.text === 'string' ? input.text : '';
     const tier = input.tier ?? this.activeTier;
+
+    /** D09：取消 early-return 口径：保留实际 cloudAttempts/source，不冒充成功，也不产生任何持久化痕迹。 */
+    const cancelledOutcome = (base?: EnhanceResult): SubmitOutcome => {
+      const sourceKind: 'none' | 'local' | 'cloud' =
+        base?.source === 'cloud' ? 'cloud' : base?.source === 'local' ? 'local' : 'none';
+      const provider = sourceKind === 'cloud' ? 'host-llm' : sourceKind === 'local' ? 'local-template' : '';
+      const cancelledBase: EnhanceResult = {
+        status: 'failed',
+        appliedTier: tier,
+        changes: [],
+        placeholders: [],
+        guard: { ...NEUTRAL_GUARD, passed: false, pasteSafe: false },
+        source: base?.source ?? 'none',
+        durationMs: base?.durationMs ?? 0,
+        reasonCode: 'cancelled',
+        cancelled: true,
+        cloudAttempts: base?.cloudAttempts ?? 0,
+        ...(base?.cloudFailure ? { cloudFailure: [...base.cloudFailure] } : {}),
+        ...(base?.route ? { route: base.route } : {}),
+      };
+      const result = withOutcome(
+        cancelledBase,
+        pluginOutcome({
+          terminal: 'cancelled',
+          content: 'fail',
+          contentBasis: 'guard',
+          change: 'unverified',
+          retentionStatus: 'not_attempted',
+          retentionReason: 'cancelled',
+          source: { kind: sourceKind, provider, model: '', fallback: base?.outcome?.source.fallback === true },
+          reasonCode: 'cancelled',
+        }),
+      );
+      return { text, result, applied: false };
+    };
+    const isResultCancelled = (value: EnhanceResult | undefined): boolean =>
+      Boolean(
+        input.signal?.aborted === true ||
+          value?.cancelled === true ||
+          value?.outcome?.generation.terminal === 'cancelled' ||
+          value?.reasonCode === 'cancelled',
+      );
+
+    // 已取消的 signal 不得触碰会话/策略/幂等/模型/审计/快照；直接返回原 text。
+    if (input.signal?.aborted === true) return cancelledOutcome();
+
     const sessionId = input.sessionId || 'unknown-session';
     const turnId = input.turnId || `auto-${++this.turnCounter}`;
     const requestCleanupEpoch = this.cleanupEpoch;
@@ -513,6 +647,7 @@ export class PromptEnhancerRuntime {
     const shouldApply =
       input.apply ??
       (this.config.values.interactionMode === 'auto' || (!modeExplicit && !this.canPreview()));
+    const previousLastSessionId = this.lastSessionId;
     this.lastSessionId = sessionId;
     const startPolicy = this.effectivePolicy();
     // C07：无痕会话；persistence.enabled=false 同时停用 store/preview/idempotency/缓存
@@ -531,7 +666,7 @@ export class PromptEnhancerRuntime {
 
     const deniedOutcome = (policy: EffectiveAccessPolicy): SubmitOutcome => {
       // C01：策略硬拒绝不写 store/history/idem，也不更新正文；只留结果对象供面板解释
-      const result: EnhanceResult = {
+      const base: EnhanceResult = {
         status: 'skipped',
         appliedTier: tier,
         changes: [],
@@ -541,6 +676,18 @@ export class PromptEnhancerRuntime {
         durationMs: 0,
         reasonCode: 'disabled',
       };
+      const result = withOutcome(
+        base,
+        pluginOutcome({
+          terminal: 'denied',
+          content: 'not_applicable',
+          change: 'not_applicable',
+          retentionStatus: 'not_attempted',
+          retentionReason: safeOutcomeCode(policy.reason, 'policy_denied'),
+          reasonCode: 'disabled',
+          reasonDetail: 'policy_denied',
+        }),
+      );
       this.lastResultValue = traced || !epochCurrent() ? undefined : result;
       this.logAccessDenied('submit', policy);
       return { text, result, applied: false };
@@ -550,7 +697,7 @@ export class PromptEnhancerRuntime {
     const inputRejected = (issue: InputGuardIssue): SubmitOutcome => {
       this.logger?.info?.(`[prompt-enhancer] input blocked entry=submit field=${issue.field} reason=${issue.code}`);
       if (issue.code === 'sensitive_blocked') {
-        const result: EnhanceResult = {
+        const base: EnhanceResult = {
           status: 'skipped',
           appliedTier: tier,
           changes: [],
@@ -560,9 +707,26 @@ export class PromptEnhancerRuntime {
           durationMs: 0,
           reasonCode: 'sensitive_blocked',
         };
+        const result = withOutcome(
+          base,
+          pluginOutcome({
+            terminal: 'denied',
+            content: 'not_applicable',
+            change: 'not_applicable',
+            retentionStatus: 'not_attempted',
+            retentionReason: 'sensitive_blocked',
+            reasonCode: 'sensitive_blocked',
+          }),
+        );
         return { text, result, applied: false };
       }
-      const result: EnhanceResult = {
+      const reasonCode: ReasonCode =
+        issue.code === 'field_too_long' || issue.code === 'composed_too_long'
+          ? 'too_long'
+          : issue.code === 'invalid_field'
+            ? 'invalid_field'
+            : 'empty_input';
+      const base: EnhanceResult = {
         status: 'skipped',
         appliedTier: tier,
         changes: [],
@@ -570,23 +734,37 @@ export class PromptEnhancerRuntime {
         guard: { ...NEUTRAL_GUARD },
         source: 'none',
         durationMs: 0,
-        reasonCode:
-          issue.code === 'field_too_long' || issue.code === 'composed_too_long'
-            ? 'too_long'
-            : issue.code === 'invalid_field'
-              ? 'invalid_field'
-              : 'empty_input',
+        reasonCode,
         code: issue.code,
         field: issue.field,
         ...(issue.max !== undefined ? { max: issue.max } : {}),
         ...(issue.actual !== undefined ? { actual: issue.actual } : {}),
       };
+      const result = withOutcome(
+        base,
+        pluginOutcome({
+          terminal: 'denied',
+          content: 'not_applicable',
+          change: 'not_applicable',
+          retentionStatus: 'not_attempted',
+          retentionReason: safeOutcomeCode(issue.code, reasonCode),
+          reasonCode,
+        }),
+      );
       return { text, result, applied: false };
     };
 
     const skipped = (reason: ReasonCode): SubmitOutcome => {
       // 跳过也留一条快照：面板必须能回答“这一轮为什么没增强”
-      const result: EnhanceResult = {
+      const staleNow = !epochCurrent();
+      const retentionReason = staleNow
+        ? 'cleanup_stale'
+        : traced
+          ? 'trace'
+          : !persistenceEnabled
+            ? 'persistence_disabled'
+            : reason;
+      const base: EnhanceResult = {
         status: 'skipped',
         appliedTier: tier,
         changes: [],
@@ -596,9 +774,25 @@ export class PromptEnhancerRuntime {
         durationMs: 0,
         reasonCode: reason,
       };
-      const staleNow = !epochCurrent();
+      const result = withOutcome(
+        base,
+        pluginOutcome({
+          terminal: staleNow ? 'cleanup_stale' : reason === 'empty_input' ? 'denied' : 'skipped',
+          content: 'not_applicable',
+          change: 'not_applicable',
+          retentionStatus: staleNow || traced || !persistenceEnabled ? 'skipped' : 'not_attempted',
+          retentionReason,
+          reasonCode: reason,
+        }),
+      );
       this.lastResultValue = traced || staleNow ? undefined : result;
-      const skippedResult = staleNow ? { ...result, persisted: false, persistSkipped: 'cleanup_stale' } : result;
+      const skippedResult = staleNow
+        ? withOutcome({ ...result, persisted: false, persistSkipped: 'cleanup_stale' }, {
+            ...result.outcome!,
+            generation: { terminal: 'cleanup_stale', reasonCode: 'cleanup_stale' },
+            retention: { status: 'skipped', reason: 'cleanup_stale' },
+          })
+        : result;
       if (persistAllowed && !staleNow) {
         this.store.record({
           sessionId,
@@ -618,6 +812,7 @@ export class PromptEnhancerRuntime {
       return { text, result: skippedResult, applied: false };
     };
 
+    let lastPipelineResult: EnhanceResult | undefined;
     try {
       if (!startPolicy.allowed) return deniedOutcome(startPolicy);
       const inputGuard = validateSubmitInput(input, this.config);
@@ -666,6 +861,7 @@ export class PromptEnhancerRuntime {
         config: this.config,
         engine: this.engine,
         clock: this.clock,
+        schedule: this.schedule,
         budgets: {
           cloudMs: this.config.values.cloudTimeoutMs,
           // 真实模型通常在 3s 以上；总预算跟随云超时，避免云刚返回就被端到端截断
@@ -674,7 +870,16 @@ export class PromptEnhancerRuntime {
         },
         cache: new CleanupEpochDraftCache(this.cache, () => this.cleanupEpoch, requestCleanupEpoch),
         deepAvailable: Boolean(resolveService<SystemPromptService>(this.ctx, 'systemPrompt')),
+        signal: input.signal,
       });
+      lastPipelineResult = result;
+
+      // D09 / A-79：runPipeline 返回后、adjustOutcome/lastResult/afterResult/idem 之前先判断取消，
+      // 命中即 early-return，保持原 text，且不写 audit/SessionStore/sessions/idempotency/cache。
+      if (isResultCancelled(result)) {
+        this.lastSessionId = previousLastSessionId;
+        return cancelledOutcome(result);
+      }
 
       // C01：已进入流水线的结果若策略关闭/版本变化，整份丢弃，不落正文/快照/idempotency
       const afterPolicy = this.effectivePolicy();
@@ -682,30 +887,116 @@ export class PromptEnhancerRuntime {
         return deniedOutcome(afterPolicy);
       }
 
+      const adjustOutcome = (current: EnhanceResult, status: EnhanceResult['status'], cleanupStale: boolean): EnhanceResult => {
+        const base = current.outcome;
+        const source = base?.source ?? mapSource({ source: current.source });
+        const generated = (status === 'success' || status === 'preview') && typeof current.enhancedText === 'string';
+        const changeVerdict: OutcomeChangeVerdict = generated && current.enhancedText
+          ? mapChange(request.rawText, current.enhancedText)
+          : 'not_applicable';
+        const contentVerdict: OutcomeContentVerdict =
+          base?.content.verdict ??
+          (status === 'success' || status === 'preview' ? (current.guard.passed ? 'pass' : 'fail') : status === 'failed' ? 'fail' : 'unverified');
+        const terminal: OutcomeGenerationTerminal = cleanupStale
+          ? 'cleanup_stale'
+          : status === 'preview' || status === 'success'
+            ? 'completed'
+            : status === 'failed' || status === 'degraded'
+              ? 'failed'
+              : base?.generation.terminal ?? 'skipped';
+        const retention: RewriteOutcome['retention'] = mapOutcomeRetention({
+          saved: current.persisted === true,
+          resultId:
+            typeof (current as { resultId?: unknown }).resultId === 'string'
+              ? (current as { resultId?: string }).resultId
+              : undefined,
+          cleanupStale,
+          traced,
+          persistenceDisabled: !persistenceEnabled,
+          preview: status === 'preview',
+          persistError: current.persistError,
+          persistSkipped: current.persistSkipped,
+          fallbackReason: safeOutcomeCode(base?.retention.reason ?? current.reasonCode ?? status, 'not_stored'),
+        });
+        const reasonCode = cleanupStale
+          ? 'cleanup_stale'
+          : status === 'preview'
+            ? 'preview'
+            : base?.reason?.code ?? safeOutcomeCode(current.reasonCode ?? status, 'unknown');
+        const baseContentCodes = safeOutcomeReasonCodes(base?.content.reasonCodes);
+        const baseChangeCodes = safeOutcomeReasonCodes(base?.change.reasonCodes);
+        const outcome: RewriteOutcome = {
+          schemaVersion: 1,
+          verified: true,
+          generation: {
+            terminal,
+            ...(terminal !== 'completed' ? { reasonCode } : {}),
+          },
+          content: {
+            verdict: contentVerdict,
+            basis: base?.content.basis ?? 'guard',
+            ...(baseContentCodes ? { reasonCodes: baseContentCodes } : {}),
+          },
+          change: {
+            verdict: changeVerdict,
+            ...(baseChangeCodes ? { reasonCodes: baseChangeCodes } : {}),
+          },
+          retention,
+          source,
+          reason: { code: safeOutcomeCode(reasonCode, 'unknown') },
+        };
+        return { ...current, outcome };
+      };
+
       if (result.status === 'success' && result.enhancedText && result.enhancedText.trim().length > 0) {
         const staleAfterPipeline = !epochCurrent();
         if (shouldApply) {
           if (persistAllowed && !staleAfterPipeline) this.previews.delete(sessionId);
+          if (staleAfterPipeline) {
+            result = adjustOutcome({ ...result, persisted: false, persistSkipped: 'cleanup_stale' }, result.status, true);
+          } else {
+            result = adjustOutcome(result, result.status, false);
+          }
           if (!traced && !staleAfterPipeline) this.lastResultValue = result;
           else this.lastResultValue = undefined;
-          if (staleAfterPipeline) result = { ...result, persisted: false, persistSkipped: 'cleanup_stale' };
           this.afterResult(request, result);
           if (persistAllowed && key && !staleAfterPipeline) this.idem.add(key);
           return { text: result.enhancedText ?? text, result, applied: true };
         }
         // 预览模式：先出提案，不改写本轮文本；确认后再由宿主提交
         if (persistAllowed && !staleAfterPipeline) this.storePreview(request, result);
-        result = { ...result, status: 'preview' };
+        result = adjustOutcome({ ...result, status: 'preview' }, 'preview', staleAfterPipeline);
       }
 
       const staleFinal = !epochCurrent();
+      if (staleFinal) {
+        result = adjustOutcome(
+          { ...result, persisted: false, persistSkipped: 'cleanup_stale' },
+          result.status,
+          true,
+        );
+      } else if (result.status !== 'preview') {
+        result = adjustOutcome(result, result.status, false);
+      }
       if (!traced && !staleFinal) this.lastResultValue = result;
       else this.lastResultValue = undefined;
-      if (staleFinal) result = { ...result, persisted: false, persistSkipped: 'cleanup_stale' };
       this.afterResult(request, result);
       return { text, result, applied: false };
-    } catch {
-      const result: EnhanceResult = {
+    } catch (error) {
+      // D09：catch 分支同样先判断取消，禁止把取消落到既有失败留痕/internal_error。
+      if (Boolean(input.signal?.aborted) || isResultCancelled(lastPipelineResult) || isCancellationLikeError(error)) {
+        this.lastSessionId = previousLastSessionId;
+        return cancelledOutcome(lastPipelineResult);
+      }
+      const staleCatch = !epochCurrent();
+      const retentionReason = staleCatch
+        ? 'cleanup_stale'
+        : traced
+          ? 'trace'
+          : !persistenceEnabled
+            ? 'persistence_disabled'
+            : 'not_stored';
+      const base: EnhanceResult = {
         status: 'failed',
         appliedTier: tier,
         changes: [],
@@ -715,12 +1006,27 @@ export class PromptEnhancerRuntime {
         durationMs: 0,
         reasonCode: 'internal_error',
       };
-      const staleCatch = !epochCurrent();
+      const result = withOutcome(
+        base,
+        pluginOutcome({
+          terminal: staleCatch ? 'cleanup_stale' : 'failed',
+          content: 'fail',
+          contentBasis: 'guard',
+          change: 'not_applicable',
+          retentionStatus: staleCatch || traced || !persistenceEnabled ? 'skipped' : 'not_attempted',
+          retentionReason,
+          reasonCode: staleCatch ? 'cleanup_stale' : 'internal_error',
+        }),
+      );
       this.lastResultValue = traced || staleCatch ? undefined : result;
       if (!traced && !staleCatch) {
         this.audit.record({ sessionId, tier, status: result.status, durationMs: 0, changeCount: 0 });
       }
-      return { text, result: staleCatch ? { ...result, persisted: false, persistSkipped: 'cleanup_stale' } : result, applied: false };
+      return {
+        text,
+        result: staleCatch ? { ...result, persisted: false, persistSkipped: 'cleanup_stale' } : result,
+        applied: false,
+      };
     }
   }
 
@@ -1275,6 +1581,7 @@ export interface CreatePromptEnhancerOptions {
   watchdogMs?: number;
   bindAbstractHost?: boolean;
   clock?: Clock;
+  schedule?: Schedule;
   budgets?: Partial<Budgets>;
   llm?: LlmService;
   stdout?: (line: string) => void;
@@ -1297,6 +1604,7 @@ export function createPromptEnhancer(options: CreatePromptEnhancerOptions): Prom
     cwd,
     profile: options.profile,
     clock: options.clock,
+    schedule: options.schedule,
     budgets: options.budgets,
     llm: options.llm,
     stateDir: options.stateDir ?? (options.homeDir ? join(options.homeDir, '.dsh', 'prompt-enhancer') : undefined),

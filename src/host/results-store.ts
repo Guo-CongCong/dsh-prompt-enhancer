@@ -8,7 +8,16 @@
 
 import { appendFileSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { RewriteAssumption, RewriteQuestion, RewriteQuestionKind, RewriteQuestionOption, RewriteQuestionPriority } from '../core/questions.js';
+import type {
+  RewriteAssumption,
+  RewriteQuestion,
+  RewriteQuestionKind,
+  RewriteQuestionOption,
+  RewriteQuestionPriority,
+} from '../core/questions.js';
+import { isRewriteOutcome, legacyOutcome, type RewriteOutcome } from '../core/outcome.js';
+import { normalizeRefineDelta } from '../core/rewrite.js';
+import type { ContentIssue, ContentIssueCode, ContentIssueDetails, RefineDelta, RetainedProof } from '../types.js';
 
 export const RESULTS_FILE = 'results.jsonl';
 export const RESULTS_LIMIT = 50;
@@ -22,6 +31,30 @@ const STORED_STRING_LIMIT = 4096;
 const STORED_FALLBACK_HINT_LIMIT = 240;
 
 export type ResultStage = 'constraint' | 'expand';
+
+export type ModelSourceKind = 'profile' | 'host' | 'direct' | 'local' | 'none';
+export type ModelSourceFallbackReason =
+  | 'quota'
+  | 'rate'
+  | 'error'
+  | 'auth'
+  | 'global_fallback'
+  | 'host_fallback'
+  | 'direct_fallback'
+  | 'local_fallback';
+
+/** D10：统一模型来源标注；旧记录缺省，读取/写入只透传窄字段，不合成。 */
+export interface ResultModelSource {
+  requestedModel: string;
+  actualModel: string;
+  source: ModelSourceKind;
+  fallbackReason: ModelSourceFallbackReason | null;
+  durationMs: number;
+  generationMs: number;
+  fallbackMs: number;
+  strictSample: boolean;
+  verified: boolean;
+}
 
 /** 0.39 T5：可选分段耗时；旧记录没有该字段，读取/展示照常。 */
 export interface ResultTimings {
@@ -67,6 +100,10 @@ export interface ResultRecord {
   /** C09：所属项目/会话，用于作用域隔离；旧记录缺省 */
   projectId?: string;
   sessionId?: string;
+  /** D05：请求与草稿版本绑定（只存 id/hash；旧记录缺省，不默认绑定当前活跃版本） */
+  requestId?: string;
+  draftVersionId?: string;
+  baseDraftHash?: string;
   /** 本次候选尝试摘要；旧记录缺省 */
   poolAttempts?: PoolAttemptSummary[];
   /** 请求开始时间；旧记录没有该字段，排序时回退 at */
@@ -88,6 +125,16 @@ export interface ResultRecord {
    * - 非空字符串：实时 failure.hint（如“未配置 API key”）。
    */
   fallbackHint?: string | null;
+  /** D01：统一结果的生成/内容/变化/留存/来源/原因；旧记录缺省时只读合成 */
+  outcome?: RewriteOutcome;
+  /** D02：细分内容失败/裁剪问题（旧记录缺省） */
+  contentIssues?: ContentIssue[];
+  /** D02：保留项复验安全标签（旧记录缺省） */
+  retained?: RetainedProof;
+  /** D03：再次修改逐条落实证明（旧记录缺省；只进 results 层） */
+  delta?: RefineDelta;
+  /** D10：真实模型与降级标注；旧记录缺省，不合成 */
+  modelSource?: ResultModelSource;
 }
 
 export interface ResultSummary {
@@ -101,10 +148,24 @@ export interface ResultSummary {
   applied: boolean;
   intent: string;
   truncated: boolean;
+  /** D05：与详情同口径透传归属/绑定；旧记录缺省 */
+  projectId?: string;
+  sessionId?: string;
+  requestId?: string;
+  draftVersionId?: string;
+  baseDraftHash?: string;
   /** 候选尝试摘要，供结果卡展示“本次尝试 N 个候选” */
   poolAttempts?: PoolAttemptSummary[];
   /** 列表预览，不是完整正文；完整正文走单条详情。 */
   preview: string;
+  /** D01：与详情同口径的 outcome（旧记录为只读合成的未验证 outcome） */
+  outcome?: RewriteOutcome;
+  /** D02：细分内容失败/裁剪问题 */
+  contentIssues?: ContentIssue[];
+  /** D03：再次修改逐条落实证明（旧记录缺省=无证明/未验证） */
+  delta?: RefineDelta;
+  /** D10：与详情同口径的 modelSource；旧记录缺省 */
+  modelSource?: ResultModelSource;
 }
 
 export interface AppendResultInput {
@@ -122,11 +183,25 @@ export interface AppendResultInput {
   /** C09：项目/会话归属 */
   projectId?: string;
   sessionId?: string;
+  /** D05：请求与草稿版本绑定（只存 id/hash；缺省不写） */
+  requestId?: string;
+  draftVersionId?: string;
+  baseDraftHash?: string;
   timings?: ResultTimings;
   poolAttempts?: PoolAttemptSummary[];
   questions?: RewriteQuestion[];
   assumptions?: RewriteAssumption[];
   fallbackHint?: string | null;
+  /** D01：可选 outcome；缺省时不写入，旧调用保持兼容 */
+  outcome?: RewriteOutcome;
+  /** D02：可选细分内容失败/裁剪报告 */
+  contentIssues?: ContentIssue[];
+  /** D02：可选保留项复验 */
+  retained?: RetainedProof;
+  /** D03：可选再次修改落实证明（只进 results 层） */
+  delta?: RefineDelta;
+  /** D10：可选统一模型来源标注；非法/缺省不写入 */
+  modelSource?: ResultModelSource;
 }
 
 /** 列表查询：只作用于摘要，不返回正文。 */
@@ -179,6 +254,64 @@ function bytesOf(value: string): number {
 
 function finiteTiming(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.round(value) : undefined;
+}
+
+const MODEL_SOURCE_KINDS = new Set<ModelSourceKind>(['profile', 'host', 'direct', 'local', 'none']);
+const MODEL_SOURCE_FALLBACKS = new Set<ModelSourceFallbackReason>([
+  'quota',
+  'rate',
+  'error',
+  'auth',
+  'global_fallback',
+  'host_fallback',
+  'direct_fallback',
+  'local_fallback',
+]);
+const MODEL_SOURCE_TEXT_LIMIT = 128;
+
+function narrowModelSourceText(value: unknown): string | undefined {
+  if (typeof value !== 'string' || value.length > MODEL_SOURCE_TEXT_LIMIT) return undefined;
+  if (/[\u0000-\u001f\u007f]/.test(value)) return undefined;
+  return value.trim();
+}
+
+function finiteModelSourceMs(value: unknown): number | undefined {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return undefined;
+  return Math.round(value);
+}
+
+/** D10：只保留固定字段并做枚举/长度/有限数字校验；不复制任何额外字段，防原文/key 泄漏。 */
+export function normalizeModelSource(value: unknown): ResultModelSource | undefined {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const item = value as Record<string, unknown>;
+  const requestedModel = narrowModelSourceText(item.requestedModel);
+  const actualModel = narrowModelSourceText(item.actualModel);
+  if (requestedModel === undefined || actualModel === undefined) return undefined;
+  if (typeof item.source !== 'string' || !MODEL_SOURCE_KINDS.has(item.source as ModelSourceKind)) return undefined;
+  const fallbackReason =
+    item.fallbackReason === null
+      ? null
+      : typeof item.fallbackReason === 'string' &&
+          MODEL_SOURCE_FALLBACKS.has(item.fallbackReason as ModelSourceFallbackReason)
+        ? (item.fallbackReason as ModelSourceFallbackReason)
+        : undefined;
+  if (fallbackReason === undefined) return undefined;
+  const durationMs = finiteModelSourceMs(item.durationMs);
+  const generationMs = finiteModelSourceMs(item.generationMs);
+  const fallbackMs = finiteModelSourceMs(item.fallbackMs);
+  if (durationMs === undefined || generationMs === undefined || fallbackMs === undefined) return undefined;
+  if (typeof item.strictSample !== 'boolean' || typeof item.verified !== 'boolean') return undefined;
+  return {
+    requestedModel,
+    actualModel,
+    source: item.source as ModelSourceKind,
+    fallbackReason,
+    durationMs,
+    generationMs,
+    fallbackMs,
+    strictSample: item.strictSample,
+    verified: item.verified,
+  };
 }
 
 /** 只接受非负有限数；旧记录/坏字段不生成 timings，避免诊断页被 NaN 污染。 */
@@ -355,6 +488,80 @@ export function normalizeRestoreFallback(value: unknown): { present: boolean; va
   return { present: false };
 }
 
+const CONTENT_ISSUE_CODES = new Set<ContentIssueCode>([
+  'length_overflow',
+  'trim_complete_failed',
+  'required_sections_missing',
+  'recommended_sections_missing',
+]);
+const CONTENT_ISSUE_ORDER: ContentIssueCode[] = [
+  'length_overflow',
+  'trim_complete_failed',
+  'required_sections_missing',
+  'recommended_sections_missing',
+];
+
+function normalizeStoredContentIssues(value: unknown): ContentIssue[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const out: ContentIssue[] = [];
+  for (const raw of value.slice(0, 12)) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+    const item = raw as Record<string, unknown>;
+    if (typeof item.code !== 'string' || !CONTENT_ISSUE_CODES.has(item.code as ContentIssueCode)) continue;
+    if (item.severity !== 'error' && item.severity !== 'warning') continue;
+    const issue: ContentIssue = {
+      code: item.code as ContentIssueCode,
+      severity: item.severity,
+    };
+    if (item.details && typeof item.details === 'object' && !Array.isArray(item.details)) {
+      const rawDetails = item.details as Record<string, unknown>;
+      const details: ContentIssueDetails = {};
+      if (typeof rawDetails.kind === 'string' && /^[a-z0-9_]{1,48}$/.test(rawDetails.kind)) {
+        details.kind = rawDetails.kind;
+      }
+      if (typeof rawDetails.cap === 'number' && Number.isFinite(rawDetails.cap)) details.cap = rawDetails.cap;
+      if (typeof rawDetails.actual === 'number' && Number.isFinite(rawDetails.actual)) details.actual = rawDetails.actual;
+      if (typeof rawDetails.coverage === 'number' && Number.isFinite(rawDetails.coverage)) {
+        details.coverage = rawDetails.coverage;
+      }
+      if (Array.isArray(rawDetails.missing)) {
+        const missing = rawDetails.missing
+          .filter((entry): entry is string => typeof entry === 'string' && entry.trim().length > 0)
+          .slice(0, 24)
+          .map((entry) => narrowStoredString(entry))
+          .filter((entry): entry is string => entry !== undefined);
+        if (missing.length > 0) details.missing = missing;
+      }
+      if (Object.keys(details).length > 0) issue.details = details;
+    }
+    out.push(issue);
+  }
+  out.sort((a, b) => CONTENT_ISSUE_ORDER.indexOf(a.code) - CONTENT_ISSUE_ORDER.indexOf(b.code));
+  return out.length > 0 ? out : undefined;
+}
+
+function normalizeStoredRetained(value: unknown): RetainedProof | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const raw = value as Record<string, unknown>;
+  if (!Array.isArray(raw.kept) || !Array.isArray(raw.lost)) return undefined;
+  const clean = (list: unknown[]): string[] =>
+    list
+      .filter((entry): entry is string => typeof entry === 'string' && entry.trim().length > 0)
+      .slice(0, 64)
+      .map((entry) => narrowStoredString(entry))
+      .filter((entry): entry is string => entry !== undefined);
+  return { kept: clean(raw.kept), lost: clean(raw.lost) };
+}
+
+/** 标记哪些 ResultRecord 的 outcome 是读取旧记录时只读合成的，写回时不得落盘。 */
+const SYNTHESIZED_LEGACY_OUTCOMES = new WeakSet<ResultRecord>();
+
+function recordForDisk(record: ResultRecord): ResultRecord {
+  if (!SYNTHESIZED_LEGACY_OUTCOMES.has(record)) return record;
+  const { outcome: _outcome, ...legacy } = record;
+  return legacy;
+}
+
 function normalizeRecord(value: unknown): ResultRecord | null {
   if (value === null || typeof value !== 'object') return null;
   const item = value as Record<string, unknown>;
@@ -367,7 +574,11 @@ function normalizeRecord(value: unknown): ResultRecord | null {
   const questions = normalizeRestoreQuestions(item.questions);
   const assumptions = normalizeRestoreAssumptions(item.assumptions);
   const fallback = normalizeRestoreFallback(item);
-  return {
+  const contentIssues = normalizeStoredContentIssues(item.contentIssues);
+  const retained = normalizeStoredRetained(item.retained);
+  const delta = normalizeRefineDelta(item.delta, item.text);
+  const modelSource = normalizeModelSource(item.modelSource);
+  const record: ResultRecord = {
     id: item.id,
     at: typeof item.at === 'string' ? item.at : '',
     stage: item.stage,
@@ -383,6 +594,16 @@ function normalizeRecord(value: unknown): ResultRecord | null {
     ...(typeof item.sessionId === 'string' && item.sessionId.trim().length > 0
       ? { sessionId: item.sessionId.trim().slice(0, 128) }
       : {}),
+    ...(typeof item.requestId === 'string' && /^[A-Za-z0-9_.:-]{1,128}$/.test(item.requestId)
+      ? { requestId: item.requestId }
+      : {}),
+    ...(typeof item.draftVersionId === 'string' &&
+    (/^dv-[1-9]\d*-[A-Za-z0-9_-]{1,32}$/.test(item.draftVersionId) || /^hash:[0-9a-f]{16}$/.test(item.draftVersionId))
+      ? { draftVersionId: item.draftVersionId }
+      : {}),
+    ...(typeof item.baseDraftHash === 'string' && /^[0-9a-f]{16}$/.test(item.baseDraftHash)
+      ? { baseDraftHash: item.baseDraftHash }
+      : {}),
     ...(poolAttempts ? { poolAttempts } : {}),
     ...(typeof item.startedAt === 'string' && item.startedAt.length > 0 ? { startedAt: item.startedAt } : {}),
     ...(typeof item.intent === 'string' && item.intent.length > 0 ? { intent: item.intent } : {}),
@@ -391,7 +612,25 @@ function normalizeRecord(value: unknown): ResultRecord | null {
     ...(questions !== undefined ? { questions } : {}),
     ...(assumptions !== undefined ? { assumptions } : {}),
     ...(fallback.present ? { fallbackHint: fallback.value ?? null } : {}),
+    ...(contentIssues ? { contentIssues } : {}),
+    ...(retained ? { retained } : {}),
+    ...(delta ? { delta } : {}),
+    ...(modelSource ? { modelSource } : {}),
   };
+  if (isRewriteOutcome(item.outcome)) {
+    record.outcome = item.outcome;
+  } else {
+    const hasText = record.text.trim().length > 0;
+    record.outcome = legacyOutcome({
+      text: record.text,
+      provider: record.provider,
+      model: record.model,
+      retention: hasText ? 'saved' : 'not_attempted',
+      ...(hasText ? { resultId: record.id } : { retentionReason: 'no_text' }),
+    });
+    SYNTHESIZED_LEGACY_OUTCOMES.add(record);
+  }
+  return record;
 }
 
 /** 读取全部有效记录（旧到新）。坏行直接跳过；超过上限时只保留最新 50 条。 */
@@ -427,8 +666,17 @@ function toSummary(record: ResultRecord): ResultSummary {
     applied: record.applied,
     intent: record.intent ?? '',
     truncated: record.truncated === true,
+    ...(record.projectId ? { projectId: record.projectId } : {}),
+    ...(record.sessionId ? { sessionId: record.sessionId } : {}),
+    ...(record.requestId ? { requestId: record.requestId } : {}),
+    ...(record.draftVersionId ? { draftVersionId: record.draftVersionId } : {}),
+    ...(record.baseDraftHash ? { baseDraftHash: record.baseDraftHash } : {}),
     ...(record.poolAttempts ? { poolAttempts: record.poolAttempts } : {}),
     preview: record.text.replace(/\s+/g, ' ').trim().slice(0, 160),
+    ...(record.outcome ? { outcome: record.outcome } : {}),
+    ...(record.contentIssues ? { contentIssues: record.contentIssues } : {}),
+    ...(record.delta ? { delta: record.delta } : {}),
+    ...(record.modelSource ? { modelSource: record.modelSource } : {}),
   };
 }
 
@@ -513,6 +761,12 @@ export function appendResult(dir: string, input: AppendResultInput): StoreWriteR
     const questions = normalizeRestoreQuestions(input.questions);
     const assumptions = normalizeRestoreAssumptions(input.assumptions);
     const fallback = normalizeRestoreFallback(input);
+    const contentIssues = Array.isArray(input.contentIssues)
+      ? normalizeStoredContentIssues(input.contentIssues)
+      : undefined;
+    const retained = normalizeStoredRetained(input.retained);
+    const delta = normalizeRefineDelta(input.delta, clipped.text);
+    const modelSource = normalizeModelSource(input.modelSource);
     const record: ResultRecord = {
       id: input.id,
       at: input.at ?? new Date().toISOString(),
@@ -529,6 +783,14 @@ export function appendResult(dir: string, input: AppendResultInput): StoreWriteR
       ...(input.sessionId && input.sessionId.trim().length > 0
         ? { sessionId: input.sessionId.trim().slice(0, 128) }
         : {}),
+      ...(input.requestId && /^[A-Za-z0-9_.:-]{1,128}$/.test(input.requestId)
+        ? { requestId: input.requestId }
+        : {}),
+      ...(input.draftVersionId &&
+      (/^dv-[1-9]\d*-[A-Za-z0-9_-]{1,32}$/.test(input.draftVersionId) || /^hash:[0-9a-f]{16}$/.test(input.draftVersionId))
+        ? { draftVersionId: input.draftVersionId }
+        : {}),
+      ...(input.baseDraftHash && /^[0-9a-f]{16}$/.test(input.baseDraftHash) ? { baseDraftHash: input.baseDraftHash } : {}),
       ...(poolAttempts ? { poolAttempts } : {}),
       ...(typeof input.startedAt === 'string' && input.startedAt.length > 0 ? { startedAt: input.startedAt } : {}),
       ...(input.intent && input.intent.length > 0 ? { intent: input.intent } : {}),
@@ -537,10 +799,15 @@ export function appendResult(dir: string, input: AppendResultInput): StoreWriteR
       ...(fallback.present ? { fallbackHint: fallback.value ?? null } : {}),
       ...(clipped.truncated ? { truncated: true } : {}),
       ...(timings ? { timings } : {}),
+      ...(input.outcome !== undefined ? { outcome: input.outcome } : {}),
+      ...(contentIssues ? { contentIssues } : {}),
+      ...(retained ? { retained } : {}),
+      ...(delta ? { delta } : {}),
+      ...(modelSource ? { modelSource } : {}),
     };
     appendFileSync(resultsPath(dir), `${JSON.stringify(record)}\n`, 'utf8');
     if (existing.length + 1 > RESULTS_LIMIT) {
-      const kept = [...existing, record].slice(-RESULTS_LIMIT);
+      const kept = [...existing.map(recordForDisk), record].slice(-RESULTS_LIMIT);
       writeFileSync(resultsPath(dir), kept.map((item) => JSON.stringify(item)).join('\n') + '\n', 'utf8');
     }
     return { ok: true, record };
@@ -556,9 +823,13 @@ export function markResultApplied(dir: string, id: string, applied = true): Stor
     const index = records.findIndex((record) => record.id === id);
     if (index < 0) return { ok: false, error: 'not_found' };
     if (records[index].applied === applied) return { ok: true, record: records[index] };
-    const next = records.map((record, itemIndex) => (itemIndex === index ? { ...record, applied } : record));
+    const next = records.map((record, itemIndex) => {
+      const base = recordForDisk(record);
+      return itemIndex === index ? { ...base, applied } : base;
+    });
     writeFileSync(resultsPath(dir), next.map((item) => JSON.stringify(item)).join('\n') + '\n', 'utf8');
-    return { ok: true, record: next[index] };
+    const saved = records[index].outcome ? { ...next[index], outcome: records[index].outcome } : next[index];
+    return { ok: true, record: saved };
   } catch (error) {
     return { ok: false, error: (error as Error)?.message ?? 'results_write_failed' };
   }

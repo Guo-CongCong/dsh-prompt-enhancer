@@ -23,7 +23,12 @@
 import { diffLines, foldDiff } from '../core/diff.js';
 import { buildFingerprint } from '../core/build-info.js';
 import { selectTier, type ClassifyResult, type TaskDecision } from '../core/classify.js';
-import { buildConstraintPack } from '../core/constraints.js';
+import {
+  buildConstraintPack,
+  cloneConstraintLedger,
+  processConstraintLedger,
+  type ConstraintLedgerProcessSuccess,
+} from '../core/constraints.js';
 import { createEnhancerEngine } from '../core/engine.js';
 import { planConstraintNoticeDetailed } from '../core/notice.js';
 import { preprocess } from '../core/preprocess.js';
@@ -38,10 +43,46 @@ import {
 } from '../core/input-guard.js';
 import { checkDeliveryConstraints } from '../core/guard.js';
 import { runPipeline } from '../core/pipeline.js';
-import { buildCompressMessages, buildRewriteMessages, dedupeDeliveryFormLines, localRewrite, measureSpecLength, missingSectionTitleAnchors, parseCharCap, restoreWholeWordTitles, sectionTitleAnchors, trimSpecToCap, type RewriteOutcome, type TaskScene } from '../core/rewrite.js';
+import {
+  effectiveReturnReserveMs,
+  realSchedule,
+  remainingModelMs,
+  systemClock,
+  type Clock,
+  type Schedule,
+} from '../core/timeouts.js';
+import {
+  buildCompressMessages,
+  buildRefinePlan,
+  buildRewriteMessages,
+  dedupeDeliveryFormLines,
+  finalizeRefinePlan,
+  localRewrite,
+  measureSpecLength,
+  missingSectionTitleAnchors,
+  parseCharCap,
+  restoreWholeWordTitles,
+  sectionTitleAnchors,
+  trimSpecToCap,
+  contentHash,
+  type RefinePlan,
+  type RewriteOutcome,
+  type TaskScene,
+} from '../core/rewrite.js';
+import {
+  mapChange,
+  mapOutcomeRetention,
+  mapSource,
+  safeOutcomeCode,
+  safeOutcomeReasonCodes,
+  type OutcomeContentVerdict,
+  type OutcomeGenerationTerminal,
+  type OutcomeRetentionStatus,
+  type RewriteOutcome as OutcomeReport,
+} from '../core/outcome.js';
 import { schemaForScene } from '../core/spec-schema.js';
 import { specHeadingTitles } from '../core/outline.js';
-import { hardenExpandOutput } from './expand-hardening.js';
+import { hardenExpandOutput, sortContentIssues } from './expand-hardening.js';
 import {
   anchorCoverage,
   anchorCoverageFor,
@@ -53,9 +94,10 @@ import {
 } from '../eval/refine.js';
 import {
   buildFailureReport,
+  classifyFailure,
   explainFailure,
   failureCode,
-  isRetryableFailureCode,
+  retryDisposition,
   type FailureChannel,
   type FailureAttempt,
   type FailurePrimary,
@@ -99,6 +141,7 @@ import {
   markResultApplied,
   readResultRecords,
   RESULT_TEXT_LIMIT,
+  type ResultModelSource,
   type ResultStage,
 } from './results-store.js';
 import {
@@ -123,7 +166,16 @@ import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
-import type { DiffLine, ResolvedConfig, Tier } from '../types.js';
+import type {
+  ConstraintConflict,
+  ConstraintLedger,
+  ContentIssue,
+  DiffLine,
+  RefineDelta,
+  ResolvedConfig,
+  RetainedProof,
+  Tier,
+} from '../types.js';
 import {
   computeAccessPolicy,
   copyAccessPolicy,
@@ -233,8 +285,19 @@ interface PreviewBody {
   /** C06：客户端内存会话标识与改写幂等键 */
   sessionId?: unknown;
   requestId?: unknown;
+  /** D05：客户端草稿版本与绑定基准（只存 id/hash，不存正文） */
+  draftVersionId?: unknown;
+  baseDraftHash?: unknown;
   /** C03：待发送上下文（序列化后 <= CONTEXT_MAX_CHARS，超限拒绝） */
   context?: unknown;
+  /** D04：多轮约束台账协议（仅在携带这些字段时启用；旧请求保持原样） */
+  constraintLedgerVersion?: unknown;
+  constraintLedger?: unknown;
+  constraintIncrement?: unknown;
+  replaceMode?: unknown;
+  replaces?: unknown;
+  turnId?: unknown;
+  conflictResolutions?: unknown;
   applied?: unknown;
   name?: unknown;
   baseURL?: unknown;
@@ -277,10 +340,108 @@ function guardIssueEvent(issue: InputGuardIssue): RewriteStreamEvent {
     field: issue.field,
     message: issue.error,
     failure: null,
+    outcome: deniedRouteOutcome(issue.reason ?? issue.code),
     ...(issue.max !== undefined ? { max: issue.max } : {}),
     ...(issue.actual !== undefined ? { actual: issue.actual } : {}),
     ...(issue.kind !== undefined ? { kind: issue.kind } : {}),
   };
+}
+
+/** D01：统一 outcome 构造器；只写枚举/短码，绝不回显正文/密钥/响应体。 */
+function routeOutcomeReport(input: {
+  terminal: OutcomeGenerationTerminal;
+  content: OutcomeContentVerdict;
+  contentBasis?: string;
+  contentBlocked?: boolean;
+  contentManualReview?: boolean;
+  contentReasonCodes?: unknown;
+  change: 'changed' | 'unchanged' | 'not_applicable' | 'format_only' | 'unverified';
+  changeReasonCodes?: unknown;
+  retentionStatus: OutcomeRetentionStatus;
+  retentionReason?: string;
+  resultId?: string;
+  provider?: string;
+  model?: string;
+  modelFallback?: unknown;
+  fallbackReason?: unknown;
+  source?: unknown;
+  reasonCode: string;
+}): OutcomeReport {
+  const reasonCode = safeOutcomeCode(input.reasonCode, 'unknown');
+  const contentReasonCodes = safeOutcomeReasonCodes(input.contentReasonCodes);
+  const changeReasonCodes = safeOutcomeReasonCodes(input.changeReasonCodes);
+  return {
+    schemaVersion: 1,
+    verified: true,
+    generation: {
+      terminal: input.terminal,
+      ...(input.terminal !== 'completed' ? { reasonCode } : {}),
+    },
+    content: {
+      verdict: input.content,
+      basis: input.contentBasis ?? 'status',
+      ...(input.contentBlocked !== undefined ? { blocked: input.contentBlocked } : {}),
+      ...(input.contentManualReview !== undefined ? { manualReview: input.contentManualReview } : {}),
+      ...(contentReasonCodes ? { reasonCodes: contentReasonCodes } : {}),
+    },
+    change: {
+      verdict: input.change,
+      ...(changeReasonCodes ? { reasonCodes: changeReasonCodes } : {}),
+    },
+    retention: {
+      status: input.retentionStatus,
+      ...(input.retentionStatus !== 'saved'
+        ? { reason: safeOutcomeCode(input.retentionReason ?? reasonCode, reasonCode) }
+        : {}),
+      ...(input.resultId ? { resultId: input.resultId } : {}),
+    },
+    source: mapSource({
+      provider: input.provider,
+      model: input.model,
+      source: input.source,
+      modelFallback: input.modelFallback,
+      fallbackReason: input.fallbackReason,
+    }),
+    reason: { code: reasonCode },
+  };
+}
+
+function deniedRouteOutcome(reason: string, retentionReason?: string): OutcomeReport {
+  const code = safeOutcomeCode(reason, 'denied');
+  return routeOutcomeReport({
+    terminal: 'denied',
+    content: 'not_applicable',
+    contentBasis: 'status',
+    change: 'not_applicable',
+    retentionStatus: 'not_attempted',
+    retentionReason: retentionReason ?? code,
+    reasonCode: code,
+  });
+}
+
+function failedRouteOutcome(reason: string, retentionReason?: string): OutcomeReport {
+  const code = safeOutcomeCode(reason, 'rewrite_failed');
+  return routeOutcomeReport({
+    terminal: 'failed',
+    content: 'unverified',
+    contentBasis: 'status',
+    change: 'not_applicable',
+    retentionStatus: 'not_attempted',
+    retentionReason: retentionReason ?? code,
+    reasonCode: code,
+  });
+}
+
+function staleRouteOutcome(): OutcomeReport {
+  return routeOutcomeReport({
+    terminal: 'stale',
+    content: 'not_applicable',
+    contentBasis: 'status',
+    change: 'not_applicable',
+    retentionStatus: 'not_attempted',
+    retentionReason: 'stale',
+    reasonCode: 'stale',
+  });
 }
 
 /**
@@ -318,6 +479,8 @@ interface RewriteStreamEvent {
   field?: string;
   actual?: number;
   kind?: string;
+  /** D01：拒绝/失败早退事件的统一 outcome */
+  outcome?: OutcomeReport;
 }
 
 /** 一次 rewrite 的增量出口；非流式路径传入空实现，通道仍走 stream:false。 */
@@ -368,6 +531,60 @@ function isClientCancelled(signal: AbortSignal | undefined): boolean {
   );
 }
 
+/** D09：路由内取消检查；外层 clientAbort.signal 只要 aborted 即取消（超时由内层 requestSignal 负责）。 */
+function throwIfRouteCancelled(signal: AbortSignal | undefined): void {
+  if (signal?.aborted || isClientCancelled(signal)) throw new CancelledError();
+}
+
+/**
+ * D09：等待共享在途 promise 时允许仅取消当前 waiter。
+ * abort 只 reject 本次等待（CancelledError），不会 abort/reject 原调用方共享的 promise。
+ */
+function waitForPromiseWithSignal<T>(
+  promise: Promise<T>,
+  signal: AbortSignal | undefined,
+  deadline?: number,
+  reserveMs = 0,
+  clock: Clock = systemClock,
+  schedule: Schedule = realSchedule,
+): Promise<T> {
+  // D09：取消优先检查；D07：本 waiter 带独立 deadline，超时只结束这次等待。
+  if (signal?.aborted) return Promise.reject(new CancelledError());
+  const remaining = deadline === undefined ? Number.POSITIVE_INFINITY : remainingModelMs(deadline, reserveMs, clock.now());
+  if (remaining <= 0) return Promise.reject(new RetryBudgetError(retryBudgetMs(), 1));
+  if (!signal && deadline === undefined) return promise;
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    let timer: { cancel(): void } | undefined;
+    let onAbort: (() => void) | undefined;
+    const cleanup = (): void => {
+      timer?.cancel();
+      if (signal && onAbort) signal.removeEventListener('abort', onAbort);
+    };
+    const finish = (fn: () => void): void => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      fn();
+    };
+    const onTimeout = (): void => finish(() => reject(new RetryBudgetError(retryBudgetMs(), 1)));
+    if (signal) {
+      onAbort = () => {
+        finish(() => reject(new CancelledError()));
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+    if (Number.isFinite(remaining)) {
+      timer = schedule(onTimeout, remaining);
+      if (settled) timer.cancel();
+    }
+    promise.then(
+      (value) => finish(() => resolve(value)),
+      (error) => finish(() => reject(error)),
+    );
+  });
+}
+
 /** 把 timeout / client abort 的 reason 传出来；不要只凭 AbortError 猜文案。 */
 function throwAbortReason(signal: AbortSignal | undefined): void {
   if (!signal?.aborted) return;
@@ -391,12 +608,15 @@ function requestSignal(timeoutSignal: AbortSignal, clientSignal?: AbortSignal): 
   return clientSignal ? AbortSignal.any([timeoutSignal, clientSignal]) : timeoutSignal;
 }
 
-function timeoutController(timeoutMs: number): { signal: AbortSignal; cancel: () => void } {
+function timeoutController(
+  timeoutMs: number,
+  schedule: Schedule = realSchedule,
+): { signal: AbortSignal; cancel: () => void } {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(new RewriteTimeoutError(timeoutMs)), timeoutMs);
+  const timer = schedule(() => controller.abort(new RewriteTimeoutError(timeoutMs)), Math.max(0, timeoutMs));
   return {
     signal: controller.signal,
-    cancel: () => clearTimeout(timer),
+    cancel: () => timer.cancel(),
   };
 }
 
@@ -504,16 +724,8 @@ function retryBackoffMs(code: string): number {
   return code === 'HTTP_429' ? 30_000 : 2_000;
 }
 
-/**
- * 退避前再看一眼语义：429 也可能是额度上限/账号余额停用，不是限流。
- * 这类错误重试只会白等，必须立即降级；纯 rate limit 仍按 30s 退避。
- */
-function isRetryableFailure(code: string, detail = ''): boolean {
-  return isRetryableFailureCode(code, detail);
-}
-
 /** 可被取消打断的等待；退避期间点取消必须立刻停，而不是等满 30s */
-function sleepWithAbort(ms: number, signal: AbortSignal): Promise<void> {
+function sleepWithAbort(ms: number, signal: AbortSignal, schedule: Schedule = realSchedule): Promise<void> {
   return new Promise((resolve, reject) => {
     if (signal.aborted) {
       try {
@@ -524,12 +736,16 @@ function sleepWithAbort(ms: number, signal: AbortSignal): Promise<void> {
       }
       return;
     }
-    const timer = setTimeout(() => {
+    let settled = false;
+    let timer: { cancel(): void } | undefined;
+    const cleanup = (): void => {
+      timer?.cancel();
       signal.removeEventListener('abort', onAbort);
-      resolve();
-    }, ms);
-    const onAbort = () => {
-      clearTimeout(timer);
+    };
+    const onAbort = (): void => {
+      if (settled) return;
+      settled = true;
+      cleanup();
       try {
         throwAbortReason(signal);
         reject(new Error('aborted'));
@@ -538,6 +754,13 @@ function sleepWithAbort(ms: number, signal: AbortSignal): Promise<void> {
       }
     };
     signal.addEventListener('abort', onAbort, { once: true });
+    timer = schedule(() => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve();
+    }, Math.max(0, ms));
+    if (settled) timer.cancel();
   });
 }
 
@@ -883,8 +1106,43 @@ async function recordModelHealth(
   );
 }
 
-/** 额度只冷却当前模型；限流/超时短冷却；鉴权、模型不存在、400 这类确定性错误长冷却 */
-function healthStatusFor(primary: FailurePrimary): Exclude<ModelHealthStatus, 'ok'> {
+/**
+ * D08：只保留错误消息与网络 errno/cause 机器码，不把响应正文或 key 带进决策；
+ * 兼容旧测试里错误只保留 message 的形态（如 TypeError('terminated')）。
+ */
+function failureDetail(error: unknown, fallback = 'unknown'): string {
+  const err = error as { message?: unknown; cause?: unknown; code?: unknown } | undefined;
+  const base =
+    typeof err?.message === 'string' && err.message.length > 0
+      ? err.message
+      : error === undefined || error === null
+        ? fallback
+        : String(error);
+  const maybeCause = err?.cause as { code?: unknown; message?: unknown } | undefined;
+  const extraCandidates = [maybeCause?.code, maybeCause?.message, err?.code];
+  const networkCode = extraCandidates.find(
+    (value): value is string =>
+      typeof value === 'string' && /^(?:ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ECONNABORTED|EPIPE|UND_ERR_[A-Z_]+)$/i.test(value),
+  );
+  return networkCode && !base.includes(networkCode) ? `${base} | ${networkCode}` : base;
+}
+
+/**
+ * D08：按分类给模型健康档位（不扩展落盘 schema）。
+ * quota→quota，rate_limit→rate，其余→error；A-82 兼容口径：NETWORK 传输抖动
+ * 与 TIMEOUT 保持旧 rate 档（旧测试固定 terminated 已出字 health=rate）。
+ */
+function healthStatusFor(primary: FailurePrimary, code = '', detail = ''): Exclude<ModelHealthStatus, 'ok'> {
+  if (code.length > 0) {
+    const failureClass = classifyFailure(code, detail);
+    if (failureClass === 'quota') return 'quota';
+    if (failureClass === 'rate_limit') return 'rate';
+    if (failureClass === 'unreachable') return 'error';
+    if (failureClass === 'transient') {
+      return code === 'NETWORK' || code === 'TIMEOUT' ? 'rate' : 'error';
+    }
+    return 'error';
+  }
   if (primary === 'quota') return 'quota';
   if (primary === 'rate_limit' || primary === 'timeout' || primary === 'network') return 'rate';
   return 'error';
@@ -981,8 +1239,9 @@ async function callOpenAiChat(
   timeoutMs: number,
   clientSignal?: AbortSignal,
   meta?: { thinkingFallback?: boolean },
+  schedule: Schedule = realSchedule,
 ): Promise<string> {
-  const timeout = timeoutController(timeoutMs);
+  const timeout = timeoutController(timeoutMs, schedule);
   const signal = requestSignal(timeout.signal, clientSignal);
   const plan = thinkingPlanFor(baseURL, model);
   try {
@@ -1039,8 +1298,9 @@ async function streamChatCompletions(
   timeoutMs: number,
   clientSignal: AbortSignal | undefined,
   hooks: { onDelta?: (text: string) => void; onReasoning?: () => void },
+  schedule: Schedule = realSchedule,
 ): Promise<string> {
-  const timeout = timeoutController(timeoutMs);
+  const timeout = timeoutController(timeoutMs, schedule);
   const signal = requestSignal(timeout.signal, clientSignal);
   try {
     if (isClientCancelled(clientSignal)) throw new CancelledError();
@@ -1136,9 +1396,11 @@ async function callOpenAiChatStream(
   clientSignal: AbortSignal | undefined,
   hooks: { onDelta?: (text: string) => void; onReasoning?: () => void },
   meta?: { thinkingFallback?: boolean },
+  clock: Clock = systemClock,
+  schedule: Schedule = realSchedule,
 ): Promise<string> {
   const plan = thinkingPlanFor(baseURL, model);
-  const startedAt = Date.now();
+  const startedAt = clock.now();
   let started = false;
   const wrapped = {
     onDelta: (text: string) => {
@@ -1150,15 +1412,19 @@ async function callOpenAiChatStream(
       hooks.onReasoning?.();
     },
   };
-  const send = (current: ThinkingPlan): Promise<string> =>
-    streamChatCompletions(
+  const send = (current: ThinkingPlan): Promise<string> => {
+    const remaining = timeoutMs - (clock.now() - startedAt);
+    if (remaining <= 0) return Promise.reject(new RewriteTimeoutError(timeoutMs));
+    return streamChatCompletions(
       `${baseURL.replace(/\/+$/, '')}/chat/completions`,
       apiKey,
       chatRequestBody(model, system, user, current, true),
-      Math.max(1_000, timeoutMs - (Date.now() - startedAt)),
+      remaining,
       clientSignal,
       wrapped,
+      schedule,
     );
+  };
   try {
     return await send(plan);
   } catch (error) {
@@ -1266,8 +1532,9 @@ async function callDeepseekDirect(
   model: string | undefined,
   timeoutMs: number,
   clientSignal?: AbortSignal,
+  schedule: Schedule = realSchedule,
 ): Promise<string> {
-  const timeout = timeoutController(timeoutMs);
+  const timeout = timeoutController(timeoutMs, schedule);
   const signal = requestSignal(timeout.signal, clientSignal);
   try {
     if (isClientCancelled(clientSignal)) throw new CancelledError();
@@ -1309,6 +1576,7 @@ async function callDeepseekDirectStream(
   timeoutMs: number,
   clientSignal: AbortSignal | undefined,
   hooks: { onDelta?: (text: string) => void; onReasoning?: () => void },
+  schedule: Schedule = realSchedule,
 ): Promise<string> {
   return streamChatCompletions(
     'https://api.deepseek.com/chat/completions',
@@ -1317,6 +1585,7 @@ async function callDeepseekDirectStream(
     timeoutMs,
     clientSignal,
     hooks,
+    schedule,
   );
 }
 
@@ -1367,12 +1636,13 @@ async function streamOnce(
   timeoutMs: number,
   clientSignal?: AbortSignal,
   hooks?: { onDelta?: (text: string) => void; onReasoning?: () => void },
+  schedule: Schedule = realSchedule,
 ): Promise<string> {
-  const timeout = timeoutController(timeoutMs);
+  const timeout = timeoutController(timeoutMs, schedule);
   const signal = requestSignal(timeout.signal, clientSignal);
   try {
     if (isClientCancelled(clientSignal)) throw new CancelledError();
-    const stream = llm.stream!({ provider, model, signal, messages });
+    const stream = llm.stream!({ provider, model, signal, messages, remainingMs: Math.max(0, timeoutMs) });
     let streamed = '';
     /** 有些 adapter 不分片：文本只出现在 block-end 的完整块里，这里做兜底 */
     let fromBlocks = '';
@@ -1462,11 +1732,20 @@ async function callHostLlm(
   system: string,
   user: string,
   model: string | undefined,
-  timeoutMs: number,
+  remainingProvider: (() => number) | number,
   clientSignal?: AbortSignal,
   hooks?: { onDelta?: (text: string) => void; onReasoning?: () => void },
+  schedule: Schedule = realSchedule,
 ): Promise<{ text: string; model: string }> {
   if (isClientCancelled(clientSignal)) throw new CancelledError();
+  const readRemaining = (): number =>
+    Math.max(0, typeof remainingProvider === 'function' ? remainingProvider() : remainingProvider);
+  const timeoutError = (): Error & { code?: string } => {
+    const error = new RewriteTimeoutError(REWRITE_TIMEOUT_MS) as Error & { code?: string };
+    error.message = `调用超时（${Math.round(readRemaining() / 1000)} 秒未返回）`;
+    error.code = REWRITE_TIMEOUT_CODE;
+    return error;
+  };
   if (typeof llm.stream === 'function') {
     const providers = listProviders(llm);
     if (providers.length === 0) throw new Error(`NO_PROVIDER(${describeProviders(llm)})`);
@@ -1478,47 +1757,109 @@ async function callHostLlm(
       { role: 'user', content: [{ type: 'text', text: `${system}\n\n${user}` }] },
     ];
     let lastError: Error | null = null;
-    // 逐个 route 试：不同部署注册的 provider 不同，账号登录与 API key 是两条路
+    let timedOut = false;
+    // D08：host 多 provider 也读统一分类：只有 rate_limit/transient/unreachable 才继续下一 provider；
+    // 旧测试固定的 MISSING_CREDENTIAL（宿主凭据未开放）保留换下一 provider 的兼容路径。
+    const canTryNextHostProvider = (message: string): boolean => {
+      if (/\bMISSING_CREDENTIAL\b/i.test(message)) return true;
+      const disposition = retryDisposition(failureCode(message), message);
+      return (
+        disposition.class === 'rate_limit' ||
+        disposition.class === 'transient' ||
+        disposition.class === 'unreachable'
+      );
+    };
+    const isMergeableSystemShape = (message: string): boolean => {
+      if (!/INVALID|UNSUPPORTED|BAD_REQUEST|400|MESSAGE/i.test(message)) return false;
+      return retryDisposition(failureCode(message), message).class === 'config';
+    };
+    // D07：每个 provider、每次合并 system 重试前都重算同一剩余；剩余 <=0 立即停止，不再试下一 provider。
     for (const provider of providers.slice(0, 3)) {
+      if (isClientCancelled(clientSignal)) throw new CancelledError();
+      const beforeProvider = readRemaining();
+      if (beforeProvider <= 0) {
+        lastError = timeoutError();
+        timedOut = true;
+        break;
+      }
       const chosen = model ?? pickModel(llm, provider) ?? 'deepseek-flash';
       try {
-        return { text: await streamOnce(llm, provider, chosen, withSystem, timeoutMs, clientSignal, hooks), model: chosen };
+        return {
+          text: await streamOnce(llm, provider, chosen, withSystem, beforeProvider, clientSignal, hooks, schedule),
+          model: chosen,
+        };
       } catch (error) {
         if (isClientCancelled(clientSignal) || isCancelledError(error)) throw new CancelledError();
-        const message = String((error as Error)?.message ?? '');
+        const message = failureDetail(error, '');
         lastError = error as Error;
-        if ((error as { code?: unknown })?.code === REWRITE_TIMEOUT_CODE) break;
-        // 参数形态问题：合并 system 再试同一 route
-        if (/INVALID|UNSUPPORTED|BAD_REQUEST|400|MESSAGE/i.test(message)) {
+        if ((error as { code?: unknown })?.code === REWRITE_TIMEOUT_CODE || /timeout|超时/i.test(message)) {
+          timedOut = true;
+          break;
+        }
+        // 参数形态问题：合并 system 再试同一 route（重试前重算剩余；仅 config/400 形态受分类约束）
+        if (isMergeableSystemShape(message)) {
+          const beforeMergeRetry = readRemaining();
+          if (beforeMergeRetry <= 0) {
+            lastError = timeoutError();
+            timedOut = true;
+            break;
+          }
           try {
-            return { text: await streamOnce(llm, provider, chosen, merged, timeoutMs, clientSignal, hooks), model: chosen };
+            return {
+              text: await streamOnce(llm, provider, chosen, merged, beforeMergeRetry, clientSignal, hooks, schedule),
+              model: chosen,
+            };
           } catch (second) {
             if (isClientCancelled(clientSignal) || isCancelledError(second)) throw new CancelledError();
-            if ((second as { code?: unknown })?.code === REWRITE_TIMEOUT_CODE) {
-              lastError = second as Error;
+            const secondMessage = failureDetail(second, '');
+            lastError = second as Error;
+            if ((second as { code?: unknown })?.code === REWRITE_TIMEOUT_CODE || /timeout|超时/i.test(secondMessage)) {
+              timedOut = true;
               break;
             }
-            lastError = second as Error;
+            if (!canTryNextHostProvider(secondMessage)) break;
+            continue;
           }
         }
-        // 换下一个 route 继续
+        // auth/quota/config/ambiguous 不切下一 provider；只有瞬时类（或旧 MISSING_CREDENTIAL 兼容）才继续。
+        if (!canTryNextHostProvider(message)) break;
       }
     }
-    throw new Error(`${String(lastError?.message ?? 'LLM_ERROR')} | ${describeProviders(llm)}`);
+    const finalError = new Error(`${String(lastError?.message ?? 'LLM_ERROR')} | ${describeProviders(llm)}`) as Error & {
+      code?: string;
+    };
+    if (timedOut) finalError.code = REWRITE_TIMEOUT_CODE;
+    throw finalError;
   }
 
-  const timeout = timeoutController(timeoutMs);
-  const signal = requestSignal(timeout.signal, clientSignal);
-  try {
-    if (typeof llm.complete === 'function') {
-      const out = await llm.complete({ system, user, model, signal });
+  if (typeof llm.complete === 'function') {
+    const remaining = readRemaining();
+    if (remaining <= 0) throw timeoutError();
+    const timeout = timeoutController(remaining, schedule);
+    const signal = requestSignal(timeout.signal, clientSignal);
+    try {
+      if (isClientCancelled(clientSignal)) throw new CancelledError();
+      const out = await llm.complete({ system, user, model, signal, remainingMs: remaining });
       const text = extractText(out).trim();
       if (text.length > 0) return { text, model: model ?? 'host-default' };
+    } catch (error) {
+      throwAbortReason(signal);
+      throw error;
+    } finally {
+      timeout.cancel();
     }
-    if (typeof llm.chat === 'function') {
+  }
+  if (typeof llm.chat === 'function') {
+    const remaining = readRemaining();
+    if (remaining <= 0) throw timeoutError();
+    const timeout = timeoutController(remaining, schedule);
+    const signal = requestSignal(timeout.signal, clientSignal);
+    try {
+      if (isClientCancelled(clientSignal)) throw new CancelledError();
       const out = await llm.chat({
         model,
         signal,
+        remainingMs: remaining,
         messages: [
           { role: 'system', content: system },
           { role: 'user', content: user },
@@ -1526,14 +1867,14 @@ async function callHostLlm(
       });
       const text = extractText(out).trim();
       if (text.length > 0) return { text, model: model ?? 'host-default' };
+    } catch (error) {
+      throwAbortReason(signal);
+      throw error;
+    } finally {
+      timeout.cancel();
     }
-    throw new Error('NO_STREAM_METHOD');
-  } catch (error) {
-    throwAbortReason(signal);
-    throw error;
-  } finally {
-    timeout.cancel();
   }
+  throw new Error('NO_STREAM_METHOD');
 }
 
 /**
@@ -1553,9 +1894,28 @@ interface LastRewriteInfo {
   projectId?: string;
   /** 0.49 T4：本次样本能否计入模型基线（profile + 有模型名 + 非降级 + 非 partial） */
   validSample?: boolean;
+  /** D01：与响应同口径的 outcome */
+  outcome?: OutcomeReport;
+  /** D02：细分内容失败/裁剪问题（固定顺序） */
+  contentIssues?: ContentIssue[];
+  /** D02：保留项复验（安全标签） */
+  retained?: RetainedProof;
+  /** D03：再次修改逐条落实证明（不写 audit/diagnostics） */
+  delta?: RefineDelta;
+  /** D10：统一模型来源标注；新记录必填，旧记录缺省不合成 */
+  modelSource?: ResultModelSource;
 }
 
-type LastFailureInfo = FailureReport & { at: string; channel: string; sessionId?: string; projectId?: string };
+type LastFailureInfo = FailureReport & {
+  at: string;
+  channel: string;
+  sessionId?: string;
+  projectId?: string;
+  /** D10：失败旁路同口径模型来源标注（按需） */
+  modelSource?: ResultModelSource;
+};
+
+type ChannelFallbackReason = 'host_fallback' | 'direct_fallback';
 
 interface PreparedRewrite {
   text: string;
@@ -1569,6 +1929,10 @@ interface PreparedRewrite {
   decision: TaskDecision;
   messages: { system: string; user: string };
   model: string | undefined;
+  /** D03：refine 增量条目规划（本地格式先应用，原稿哈希基准） */
+  refinePlan?: RefinePlan;
+  /** D03：当前稿原文（change 判定与 model 复验基准，不被本地格式改写） */
+  refineBaseText?: string;
 }
 
 function prepareRewrite(body: PreviewBody, config: ResolvedConfig): PreparedRewrite {
@@ -1585,7 +1949,9 @@ function prepareRewrite(body: PreviewBody, config: ResolvedConfig): PreparedRewr
   const stage: PreparedRewrite['stage'] = isRefine ? 'refine' : body.stage === 'expand' ? 'expand' : 'raw';
   const sourceText =
     typeof body.sourceText === 'string' && body.sourceText.trim().length > 0 ? body.sourceText : text;
-  const constraintText = typeof body.constraintText === 'string' ? body.constraintText : '';
+  const rawConstraintText = typeof body.constraintText === 'string' ? body.constraintText : '';
+  const refinePlan = isRefine ? buildRefinePlan(sourceText, rawConstraintText, text) : undefined;
+  const constraintText = refinePlan ? refinePlan.workingDraft : rawConstraintText;
   const pre = preprocess(sourceText, config.values.maxInputChars);
   const requestedTier = pickTier(body.tier) ?? config.values.defaultTier;
   const classification = selectTier({
@@ -1616,6 +1982,7 @@ function prepareRewrite(body: PreviewBody, config: ResolvedConfig): PreparedRewr
     decision,
     messages,
     model,
+    ...(refinePlan ? { refinePlan, refineBaseText: rawConstraintText } : {}),
   };
 }
 
@@ -1626,17 +1993,24 @@ interface RetryEvent {
 }
 
 /**
- * 单通道重试：只处理 429 / 5xx / 网络瞬时故障 / UNKNOWN，最多 3 次，退避计入总预算。
+ * 单通道重试（D08）：统一走 retryDisposition，仅 rate_limit / transient / unreachable
+ * 允许同候选最多 3 次总尝试；auth / quota / config / ambiguous 立即抛出，不退避。
  *
- * 不换通道——换通道仍由 runRewriteChannels 的四级顺序负责；
+ * 不换通道——换通道仍由 runRewriteChannels 的四级顺序与 C04 授权清单负责；
  * 这里只回答「同一个通道要不要再试一次」。
  */
 async function withChannelRetry<T>(args: {
   deadline: number;
+  /** D07：已按总预算计算好的有效返回预留 */
+  reserveMs: number;
+  clock: Clock;
+  schedule: Schedule;
   signal: AbortSignal;
   sink: RewriteSink;
   /** retry.enabled=false 时回到 0.33：失败立刻换通道 */
   enabled: boolean;
+  /** 单次尝试局部上限（主/备模型超时）；仍会被共享剩余再次截断 */
+  attemptLimitMs?: number;
   /** 已经给客户端发过正文，重试会拼出两段开头，只能 partial 收尾 */
   hasVisibleOutput: () => boolean;
   attempt: (timeoutMs: number) => Promise<T>;
@@ -1645,28 +2019,35 @@ async function withChannelRetry<T>(args: {
 }): Promise<T> {
   let attemptNo = 0;
   while (true) {
+    throwIfRouteCancelled(args.signal);
     attemptNo += 1;
-    const remaining = args.deadline - Date.now();
+    const remaining = remainingModelMs(args.deadline, args.reserveMs, args.clock.now());
     if (remaining <= 0) throw new RetryBudgetError(retryBudgetMs(), attemptNo);
-    const attemptStarted = Date.now();
+    const attemptTimeout = Math.min(args.attemptLimitMs ?? REWRITE_TIMEOUT_MS, remaining);
+    if (attemptTimeout <= 0) throw new RetryBudgetError(retryBudgetMs(), attemptNo);
+    const attemptStarted = args.clock.now();
     try {
-      return await args.attempt(Math.min(REWRITE_TIMEOUT_MS, remaining));
+      return await args.attempt(attemptTimeout);
     } catch (error) {
-      if (isClientCancelled(args.signal) || isCancelledError(error)) throw new CancelledError();
-      const detail = (error as Error)?.message ?? 'unknown';
+      if (isClientCancelled(args.signal) || isCancelledError(error) || args.signal.aborted) throw new CancelledError();
+      const detail = failureDetail(error);
       const code = failureCode(detail);
-      if (!args.enabled || !isRetryableFailure(code, detail) || args.hasVisibleOutput() || attemptNo >= RETRY_MAX_ATTEMPTS) throw error;
+      const disposition = retryDisposition(code, detail);
+      // D08：仅 rate_limit / transient / unreachable 同候选限次重试；auth/quota/config/ambiguous 立即抛出。
+      if (!args.enabled || !disposition.retrySameCandidate || args.hasVisibleOutput() || attemptNo >= RETRY_MAX_ATTEMPTS) throw error;
       const wait = retryBackoffMs(code);
-      // 等完这次退避就没有预算做下一次尝试：直接按 TIMEOUT 收尾，不白等
-      if (Date.now() + wait >= args.deadline) throw new RetryBudgetError(retryBudgetMs(), attemptNo + 1);
-      args.onRetry?.({ code, latencyMs: Date.now() - attemptStarted, attempt: attemptNo });
+      // D07：等完这次退避会侵占返回预留/超出 deadline：直接按 TIMEOUT 收尾，不睡眠、不重试
+      if (args.clock.now() + wait + args.reserveMs >= args.deadline) {
+        throw new RetryBudgetError(retryBudgetMs(), attemptNo + 1);
+      }
+      args.onRetry?.({ code, latencyMs: args.clock.now() - attemptStarted, attempt: attemptNo });
       args.sink.phase('retry_wait', {
         retryIn: Math.ceil(wait / 1000),
         attempt: attemptNo,
         max: RETRY_MAX_ATTEMPTS,
       });
-      await sleepWithAbort(wait, args.signal);
-      if (isClientCancelled(args.signal)) throw new CancelledError();
+      await sleepWithAbort(wait, args.signal, args.schedule);
+      throwIfRouteCancelled(args.signal);
       // 退避结束回到思考态；客户端据此停掉倒计时
       args.sink.phase('thinking');
     }
@@ -1690,6 +2071,10 @@ async function runRewriteChannels(args: {
   sink: RewriteSink;
   /** 请求开始时间 + 总预算 */
   deadline: number;
+  /** D07：统一剩余/调度/有效预留 */
+  reserveMs: number;
+  clock: Clock;
+  schedule: Schedule;
   /** C09：健康状态按项目隔离 */
   projectId?: string;
 }): Promise<{
@@ -1699,8 +2084,12 @@ async function runRewriteChannels(args: {
   retryEvents: RetryEvent[];
   /** 是否已向客户端发出过增量；已出字时不能再做 underMin 重试，避免拼出两段开头。 */
   visibleStarted: boolean;
+  /** D10：宿主/直连通道是否属于前序通道失败后的降级切换 */
+  channelFallbackReason?: ChannelFallbackReason;
 }> {
-  const { prepared, llm, config, channels, signal, sink, deadline, projectId } = args;
+  const { prepared, llm, config, channels, signal, sink, deadline, projectId, clock, schedule, reserveMs } = args;
+  const remainingNow = (): number => remainingModelMs(deadline, reserveMs, clock.now());
+  throwIfRouteCancelled(signal);
   const { messages, model, stage, sourceText, constraintText, classification } = prepared;
   const language = classification.language;
   const errors: string[] = [];
@@ -1710,12 +2099,18 @@ async function runRewriteChannels(args: {
     retryEvents.push(event);
   };
   let outcome: RewriteOutcome | undefined;
+  /** D08：ambiguous 立即终止本次动作的全部后续云端切换（候选/全局/宿主/直连）。 */
+  let ambiguousTerminal = false;
   /** 只有真正进入授权通道调用/尝试才计数，供 fallbackPolicy=error 与矩阵核对 */
   let authorizedAttempts = 0;
   let deltasStarted = false;
   /** 已发给客户端的正文，用于「已出字后不能重试」的 partial 收尾 */
   let visibleText = '';
   let partialFailure: FailureReport | undefined;
+  // D10：记录通道切换来源，供 modelSource.fallbackReason 映射 host_fallback/direct_fallback。
+  let profileFailureSeen = false;
+  let hostFailureSeen = false;
+  let directFailureSeen = false;
 
   /** 谁先出字谁拥有增量；后续通道只负责兜底结果 */
   const hooksFor = (): { onDelta?: (text: string) => void; onReasoning?: () => void } | undefined => {
@@ -1776,6 +2171,8 @@ async function runRewriteChannels(args: {
             signal,
             hooks,
             meta,
+            clock,
+            schedule,
           )
         : await callOpenAiChat(
             active.baseURL,
@@ -1786,16 +2183,17 @@ async function runRewriteChannels(args: {
             timeoutMs,
             signal,
             meta,
+            schedule,
           );
     };
     const allCandidates = modelCandidates(active);
     const candidates = allCandidates.slice(0, MODEL_POOL_MAX_ATTEMPTS);
     const health = readModelHealth();
-    const healthNow = Date.now();
+    const healthNow = clock.now();
     let firstFallbackReason: 'quota' | 'rate' | 'error' | undefined;
 
     for (let index = 0; index < candidates.length; index += 1) {
-      if (isClientCancelled(signal)) throw new CancelledError();
+      throwIfRouteCancelled(signal);
       if (deltasStarted) break;
       const modelName = candidates[index];
       const entry = findModelHealth(health, active.id, modelName, projectId);
@@ -1810,8 +2208,10 @@ async function runRewriteChannels(args: {
       }
 
       const primaryCandidate = modelName === active.model;
-      const remaining = deadline - Date.now();
-      const budget = primaryCandidate ? Math.min(REWRITE_TIMEOUT_MS, remaining) : backupTimeoutFor(active, modelName, remaining);
+      const remaining = remainingNow();
+      const budget = primaryCandidate
+        ? Math.min(REWRITE_TIMEOUT_MS, remaining)
+        : backupTimeoutFor(active, modelName, remaining);
       const plan = thinkingPlanFor(active.baseURL, modelName);
       // 主模型只要还有正预算就试一次；备用候选不足 1s 直接判超时，避免必然失败的调用
       if (budget <= 0 || (!primaryCandidate && budget < 1_000)) {
@@ -1825,12 +2225,16 @@ async function runRewriteChannels(args: {
         break;
       }
 
-      const startedAt = Date.now();
+      const startedAt = clock.now();
       const attemptMeta: { thinkingFallback?: boolean } = {};
       try {
         authorizedAttempts += 1;
         const generated = await withChannelRetry({
-          deadline: Math.min(deadline, Date.now() + budget),
+          deadline,
+          reserveMs,
+          clock,
+          schedule,
+          attemptLimitMs: budget,
           signal,
           sink,
           enabled: config.values.retryEnabled !== false,
@@ -1838,12 +2242,13 @@ async function runRewriteChannels(args: {
           onRetry,
           attempt: async (timeoutMs) => generate(modelName, timeoutMs, attemptMeta),
         });
-        await recordModelHealth(active.id, modelName, 'ok', Date.now() - startedAt, undefined, projectId);
+        throwIfRouteCancelled(signal);
+        await recordModelHealth(active.id, modelName, 'ok', clock.now() - startedAt, undefined, projectId);
         poolAttempts.push({
           model: modelName,
           code: 'OK',
           hint: '调用成功',
-          latencyMs: Date.now() - startedAt,
+          latencyMs: clock.now() - startedAt,
           health: 'ok',
           providerId: active.id,
           providerName: active.name,
@@ -1871,17 +2276,19 @@ async function runRewriteChannels(args: {
         };
         break;
       } catch (error) {
-        if (isClientCancelled(signal) || isCancelledError(error)) throw new CancelledError();
-        const detail = (error as Error)?.message ?? 'unknown';
+        if (isClientCancelled(signal) || isCancelledError(error) || signal.aborted) throw new CancelledError();
+        const detail = failureDetail(error);
         const code = failureCode(detail);
+        const disposition = retryDisposition(code, detail);
+        if (disposition.class === 'ambiguous') ambiguousTerminal = true;
         const explanation = explainFailure(code, detail, language);
-        const healthStatus = healthStatusFor(explanation.primary);
-        await recordModelHealth(active.id, modelName, healthStatus, Date.now() - startedAt, code, projectId);
+        const healthStatus = healthStatusFor(explanation.primary, code, detail);
+        await recordModelHealth(active.id, modelName, healthStatus, clock.now() - startedAt, code, projectId);
         poolAttempts.push({
           model: modelName,
           code,
           hint: explanation.label,
-          latencyMs: Date.now() - startedAt,
+          latencyMs: clock.now() - startedAt,
           health: healthStatus,
           providerId: active.id,
           providerName: active.name,
@@ -1899,7 +2306,7 @@ async function runRewriteChannels(args: {
         errors.push(`配置「${active.name}」模型 ${modelName} 调用失败：${detail}`);
         firstFallbackReason ??= healthStatus;
         if (settlePartial('profile', active.name, modelName, detail)) break;
-        if (deltasStarted) break;
+        if (disposition.class === 'ambiguous' || deltasStarted) break;
       }
     }
 
@@ -1925,6 +2332,9 @@ async function runRewriteChannels(args: {
       detail: '',
     });
   }
+  if (active && activeAuthorized && outcome === undefined && partialFailure === undefined) {
+    profileFailureSeen = true;
+  }
 
   // 1.5) 跨 provider 兜底：仅在 active 同 provider 候选全部失败、没出字、没取消、
   // 预算还够一次短调用时触发。默认关闭，顺序由用户在配置页显式选择。
@@ -1933,12 +2343,13 @@ async function runRewriteChannels(args: {
     outcome === undefined &&
     partialFailure === undefined &&
     !deltasStarted &&
+    !ambiguousTerminal &&
     poolExhausted &&
     active !== null &&
     activeAuthorized &&
     globalFallback?.enabled === true &&
     globalFallback.order.length > 0 &&
-    Date.now() < deadline - 1_000
+    remainingNow() > 0
   ) {
     const activeCandidates = modelCandidates(active).slice(0, MODEL_POOL_MAX_ATTEMPTS);
     let crossAttempts = 0;
@@ -1950,11 +2361,11 @@ async function runRewriteChannels(args: {
       // 跨 provider 每个只取主模型 + 池首项，避免把一次兜底拖成全量巡检
       for (const modelName of modelCandidates(profile).slice(0, 2)) {
         if (poolAttempts.length >= MODEL_POOL_MAX_ATTEMPTS) break outer;
-        if (isClientCancelled(signal)) throw new CancelledError();
+        throwIfRouteCancelled(signal);
         if (deltasStarted || partialFailure !== undefined) break outer;
-        if (Date.now() >= deadline - 1_000) break outer;
+        if (remainingNow() <= 0) break outer;
         const health = findModelHealth(readModelHealth(), profile.id, modelName, projectId);
-        if (isModelCooling(health, Date.now())) {
+        if (isModelCooling(health, clock.now())) {
           const status = health!.status === 'ok' ? 'rate' : health!.status;
           const code = status === 'quota' ? 'QUOTA_EXCEEDED' : status === 'rate' ? 'HTTP_429' : 'MODEL_NOT_FOUND';
           poolAttempts.push({
@@ -1975,8 +2386,8 @@ async function runRewriteChannels(args: {
           });
           continue;
         }
-        const startedAt = Date.now();
-        const remaining = deadline - Date.now() - 500;
+        const startedAt = clock.now();
+        const remaining = remainingNow();
         const timeoutMs = backupTimeoutFor(profile, modelName, remaining);
         const plan = thinkingPlanFor(profile.baseURL, modelName);
         if (timeoutMs < 1_000) break outer;
@@ -1993,14 +2404,16 @@ async function runRewriteChannels(args: {
             timeoutMs,
             signal,
             attemptMeta,
+            schedule,
           );
-          await recordModelHealth(profile.id, modelName, 'ok', Date.now() - startedAt, undefined, projectId);
+          throwIfRouteCancelled(signal);
+          await recordModelHealth(profile.id, modelName, 'ok', clock.now() - startedAt, undefined, projectId);
           crossAttempts += 1;
           poolAttempts.push({
             model: modelName,
             code: 'OK',
             hint: '调用成功',
-            latencyMs: Date.now() - startedAt,
+            latencyMs: clock.now() - startedAt,
             health: 'ok',
             providerId: profile.id,
             providerName: profile.name,
@@ -2030,18 +2443,19 @@ async function runRewriteChannels(args: {
           };
           break outer;
         } catch (error) {
-          if (isClientCancelled(signal) || isCancelledError(error)) throw new CancelledError();
+          if (isClientCancelled(signal) || isCancelledError(error) || signal.aborted) throw new CancelledError();
           crossAttempts += 1;
-          const detail = (error as Error)?.message ?? 'unknown';
+          const detail = failureDetail(error);
           const code = failureCode(detail);
+          const disposition = retryDisposition(code, detail);
           const explanation = explainFailure(code, detail, language);
-          const healthStatus = healthStatusFor(explanation.primary);
-          await recordModelHealth(profile.id, modelName, healthStatus, Date.now() - startedAt, code, projectId);
+          const healthStatus = healthStatusFor(explanation.primary, code, detail);
+          await recordModelHealth(profile.id, modelName, healthStatus, clock.now() - startedAt, code, projectId);
           poolAttempts.push({
             model: modelName,
             code,
             hint: explanation.label,
-            latencyMs: Date.now() - startedAt,
+            latencyMs: clock.now() - startedAt,
             health: healthStatus,
             providerId: profile.id,
             providerName: profile.name,
@@ -2057,6 +2471,10 @@ async function runRewriteChannels(args: {
             detail,
           });
           errors.push(`跨配置「${profile.name}」模型 ${modelName} 调用失败：${detail}`);
+          if (disposition.class === 'ambiguous') {
+            ambiguousTerminal = true;
+            break outer;
+          }
         }
       }
     }
@@ -2084,21 +2502,37 @@ async function runRewriteChannels(args: {
       return undefined;
     }
     try {
+      const remainingBefore = remainingNow();
+      if (remainingBefore <= 0) {
+        const detail = `总预算 ${Math.round(retryBudgetMs() / 1000)} 秒已用尽`;
+        errors.push(detail);
+        failureChannels.push({
+          name: '宿主账号',
+          code: 'TIMEOUT',
+          hint: explainFailure('TIMEOUT', detail, language).label,
+          detail,
+        });
+        return undefined;
+      }
       authorizedAttempts += 1;
       const generated = await callHostLlm(
         llm,
         messages.system,
         messages.user,
         model,
-        REWRITE_TIMEOUT_MS,
+        () => Math.min(REWRITE_TIMEOUT_MS, remainingNow()),
         signal,
         hooksFor(),
+        schedule,
       );
       return { text: generated.text, provider: 'host-llm', model: generated.model };
     } catch (error) {
       if (isClientCancelled(signal) || isCancelledError(error)) throw new CancelledError();
-      const detail = (error as Error)?.message ?? 'llm_failed';
+      hostFailureSeen = true;
+      const detail = failureDetail(error, 'llm_failed');
       const code = failureCode(detail);
+      const disposition = retryDisposition(code, detail);
+      if (disposition.class === 'ambiguous') ambiguousTerminal = true;
       errors.push(detail);
       failureChannels.push({
         name: '宿主账号',
@@ -2129,6 +2563,10 @@ async function runRewriteChannels(args: {
       const directModel = model ?? 'deepseek-chat';
       const generated = await withChannelRetry({
         deadline,
+        reserveMs,
+        clock,
+        schedule,
+        attemptLimitMs: REWRITE_TIMEOUT_MS,
         signal,
         sink,
         enabled: config.values.retryEnabled !== false,
@@ -2137,15 +2575,18 @@ async function runRewriteChannels(args: {
         attempt: async (timeoutMs) => {
           const hooks = hooksFor();
           return hooks
-            ? await callDeepseekDirectStream(messages.system, messages.user, apiKey, model, timeoutMs, signal, hooks)
-            : await callDeepseekDirect(messages.system, messages.user, apiKey, model, timeoutMs, signal);
+            ? await callDeepseekDirectStream(messages.system, messages.user, apiKey, model, timeoutMs, signal, hooks, schedule)
+            : await callDeepseekDirect(messages.system, messages.user, apiKey, model, timeoutMs, signal, schedule);
         },
       });
       return { text: generated, provider: 'deepseek-api', model: directModel };
     } catch (error) {
       if (isClientCancelled(signal) || isCancelledError(error)) throw new CancelledError();
-      const detail = (error as Error)?.message ?? 'unknown';
+      directFailureSeen = true;
+      const detail = failureDetail(error);
       const code = failureCode(detail);
+      const disposition = retryDisposition(code, detail);
+      if (disposition.class === 'ambiguous') ambiguousTerminal = true;
       if (!settlePartial('deepseek-api', '直连', model ?? 'deepseek-chat', detail)) {
         errors.push(`直连失败：${detail}`);
         failureChannels.push({
@@ -2164,9 +2605,9 @@ async function runRewriteChannels(args: {
   const attempts = configuredOrder
     .filter((kind) => (kind === 'host' ? isHostAuthorized(channels) : isDirectAuthorized(channels)))
     .map((kind) => (kind === 'host' ? attemptHost : attemptDirect));
-  if (outcome === undefined) {
+  if (outcome === undefined && !ambiguousTerminal) {
     // 预算已花完就不再开下一个通道：再开也只会立刻超时，反而把失败拖长
-    if (Date.now() >= deadline) {
+    if (remainingNow() <= 0) {
       if (!failureChannels.some((channel) => channel.code === 'TIMEOUT')) {
         failureChannels.push({
           name: '时间预算',
@@ -2177,24 +2618,33 @@ async function runRewriteChannels(args: {
       }
     } else {
       for (const attempt of attempts) {
+        throwIfRouteCancelled(signal);
         outcome = await attempt();
+        throwIfRouteCancelled(signal);
         if (outcome !== undefined) break;
-        if (Date.now() >= deadline) break;
+        if (ambiguousTerminal) break;
+        if (remainingNow() <= 0) break;
       }
     }
   }
 
+  let channelFallbackReason: ChannelFallbackReason | undefined;
+  if (outcome?.provider === 'host-llm' && (profileFailureSeen || directFailureSeen)) {
+    channelFallbackReason = 'host_fallback';
+  } else if (outcome?.provider === 'deepseek-api' && (profileFailureSeen || hostFailureSeen)) {
+    channelFallbackReason = 'direct_fallback';
+  }
+
   // 3.5) A3 opt-in 硬失败：已有配置、一次都没成功、也没出过字时，不再伪装成本地模板。
   // 没有 active 配置的首次使用不在此列，仍走 4) 的模板，保证空手也能用。
-  if (
-    config.values.fallbackPolicy === 'error' &&
+  if (config.values.fallbackPolicy === 'error' &&
     active !== null &&
     authorizedAttempts > 0 &&
     outcome === undefined &&
     !deltasStarted &&
     visibleText.trim().length === 0
   ) {
-    if (isClientCancelled(signal)) throw new CancelledError();
+    throwIfRouteCancelled(signal);
     const hardFailure = buildFailureReport(
       failureChannels.length > 0
         ? failureChannels
@@ -2208,12 +2658,13 @@ async function runRewriteChannels(args: {
       poolAttempts,
       retryEvents,
       visibleStarted: deltasStarted,
+      ...(channelFallbackReason ? { channelFallbackReason } : {}),
     };
   }
 
   // 4) 兜底：本地场景模板，保证用户点了就有东西
   // 客户端已经断开时不能再走兜底：否则取消会变成一次模板生成并落盘。
-  if (isClientCancelled(signal)) throw new CancelledError();
+  throwIfRouteCancelled(signal);
   const local = localRewrite(sourceText, classification.intent, language, prepared.decision);
   const localText =
     stage === 'refine' && constraintText.trim().length > 0
@@ -2240,7 +2691,14 @@ async function runRewriteChannels(args: {
         )
       : undefined);
 
-  return { finalOutcome, failure, poolAttempts, retryEvents, visibleStarted: deltasStarted };
+  return {
+    finalOutcome,
+    failure,
+    poolAttempts,
+    retryEvents,
+    visibleStarted: deltasStarted,
+    ...(channelFallbackReason ? { channelFallbackReason } : {}),
+  };
 }
 
 interface AutoCompressResult {
@@ -2315,8 +2773,13 @@ async function compressRefineOutcome(args: {
   channels: EffectiveChannelPolicy;
   signal: AbortSignal;
   deadline: number;
+  /** D07：统一时钟/调度/有效预留 */
+  clock: Clock;
+  schedule: Schedule;
+  reserveMs: number;
 }): Promise<{ outcome: RewriteOutcome; compression?: AutoCompressResult }> {
-  const { prepared, deps, channels, signal, deadline } = args;
+  const { prepared, deps, channels, signal, deadline, clock, schedule, reserveMs } = args;
+  throwIfRouteCancelled(signal);
   let before = args.outcome;
   const cap = parseCharCap(prepared.text);
   if (
@@ -2403,7 +2866,7 @@ async function compressRefineOutcome(args: {
     }),
   });
 
-  const remaining = deadline - Date.now();
+  const remaining = remainingModelMs(deadline, reserveMs, clock.now());
   if (remaining < 5_000) return fail('compress_budget_exhausted');
   if (isClientCancelled(signal)) throw new CancelledError();
 
@@ -2539,7 +3002,9 @@ async function compressRefineOutcome(args: {
   });
 
   const request = async (payload: { system: string; user: string }): Promise<string> => {
-    const timeoutMs = Math.min(REWRITE_TIMEOUT_MS, Math.max(1_000, deadline - Date.now()));
+    throwIfRouteCancelled(signal);
+    const timeoutMs = Math.min(REWRITE_TIMEOUT_MS, remainingModelMs(deadline, reserveMs, clock.now()));
+    if (timeoutMs <= 0) throw new RewriteTimeoutError(0);
     if (before.provider === 'profile') {
       const store = loadProviders();
       // 跨 provider 成功时 active 可能还在冷却；压缩必须回到产出正文的那个 provider
@@ -2548,14 +3013,18 @@ async function compressRefineOutcome(args: {
         if (!target || !isProfileAuthorized(channels, target.id) || (before.profileName !== undefined && target.name !== before.profileName)) {
           throw new Error('compress_channel_mismatch');
         }
+        const targetTimeout = modelTimeoutFor(target, before.modelFallback.to, remainingModelMs(deadline, reserveMs, clock.now()));
+        if (targetTimeout <= 0) throw new RewriteTimeoutError(0);
         return callOpenAiChat(
           target.baseURL,
           target.apiKey,
           before.modelFallback.to,
           payload.system,
           payload.user,
-          modelTimeoutFor(target, before.modelFallback.to, deadline - Date.now()),
+          targetTimeout,
           signal,
+          undefined,
+          schedule,
         );
       }
       const active = activeProfile(store);
@@ -2573,14 +3042,22 @@ async function compressRefineOutcome(args: {
       ) {
         throw new Error('compress_channel_mismatch');
       }
+      const activeTimeout = modelTimeoutFor(
+        active,
+        effectiveModel ?? active.model,
+        remainingModelMs(deadline, reserveMs, clock.now()),
+      );
+      if (activeTimeout <= 0) throw new RewriteTimeoutError(0);
       return callOpenAiChat(
         active.baseURL,
         active.apiKey,
         effectiveModel ?? active.model,
         payload.system,
         payload.user,
-        modelTimeoutFor(active, effectiveModel ?? active.model, deadline - Date.now()),
+        activeTimeout,
         signal,
+        undefined,
+        schedule,
       );
     }
     if (before.provider === 'host-llm') {
@@ -2596,8 +3073,10 @@ async function compressRefineOutcome(args: {
         payload.system,
         payload.user,
         before.model ?? prepared.model,
-        timeoutMs,
+        () => Math.min(REWRITE_TIMEOUT_MS, remainingModelMs(deadline, reserveMs, clock.now())),
         signal,
+        undefined,
+        schedule,
       );
       return generated.text;
     }
@@ -2612,6 +3091,7 @@ async function compressRefineOutcome(args: {
         before.model ?? prepared.model,
         timeoutMs,
         signal,
+        schedule,
       );
     }
     throw new Error('compress_no_model');
@@ -2622,9 +3102,10 @@ async function compressRefineOutcome(args: {
   try {
     const candidate = await request(messages);
     calls = 1;
+    throwIfRouteCancelled(signal);
     first = evaluate(candidate);
   } catch (error) {
-    if (isClientCancelled(signal) || isCancelledError(error)) throw new CancelledError();
+    if (isClientCancelled(signal) || isCancelledError(error) || signal.aborted) throw new CancelledError();
     const code = String((error as Error)?.message ?? '');
     if (code === 'compress_channel_mismatch' || code === 'compress_channel_unavailable' || code === 'compress_no_model') {
       // 0.46 T2：压缩模型不可用（额度耗尽/通道切换/未配置）时，不能让超限正文原样放行。
@@ -2715,7 +3196,7 @@ async function compressRefineOutcome(args: {
   }
 
   // 低上限：第一次失败后做一次 cap-first（不是普通重试），仍然失败才承认 cap_unreachable。
-  if (Date.now() - deadline > -1_000) {
+  if (remainingModelMs(deadline, reserveMs, clock.now()) < 1_000) {
     return fail('cap_unreachable', 1, first.rejectDetail, first.anchorCoverage, first.criticalCoverage);
   }
   if (!capFirstMessages || calls >= AUTO_COMPRESS_MAX_CALLS) {
@@ -2737,9 +3218,10 @@ async function compressRefineOutcome(args: {
   try {
     const candidate = await request(capFirstRepair);
     calls += 1;
+    throwIfRouteCancelled(signal);
     second = evaluate(candidate);
   } catch (error) {
-    if (isClientCancelled(signal) || isCancelledError(error)) throw new CancelledError();
+    if (isClientCancelled(signal) || isCancelledError(error) || signal.aborted) throw new CancelledError();
     return fail('cap_unreachable', calls, first.rejectDetail, first.anchorCoverage, first.criticalCoverage);
   }
   const settledSecond = settle(second, calls);
@@ -2782,6 +3264,136 @@ interface UnderMinRetryInfo {
   recovered: boolean;
 }
 
+function modelSourceKindFromProvider(provider: RewriteOutcome['provider']): ResultModelSource['source'] {
+  if (provider === 'profile') return 'profile';
+  if (provider === 'host-llm') return 'host';
+  if (provider === 'deepseek-api') return 'direct';
+  if (provider === 'local-template') return 'local';
+  return 'none';
+}
+
+function resolveModelSourceRequestedModel(args: {
+  finalOutcome: RewriteOutcome;
+  preparedModel?: string;
+  requestedProfileModel?: string;
+}): string {
+  const preparedModel = typeof args.preparedModel === 'string' ? args.preparedModel.trim() : '';
+  const profileModel = typeof args.requestedProfileModel === 'string' ? args.requestedProfileModel.trim() : '';
+  const provider = args.finalOutcome.provider;
+  if (provider === 'profile') {
+    if (profileModel.length > 0) return profileModel;
+    const fallback = args.finalOutcome.modelFallback;
+    const from = fallback && typeof fallback.from === 'string' ? fallback.from.trim() : '';
+    if (from.length > 0) return from;
+    return String(args.finalOutcome.model ?? '').trim();
+  }
+  if (provider === 'deepseek-api') {
+    return preparedModel.length > 0 ? preparedModel : 'deepseek-chat';
+  }
+  if (provider === 'host-llm') {
+    return preparedModel;
+  }
+  // local-template / none：配置仍存在时保留已配置主模型，否则回退到本次配置/空串。
+  if (profileModel.length > 0) return profileModel;
+  return preparedModel;
+}
+
+function resolveModelSourceFallbackReason(
+  finalOutcome: RewriteOutcome,
+  channelFallbackReason?: ChannelFallbackReason,
+): ResultModelSource['fallbackReason'] {
+  const fallback = finalOutcome.modelFallback;
+  if (fallback && typeof fallback === 'object') {
+    const scope = (fallback as { scope?: unknown }).scope;
+    if (scope === 'provider' || scope === 'global' || scope === 'global_fallback') return 'global_fallback';
+    if (scope === 'host' || scope === 'host_fallback') return 'host_fallback';
+    if (scope === 'direct' || scope === 'direct_fallback') return 'direct_fallback';
+    if (scope === 'local' || scope === 'local_fallback') return 'local_fallback';
+    const reason = (fallback as { reason?: unknown }).reason;
+    if (reason === 'quota' || reason === 'rate' || reason === 'error' || reason === 'auth') return reason;
+    return 'error';
+  }
+  if (channelFallbackReason === 'host_fallback' || channelFallbackReason === 'direct_fallback') {
+    return channelFallbackReason;
+  }
+  if (finalOutcome.provider === 'local-template') {
+    // local_refine 的确定性格式改写不是失败降级；其余本地模板兜底映射 local_fallback。
+    if (finalOutcome.fallbackReason === 'local_format_only') return null;
+    return 'local_fallback';
+  }
+  return null;
+}
+
+/** D10：统一计算 modelSource；所有字段只含安全枚举/模型名/非负整数。 */
+function buildRewriteModelSource(args: {
+  preparedModel?: string;
+  finalOutcome: RewriteOutcome;
+  durationMs: number;
+  poolAttempts?: FailureAttempt[];
+  compression?: AutoCompressResult;
+  underMinFailure?: UnderMinRetryInfo;
+  requestedProfileModel?: string;
+  channelFallbackReason?: ChannelFallbackReason;
+}): ResultModelSource {
+  const source = modelSourceKindFromProvider(args.finalOutcome.provider);
+  const requestedModel = resolveModelSourceRequestedModel({
+    finalOutcome: args.finalOutcome,
+    preparedModel: args.preparedModel,
+    requestedProfileModel: args.requestedProfileModel,
+  });
+  const actualModel =
+    args.finalOutcome.provider === 'local-template' || args.finalOutcome.provider === 'none'
+      ? ''
+      : String(args.finalOutcome.model ?? args.preparedModel ?? '').trim();
+  const fallbackReason = resolveModelSourceFallbackReason(args.finalOutcome, args.channelFallbackReason);
+  const rawDuration = Number.isFinite(args.durationMs) ? args.durationMs : 0;
+  const durationMs = Math.max(0, Math.round(rawDuration));
+  let generationMs = 0;
+  if (actualModel.length > 0 && source !== 'local' && source !== 'none' && args.finalOutcome.partial !== true) {
+    if (source === 'profile') {
+      const attempts = Array.isArray(args.poolAttempts) ? args.poolAttempts : [];
+      for (let index = attempts.length - 1; index >= 0; index -= 1) {
+        const attempt = attempts[index];
+        if (
+          attempt &&
+          attempt.code === 'OK' &&
+          attempt.skipped !== true &&
+          typeof attempt.latencyMs === 'number' &&
+          Number.isFinite(attempt.latencyMs) &&
+          attempt.latencyMs >= 0
+        ) {
+          generationMs = Math.round(attempt.latencyMs);
+          break;
+        }
+      }
+    } else {
+      // host/direct 没有单步分段耗时：按端到端口径记 generationMs，fallbackMs 为 0。
+      generationMs = durationMs;
+    }
+  }
+  const fallbackMs = Math.max(0, durationMs - generationMs);
+  const strictSample =
+    source === 'profile' &&
+    args.finalOutcome.provider === 'profile' &&
+    requestedModel.length > 0 &&
+    actualModel === requestedModel &&
+    !args.finalOutcome.modelFallback &&
+    args.finalOutcome.partial !== true &&
+    args.compression?.shortCapDegraded !== true &&
+    args.underMinFailure === undefined;
+  return {
+    requestedModel,
+    actualModel,
+    source,
+    fallbackReason,
+    durationMs,
+    generationMs,
+    fallbackMs,
+    strictSample,
+    verified: true,
+  };
+}
+
 /**
  * 生成后处理：分节所需的问题清单、档位说明、诊断状态、落盘与响应体。
  * 取消时抛 CancelledError：两条端点都不得写出半截状态。
@@ -2797,6 +3409,8 @@ function finalizeRewrite(args: {
   version: string;
   started: number;
   signal: AbortSignal;
+  /** D07：耗时/ID 使用注入 clock */
+  clock?: Clock;
   setLastRewrite: (info: LastRewriteInfo) => void;
   setLastFailure: (info: LastFailureInfo) => void;
   /** C07/C09：归属与留存门控 */
@@ -2804,11 +3418,19 @@ function finalizeRewrite(args: {
   projectId?: string;
   traced?: boolean;
   persistenceEnabled?: boolean;
+  /** D05：请求绑定的 id/hash（可选，只透传到响应与 results） */
+  binding?: RewriteOutcomeExtra;
   /** C08：请求开始时捕获的清理代际；落盘/写内存前失配则跳过 */
   cleanupEpoch?: number;
   cleanupEpochCurrent?: (epoch: number | undefined) => boolean;
+  /** D10：本次请求开始时配置的 profile 主模型与通道降级来源 */
+  requestedProfileModel?: string;
+  channelFallbackReason?: ChannelFallbackReason;
 }): Record<string, unknown> {
   const { prepared, finalOutcome, failure, poolAttempts, retryEvents, compression, underMinFailure, version, started, signal } = args;
+  const clock = args.clock ?? systemClock;
+  // D09：写盘前 finalize 再确认取消；取消后 results/history/audit/idempotency/cache/lastRewrite 均 0 新增。
+  throwIfRouteCancelled(signal);
   const retries = retryEvents?.length ?? 0;
   const retryCodes = [...new Set((retryEvents ?? []).map((event) => event.code))];
   const { stage, requestedTier, classification, scene, model } = prepared;
@@ -2826,13 +3448,72 @@ function finalizeRewrite(args: {
       : null;
   const finalText = hardened?.text ?? finalOutcome.text;
   // B10：最终交付出口统一逐项比对约束；裁剪/流合并/回退/编辑后都在这里重算
-  const deliveryCheck =
+  const deliveryCheckRaw =
     hardened?.deliveryCheck ??
     checkDeliveryConstraints({
       sourceText: prepared.sourceText,
       finalText,
       decision: prepared.decision,
     });
+  // D02：固定顺序汇总四类内容失败/裁剪问题；旧 deliveryCheck 旧字段语义不变，只附加可选报告字段。
+  const collectedIssues: ContentIssue[] = [...(hardened?.issues ?? [])];
+  const compressionFailed = compression?.status === 'failed';
+  if (compressionFailed && compression) {
+    if (
+      compression.afterChars > compression.capChars ||
+      compression.reason === 'cap_failed' ||
+      compression.rejectDetail === 'trim_impossible'
+    ) {
+      collectedIssues.push({
+        code: 'length_overflow',
+        severity: 'error',
+        details: {
+          kind: safeOutcomeCode(compression.rejectDetail ?? compression.reason ?? 'refine_compress', 'refine_compress'),
+          cap: compression.capChars,
+          actual: compression.afterChars,
+        },
+      });
+    }
+    collectedIssues.push({
+      code: 'trim_complete_failed',
+      severity: 'error',
+      details: {
+        kind: safeOutcomeCode(compression.rejectDetail ?? compression.reason ?? 'refine_compress', 'refine_compress'),
+        cap: compression.capChars,
+        actual: compression.afterChars,
+      },
+    });
+  }
+  const finalBytes = Buffer.byteLength(finalText, 'utf8');
+  const overResultLimit = finalBytes > RESULT_TEXT_LIMIT;
+  if (overResultLimit) {
+    collectedIssues.push({
+      code: 'length_overflow',
+      severity: 'error',
+      details: { kind: 'result_too_large', cap: RESULT_TEXT_LIMIT, actual: finalBytes },
+    });
+  }
+  const contentIssues = sortContentIssues(collectedIssues);
+  const hasContentError = contentIssues.some((issue) => issue.severity === 'error');
+  const hasContentWarning = contentIssues.some((issue) => issue.severity === 'warning');
+  const contentErrorCodes = contentIssues.filter((issue) => issue.severity === 'error').map((issue) => issue.code);
+  const retained = hardened?.retained ?? deliveryCheckRaw.retained;
+  const deliveryCheck =
+    contentIssues.length > 0 || retained
+      ? {
+          ...deliveryCheckRaw,
+          ...(contentIssues.length > 0 ? { contentIssues } : {}),
+          ...(retained ? { retained } : {}),
+        }
+      : deliveryCheckRaw;
+  // D03：refine 逐条复验并生成 delta（只进响应/results；旧记录无 delta 则保持 undefined）。
+  const refineDelta =
+    prepared.stage === 'refine' && prepared.refinePlan
+      ? finalizeRefinePlan(prepared.refinePlan, finalText, {
+          modelPath: !prepared.refinePlan.allLocalApplied,
+        }).delta
+      : undefined;
+  const changeOriginal = prepared.stage === 'refine' ? prepared.refineBaseText ?? prepared.constraintText : prepared.text;
   const questionBundle = normalizeRewriteQuestions(finalText, scene, {
     decision: prepared.decision,
   });
@@ -2850,29 +3531,163 @@ function finalizeRewrite(args: {
     : finalOutcome.provider === 'local-template' && classification.tier === 'deep'
       ? 'standard'
       : classification.tier;
-  const durationMs = Date.now() - started;
-  const finishedAt = new Date().toISOString();
+  const durationMs = clock.now() - started;
+  const finishedAt = new Date(clock.now()).toISOString();
+  const modelSource = buildRewriteModelSource({
+    preparedModel: model,
+    finalOutcome,
+    durationMs,
+    poolAttempts,
+    compression,
+    underMinFailure,
+    requestedProfileModel: args.requestedProfileModel,
+    channelFallbackReason: args.channelFallbackReason,
+  });
   // 0.53.27 P0-1：响应与落盘记录都带同一份构建指纹
   const build = buildFingerprint();
   const cleanupStale = args.cleanupEpochCurrent ? !args.cleanupEpochCurrent(args.cleanupEpoch) : false;
   const persistAllowed = args.persistenceEnabled !== false && args.traced !== true && !cleanupStale;
-  if (persistAllowed) {
-    args.setLastRewrite({
-      provider: finalOutcome.provider ?? '',
-      name: finalOutcome.provider === 'profile' ? finalOutcome.profileName ?? '' : '',
-      model: finalOutcome.model ?? model ?? '',
-      at: finishedAt,
-      durationMs,
-      ...(args.sessionId ? { sessionId: args.sessionId } : {}),
-      ...(args.projectId ? { projectId: args.projectId } : {}),
-      // 0.49 T4：只读标记，不参与提示词；local-template / 空模型 / 降级压缩都不算有效样本。
-      validSample:
-        finalOutcome.provider === 'profile' &&
-        String(finalOutcome.model ?? '').trim().length > 0 &&
-        finalOutcome.partial !== true &&
-        compression?.shortCapDegraded !== true &&
-        underMinFailure === undefined,
+  // 只有第二段扩写与 refine 进入“改写结果”；第一段另由 /constraints 写入。
+  // 直接 /rewrite 的 raw 路径是预览能力，不落盘，避免把半成品当成历史结果。
+  // refine 按计划新增一条 stage=expand 记录，不覆盖原结果；partial 不落盘。
+  const resultId = `rw-${clock.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  const persistEligible =
+    (stage === 'expand' || stage === 'refine') &&
+    !finalOutcome.partial &&
+    finalOutcome.provider !== 'none' &&
+    underMinFailure === undefined;
+  const willAttemptPersist = persistEligible && persistAllowed;
+
+  const hardContentFailure =
+    hasContentError &&
+    (compressionFailed === true ||
+      contentIssues.some(
+        (issue) =>
+          issue.severity === 'error' &&
+          (issue.code === 'required_sections_missing' ||
+            issue.code === 'trim_complete_failed' ||
+            (issue.code === 'length_overflow' && issue.details?.kind !== 'result_too_large')),
+      ));
+  const terminalForOutcome = (): OutcomeGenerationTerminal => {
+    if (finalOutcome.partial) return 'partial';
+    if (underMinFailure !== undefined || finalOutcome.provider === 'none') return 'failed';
+    if (cleanupStale) return 'cleanup_stale';
+    if (hardContentFailure) return 'failed';
+    return 'completed';
+  };
+  const failureReasonCode = (): string => {
+    if (underMinFailure !== undefined) return 'under_min';
+    if (finalOutcome.provider === 'none') return 'provider_none';
+    const firstErrorCode = contentIssues.find((issue) => issue.severity === 'error')?.code;
+    if (compressionFailed) {
+      return safeOutcomeCode(compression?.reason ?? firstErrorCode ?? 'content_failed', 'content_failed');
+    }
+    if (hardContentFailure && firstErrorCode) return firstErrorCode;
+    const channel = failure
+      ? failure.channels.find((item) => item.code !== 'NO_ACTIVE') ?? failure.channels[0]
+      : undefined;
+    return safeOutcomeCode(channel?.code, 'rewrite_failed');
+  };
+  const retentionFor = (saved: boolean, persistFailureCode?: string): OutcomeReport['retention'] =>
+    mapOutcomeRetention({
+      saved,
+      resultId,
+      cleanupStale,
+      traced: args.traced === true,
+      persistenceDisabled: args.persistenceEnabled === false,
+      persistError: persistFailureCode,
+      preview: stage === 'raw',
+      partial: finalOutcome.partial === true,
+      partialReason: finalOutcome.partialCode,
+      providerNone: finalOutcome.provider === 'none',
+      underMin: underMinFailure !== undefined,
+      fallbackReason: 'not_stored',
     });
+  const buildReport = (retention: OutcomeReport['retention']): OutcomeReport => {
+    const terminal = terminalForOutcome();
+    const contentVerdict: OutcomeContentVerdict =
+      terminal === 'failed' || terminal === 'partial'
+        ? 'fail'
+        : deliveryCheck.blocked === true || hasContentError
+          ? 'fail'
+          : deliveryCheck.manualReview === true || hasContentWarning
+            ? 'manual_review'
+            : 'pass';
+    const localFormatOnly =
+      prepared.stage === 'refine' &&
+      prepared.refinePlan?.allLocalApplied === true &&
+      prepared.refinePlan.formatOnly === true &&
+      finalText !== changeOriginal;
+    const changeVerdict =
+      terminal === 'completed' || terminal === 'partial' || terminal === 'cleanup_stale'
+        ? localFormatOnly
+          ? 'format_only'
+          : mapChange(changeOriginal, finalText)
+        : 'not_applicable';
+    const firstErrorCode = contentIssues.find((issue) => issue.severity === 'error')?.code;
+    const firstWarningCode = contentIssues.find((issue) => issue.severity === 'warning')?.code;
+    const reasonCode =
+      terminal === 'partial'
+        ? safeOutcomeCode(finalOutcome.partialCode, 'partial')
+        : terminal === 'failed'
+          ? failureReasonCode()
+          : terminal === 'cleanup_stale'
+            ? 'cleanup_stale'
+            : contentVerdict === 'fail'
+              ? firstErrorCode ?? 'delivery_blocked'
+              : contentVerdict === 'manual_review'
+                ? firstWarningCode ?? 'manual_review'
+                : 'ok';
+    return routeOutcomeReport({
+      terminal,
+      content: contentVerdict,
+      contentBasis: contentIssues.length > 0 ? 'content_issues' : 'delivery_check',
+      contentBlocked: deliveryCheck.blocked === true,
+      contentManualReview: deliveryCheck.manualReview === true,
+      contentReasonCodes: contentIssues.map((issue) => issue.code),
+      change: changeVerdict,
+      ...(localFormatOnly ? { changeReasonCodes: ['local_format_only'] } : {}),
+      retentionStatus: retention.status,
+      retentionReason: retention.reason,
+      resultId: retention.resultId,
+      provider: finalOutcome.provider ?? '',
+      model: finalOutcome.model ?? model ?? '',
+      modelFallback: finalOutcome.modelFallback,
+      fallbackReason: finalOutcome.fallbackReason,
+      reasonCode,
+    });
+  };
+
+  const lastRewriteInfo = (report: OutcomeReport): LastRewriteInfo => ({
+    provider: finalOutcome.provider ?? '',
+    name: finalOutcome.provider === 'profile' ? finalOutcome.profileName ?? '' : '',
+    model: finalOutcome.model ?? model ?? '',
+    at: finishedAt,
+    durationMs,
+    ...(args.sessionId ? { sessionId: args.sessionId } : {}),
+    ...(args.projectId ? { projectId: args.projectId } : {}),
+    // 0.49 T4：只读标记，不参与提示词；local-template / 空模型 / 降级压缩都不算有效样本。
+    validSample:
+      finalOutcome.provider === 'profile' &&
+      String(finalOutcome.model ?? '').trim().length > 0 &&
+      finalOutcome.partial !== true &&
+      compression?.shortCapDegraded !== true &&
+      underMinFailure === undefined,
+    outcome: report,
+    contentIssues,
+    ...(retained ? { retained } : {}),
+    ...(refineDelta ? { delta: refineDelta } : {}),
+    modelSource,
+  });
+
+  let persisted = false;
+  let persistError: string | undefined;
+  let persistSkipped: string | undefined;
+  let persistMax: number | undefined;
+  let persistActual: number | undefined;
+  let report = buildReport(retentionFor(willAttemptPersist));
+  if (persistAllowed) {
+    args.setLastRewrite(lastRewriteInfo(report));
     if (failure) {
       const failedChannel =
         failure.channels.find((channel) => channel.code !== 'NO_ACTIVE') ?? failure.channels[0];
@@ -2882,24 +3697,11 @@ function finalizeRewrite(args: {
         channel: failedChannel?.name ?? '',
         ...(args.sessionId ? { sessionId: args.sessionId } : {}),
         ...(args.projectId ? { projectId: args.projectId } : {}),
+        modelSource,
       });
     }
   }
-  // 只有第二段扩写与 refine 进入“改写结果”；第一段另由 /constraints 写入。
-  // 直接 /rewrite 的 raw 路径是预览能力，不落盘，避免把半成品当成历史结果。
-  // refine 按计划新增一条 stage=expand 记录，不覆盖原结果；partial 不落盘。
-  const resultId = `rw-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-  let persisted = false;
-  let persistError: string | undefined;
-  let persistSkipped: string | undefined;
-  let persistMax: number | undefined;
-  let persistActual: number | undefined;
-  if (
-    (stage === 'expand' || stage === 'refine') &&
-    !finalOutcome.partial &&
-    finalOutcome.provider !== 'none' &&
-    underMinFailure === undefined
-  ) {
+  if (persistEligible) {
     // 生成结束与落盘之间仍可能断开；落盘前再确认一次，取消的记录不进历史。
     if (isClientCancelled(signal)) throw new CancelledError();
     if (cleanupStale) {
@@ -2920,6 +3722,9 @@ function finalizeRewrite(args: {
         intent: classification.intent,
         ...(args.sessionId ? { sessionId: args.sessionId } : {}),
         ...(args.projectId ? { projectId: args.projectId } : {}),
+        ...(args.binding?.requestId ? { requestId: args.binding.requestId } : {}),
+        ...(args.binding?.draftVersionId ? { draftVersionId: args.binding.draftVersionId } : {}),
+        ...(args.binding?.baseDraftHash ? { baseDraftHash: args.binding.baseDraftHash } : {}),
         questions: shownQuestions,
         assumptions: questionBundle.assumptions,
         fallbackHint: failure && typeof failure.hint === 'string' && failure.hint.trim().length > 0 ? failure.hint : null,
@@ -2933,6 +3738,11 @@ function finalizeRewrite(args: {
           buildVersion: build.buildVersion,
           stage,
         },
+        outcome: report,
+        ...(contentIssues.length > 0 ? { contentIssues } : {}),
+        ...(retained ? { retained } : {}),
+        ...(refineDelta ? { delta: refineDelta } : {}),
+        modelSource,
       });
       persisted = stored.ok;
       if (!stored.ok) {
@@ -2945,6 +3755,14 @@ function finalizeRewrite(args: {
         console.warn(`[prompt-enhancer] result not persisted: ${sanitizeDiagnosticText(persistError)}`);
       }
     }
+    report = buildReport(
+      persisted
+        ? retentionFor(true)
+        : willAttemptPersist
+          ? retentionFor(false, persistError)
+          : retentionFor(false),
+    );
+    if (persistAllowed && !persisted) args.setLastRewrite(lastRewriteInfo(report));
   }
 
   if (isClientCancelled(signal)) throw new CancelledError();
@@ -2965,8 +3783,17 @@ function finalizeRewrite(args: {
     schemaVersion: 2,
     stage,
     build,
+    ...(args.sessionId ? { sessionId: args.sessionId } : {}),
+    ...(args.binding?.requestId ? { requestId: args.binding.requestId } : {}),
+    ...(args.binding?.draftVersionId ? { draftVersionId: args.binding.draftVersionId } : {}),
+    ...(args.binding?.baseDraftHash ? { baseDraftHash: args.binding.baseDraftHash } : {}),
     ...finalOutcome,
     text: finalText,
+    outcome: report,
+    modelSource,
+    contentIssues,
+    ...(retained ? { retained } : {}),
+    ...(refineDelta ? { delta: refineDelta } : {}),
     ...(hardened
       ? {
           expandHardening: {
@@ -2980,6 +3807,8 @@ function finalizeRewrite(args: {
             trimmed: hardened.trimmed,
             trimFailed: hardened.trimFailed,
             underMin: hardened.underMin,
+            issues: hardened.issues,
+            ...(hardened.retained ? { retained: hardened.retained } : {}),
           },
         }
       : {}),
@@ -3051,7 +3880,75 @@ function withUnderMinRetryConstraint(prepared: PreparedRewrite, minChars: number
   };
 }
 
-function staleRewritePayload(stage: string, started: number): Record<string, unknown> {
+interface DraftVersionState {
+  activeSeq: number;
+  activeDraftVersionId: string;
+  activeDraftHash: string;
+  generation: number;
+}
+
+interface RewriteBinding {
+  requestId?: string;
+  sessionId?: string;
+  draftVersionId?: string;
+  baseDraftHash?: string;
+  draftSeq: number;
+}
+
+interface RewriteOutcomeExtra {
+  requestId?: string;
+  sessionId?: string;
+  draftVersionId?: string;
+  baseDraftHash?: string;
+}
+
+/** D05：客户端草稿版本 `dv-<正整数>-<安全短串>`；非法返回 null。 */
+function parseDraftVersionId(value: unknown): { id: string; seq: number } | null {
+  if (typeof value !== 'string') return null;
+  const match = /^dv-([1-9]\d*)-([A-Za-z0-9_-]{1,32})$/.exec(value);
+  if (!match) return null;
+  const seq = Number(match[1]);
+  if (!Number.isSafeInteger(seq) || seq <= 0) return null;
+  return { id: value, seq };
+}
+
+function isDraftHash(value: unknown): value is string {
+  return typeof value === 'string' && /^[0-9a-f]{16}$/.test(value);
+}
+
+function isSafeRequestId(value: unknown): value is string {
+  return typeof value === 'string' && /^[A-Za-z0-9_.:-]{1,128}$/.test(value);
+}
+
+function isSafeSessionId(value: unknown): value is string {
+  return typeof value === 'string' && /^[A-Za-z0-9_.:-]{1,128}$/.test(value);
+}
+
+/** A-77 口径 3：旧客户端缺 baseDraftHash 时按 stage 复用 D03 contentHash 口径。 */
+function fallbackBaseDraftHash(stageKey: 'raw' | 'expand' | 'refine', body: PreviewBody): string {
+  if (stageKey === 'refine') {
+    return contentHash(typeof body.constraintText === 'string' ? body.constraintText : '');
+  }
+  if (stageKey === 'expand') {
+    const baseText = typeof body.baseText === 'string' && body.baseText.trim().length > 0 ? body.baseText : '';
+    if (baseText.length > 0) return contentHash(baseText);
+    const sourceText =
+      typeof body.sourceText === 'string' && body.sourceText.trim().length > 0
+        ? body.sourceText
+        : typeof body.text === 'string'
+          ? body.text
+          : '';
+    return contentHash(sourceText);
+  }
+  return contentHash(typeof body.text === 'string' ? body.text : '');
+}
+
+function staleRewritePayload(
+  stage: string,
+  started: number,
+  binding?: RewriteOutcomeExtra,
+  clock: Clock = systemClock,
+): Record<string, unknown> {
   return {
     ok: false,
     stale: true,
@@ -3059,7 +3956,12 @@ function staleRewritePayload(stage: string, started: number): Record<string, unk
     code: 'stale',
     reason: 'stale',
     stage,
-    durationMs: Math.max(0, Date.now() - started),
+    durationMs: Math.max(0, clock.now() - started),
+    ...(binding?.sessionId ? { sessionId: binding.sessionId } : {}),
+    ...(binding?.requestId ? { requestId: binding.requestId } : {}),
+    ...(binding?.draftVersionId ? { draftVersionId: binding.draftVersionId } : {}),
+    ...(binding?.baseDraftHash ? { baseDraftHash: binding.baseDraftHash } : {}),
+    outcome: staleRouteOutcome(),
   };
 }
 
@@ -3081,40 +3983,81 @@ async function executeRewrite(args: {
   projectId?: string;
   traced?: boolean;
   persistenceEnabled?: boolean;
+  /** D05：请求绑定的 id/hash（可选，只透传到响应与 results） */
+  binding?: RewriteOutcomeExtra;
   cleanupEpoch?: number;
   cleanupEpochCurrent?: (epoch: number | undefined) => boolean;
 }): Promise<Record<string, unknown>> {
   const startPolicy = args.policy();
   if (!startPolicy.allowed) throw new AccessDeniedError(startPolicy.reason);
+  throwIfRouteCancelled(args.signal);
   const channels = startPolicy.channels;
   const prepared = prepareRewrite(args.body, args.deps.config);
   const preparedGuard = guardRewriteMessages(prepared, args.deps.config);
   if (!preparedGuard.ok) throw new InputGuardError(preparedGuard);
-  if (args.generationCheck && !args.generationCheck()) return staleRewritePayload(prepared.stage, args.started);
-  const deadline = args.started + retryBudgetMs();
-  const run = await runRewriteChannels({
-    prepared,
-    llm: args.deps.llm as HostLlmLike | undefined,
-    config: args.deps.config,
-    channels,
-    signal: args.signal,
-    sink: args.sink,
-    deadline,
-    projectId: args.projectId,
-  });
-  if (args.generationCheck && !args.generationCheck()) return staleRewritePayload(prepared.stage, args.started);
-  const compressed = await compressRefineOutcome({
-    prepared,
-    outcome: run.finalOutcome,
-    deps: args.deps,
-    channels,
-    signal: args.signal,
-    deadline,
-  });
+  const clock = args.deps.clock ?? systemClock;
+  const schedule = args.deps.schedule ?? realSchedule;
+  const requestedProfileModel = activeProfile(loadProviders())?.model ?? '';
+  const budgetMs = retryBudgetMs();
+  const reserveMs = effectiveReturnReserveMs(args.deps.returnReserveMs, budgetMs);
+  const deadline = args.started + budgetMs;
+  if (args.generationCheck && !args.generationCheck()) return staleRewritePayload(prepared.stage, args.started, args.binding, clock);
+  // D03：增量要求全部属于本地可确定的格式变更且成功时，直接本地返回终稿，0 模型调用。
+  const localRefine = prepared.stage === 'refine' && prepared.refinePlan?.allLocalApplied === true;
+  const run: {
+    finalOutcome: RewriteOutcome;
+    failure: FailureReport | undefined;
+    poolAttempts: FailureAttempt[];
+    retryEvents: RetryEvent[];
+    visibleStarted: boolean;
+    channelFallbackReason?: ChannelFallbackReason;
+  } = localRefine
+    ? {
+        finalOutcome: {
+          text: prepared.refinePlan!.workingDraft,
+          provider: 'local-template',
+          model: '',
+          fallbackReason: 'local_format_only',
+        },
+        failure: undefined,
+        poolAttempts: [],
+        retryEvents: [],
+        visibleStarted: false,
+      }
+    : await runRewriteChannels({
+        prepared,
+        llm: args.deps.llm as HostLlmLike | undefined,
+        config: args.deps.config,
+        channels,
+        signal: args.signal,
+        sink: args.sink,
+        deadline,
+        reserveMs,
+        clock,
+        schedule,
+        projectId: args.projectId,
+      });
+  if (args.generationCheck && !args.generationCheck()) return staleRewritePayload(prepared.stage, args.started, args.binding, clock);
+  throwIfRouteCancelled(args.signal);
+  const compressed = localRefine
+    ? { outcome: run.finalOutcome, compression: undefined }
+    : await compressRefineOutcome({
+        prepared,
+        outcome: run.finalOutcome,
+        deps: args.deps,
+        channels,
+        signal: args.signal,
+        deadline,
+        clock,
+        schedule,
+        reserveMs,
+      });
   let finalOutcome = compressed.outcome;
+  throwIfRouteCancelled(args.signal);
   let failure = run.failure;
   let poolAttempts = run.poolAttempts;
   let retryEvents = run.retryEvents;
+  let channelFallbackReason = run.channelFallbackReason;
   let underMinFailure: UnderMinRetryInfo | undefined;
   // 只在 expand / profile / 非 partial 且客户端还没看到正文时做一次定向重试；
   // 流式已出字时无法安全重试，保持原有收尾行为，不额外改写落盘结论。
@@ -3132,6 +4075,7 @@ async function executeRewrite(args: {
       try {
         // C03：重试追加约束后必须复检长度与敏感；不通过则不发起重试
         const retryPrepared = withUnderMinRetryConstraint(prepared, first.minChars);
+        throwIfRouteCancelled(args.signal);
         if (guardRewriteMessages(retryPrepared, args.deps.config).ok) {
           retryRun = await runRewriteChannels({
             prepared: retryPrepared,
@@ -3141,11 +4085,15 @@ async function executeRewrite(args: {
             signal: args.signal,
             sink: args.sink,
             deadline,
+            reserveMs,
+            clock,
+            schedule,
             projectId: args.projectId,
           });
+          throwIfRouteCancelled(args.signal);
         }
       } catch (error) {
-        if (isClientCancelled(args.signal) || isCancelledError(error)) throw new CancelledError();
+        if (isClientCancelled(args.signal) || isCancelledError(error) || args.signal.aborted) throw new CancelledError();
         retryRun = undefined;
       }
       if (retryRun) retryEvents = [...retryEvents, ...retryRun.retryEvents];
@@ -3162,6 +4110,7 @@ async function executeRewrite(args: {
         finalOutcome = secondOutcome;
         failure = retryRun?.failure;
         poolAttempts = [...run.poolAttempts, ...(retryRun?.poolAttempts ?? [])];
+        channelFallbackReason = retryRun?.channelFallbackReason;
         if (second.underMin) {
           underMinFailure = {
             attempted: true,
@@ -3182,13 +4131,14 @@ async function executeRewrite(args: {
       }
     }
   }
-  if (args.generationCheck && !args.generationCheck()) return staleRewritePayload(prepared.stage, args.started);
+  if (args.generationCheck && !args.generationCheck()) return staleRewritePayload(prepared.stage, args.started, args.binding, clock);
+  throwIfRouteCancelled(args.signal);
   // C01：已进入的改写若运行中策略关闭/版本变化，丢弃结果：不落盘、不更新 lastRewrite
   const endPolicy = args.policy();
   if (!endPolicy.allowed || endPolicy.revision !== startPolicy.revision) {
     throw new AccessDeniedError(endPolicy.allowed ? 'runtime_off' : endPolicy.reason);
   }
-  if (args.generationCheck && !args.generationCheck()) return staleRewritePayload(prepared.stage, args.started);
+  if (args.generationCheck && !args.generationCheck()) return staleRewritePayload(prepared.stage, args.started, args.binding, clock);
   return finalizeRewrite({
     prepared,
     finalOutcome,
@@ -3200,14 +4150,18 @@ async function executeRewrite(args: {
     version: buildFingerprint().version,
     started: args.started,
     signal: args.signal,
+    clock,
     setLastRewrite: args.setLastRewrite,
     setLastFailure: args.setLastFailure,
     sessionId: args.sessionId,
     projectId: args.projectId,
     traced: args.traced,
     persistenceEnabled: args.persistenceEnabled,
+    binding: args.binding,
     cleanupEpoch: args.cleanupEpoch,
     cleanupEpochCurrent: args.cleanupEpochCurrent,
+    requestedProfileModel,
+    ...(channelFallbackReason ? { channelFallbackReason } : {}),
   });
 }
 
@@ -3241,6 +4195,12 @@ export interface CleanupRuntimeBridge {
 export interface PreviewRouteDeps {
   ctx: { get?: (name: string) => unknown; effect?: unknown };
   config: ResolvedConfig;
+  /** D07：可选时钟；缺省 systemClock，预算/耗时/退避统一走它 */
+  clock?: Clock;
+  /** D07：可选调度器；缺省 realSchedule，所有超时/退避/waiter 统一走它 */
+  schedule?: Schedule;
+  /** D07：返回预留配置；注入只能调小，硬上限 500ms */
+  returnReserveMs?: number;
   /** 兼容旧调用方保留；/state 与响应版本统一取自 buildFingerprint() */
   version?: string;
   /** 只读快照，调用时才取，保证数字是最新的 */
@@ -3321,10 +4281,17 @@ function buildNoticeView(text: string, tierOverride: Tier | undefined, config: R
 }
 
 /** 跑一遍完整管线的本地路径，供「完整增强」Tab 使用 */
-async function buildFullView(text: string, tierOverride: Tier | undefined, config: ResolvedConfig) {
+async function buildFullView(
+  text: string,
+  tierOverride: Tier | undefined,
+  config: ResolvedConfig,
+  clock: Clock = systemClock,
+  schedule: Schedule = realSchedule,
+  returnReserveMs?: number,
+) {
   const notice = buildNoticeView(text, tierOverride, config);
   const requestedTier = notice.requestedTier;
-  const started = Date.now();
+  const started = clock.now();
   const engine = createEnhancerEngine({ config, llm: undefined });
   const result = await runPipeline(
     {
@@ -3336,7 +4303,15 @@ async function buildFullView(text: string, tierOverride: Tier | undefined, confi
       contextApproved: false,
       policy: { cloudAllowed: false, projectDisabled: false, sensitiveHit: false, subagent: false },
     },
-    { config, engine, deepAvailable: false, budgets: {} },
+    {
+      config,
+      engine,
+      clock,
+      schedule,
+      ...(returnReserveMs !== undefined ? { returnReserveMs } : {}),
+      deepAvailable: false,
+      budgets: {},
+    },
   );
   const enhanced = result.enhancedText ?? '';
   const rawDiff = enhanced.length > 0 ? diffLines(text, enhanced) : [];
@@ -3361,7 +4336,7 @@ async function buildFullView(text: string, tierOverride: Tier | undefined, confi
       failures: [...(result.guard?.failures ?? [])],
       newFacts: [...(result.guard?.newFacts ?? [])],
     },
-    durationMs: Date.now() - started,
+    durationMs: clock.now() - started,
   };
 }
 
@@ -3377,6 +4352,9 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
   }
 
   const { config } = deps;
+  // D07：整个路由只读使用这一组 clock/schedule；所有请求入口各自只建一次 deadline。
+  const routeClock: Clock = deps.clock ?? systemClock;
+  const routeSchedule: Schedule = deps.schedule ?? realSchedule;
   // C07：stateDir/probeDir 由挂载方注入；测试使用临时目录，生产默认 ~/.dsh/prompt-enhancer
   const injectedStateDir = deps.stateDir ?? deps.probeDir ?? null;
   mountedStateDir =
@@ -3509,6 +4487,7 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
       reason: policy.reason,
       allowed: false,
       policy: copyAccessPolicy(policy),
+      outcome: extra.outcome ?? deniedRouteOutcome(policy.reason, 'policy_denied'),
       ...extra,
     });
   };
@@ -3542,7 +4521,11 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
   };
   const denyInput = (res: RouteResponseLike, entry: string, issue: InputGuardIssue, extra: Record<string, unknown> = {}): void => {
     deps.onInputBlocked?.(entry, issue);
-    json(res, 200, { ...guardIssueBody(issue), ...extra });
+    json(res, 200, {
+      ...guardIssueBody(issue),
+      outcome: extra.outcome ?? deniedRouteOutcome(issue.reason ?? issue.code),
+      ...extra,
+    });
   };
   const authorizationHint = (policy: EffectiveAccessPolicy): string => {
     if (!policy.allowed) return `当前不可用：${policy.reason}`;
@@ -3563,15 +4546,14 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
       message: 'access_denied',
       reason: policy.reason,
       failure: null,
+      outcome: deniedRouteOutcome(policy.reason, 'policy_denied'),
     });
     res.end();
   };
   const disposers: Array<() => void> = [];
   /** 仅进程内存：供诊断显示“最近一次失败”，不落盘、不带原文。 */
-  let lastFailure: (FailureReport & { at: string; channel: string; sessionId?: string; projectId?: string }) | undefined;
-  let lastRewrite:
-    | { provider: string; name?: string; model: string; at: string; durationMs: number; validSample?: boolean; sessionId?: string; projectId?: string }
-    | undefined;
+  let lastFailure: LastFailureInfo | undefined;
+  let lastRewrite: LastRewriteInfo | undefined;
 
   /**
    * 诊断「模型与基线」块。
@@ -3624,7 +4606,7 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
     };
   };
 
-  const modelDiagnostics = () => {
+  const modelDiagnostics = (includeModelSource = true) => {
     const active = activeProfile(loadProviders());
     // 0.46 T1：把「配置的模型」和「最近一次实际产出模型」拆成两个字段。
     // 0.45 只有一个 current，额度切换后 pro 配置 + lite 样本被算成 mismatch，
@@ -3728,6 +4710,7 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
         sample: scopedRecords.length - currentRows.length,
         note: '仅统计当前版本+当前模型；旧版本/旧模型样本保留但已剔除',
       },
+      ...(includeModelSource && lastRewrite?.modelSource ? { modelSource: lastRewrite.modelSource } : {}),
     };
   };
 
@@ -3822,7 +4805,7 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
           historySize: traced ? 0 : scopedHistory.length,
           lastRewrite: traced ? null : scoped ? (matchesScope(lastRewrite) ? lastRewrite : null) : lastRewrite ?? null,
           lastFailure: traced ? null : scoped ? (matchesScope(lastFailure) ? lastFailure : null) : lastFailure ?? null,
-          model: modelDiagnostics(),
+          model: modelDiagnostics(!traced),
           pool: poolDiagnostics(),
         });
       },
@@ -3936,7 +4919,9 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
           const tier = pickTier(body.tier);
           const view = body.view === 'full' ? 'full' : 'notice';
           const payload =
-            view === 'full' ? await buildFullView(text, tier, config) : buildNoticeView(text, tier, config);
+            view === 'full'
+              ? await buildFullView(text, tier, config, routeClock, routeSchedule, deps.returnReserveMs)
+              : buildNoticeView(text, tier, config);
           const id = `pv-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
           // C07/C09：无痕或关闭持久化时不写入进程内预览历史
           const traced = sessionId !== undefined && traceRegistry.isTraced(sessionId);
@@ -3996,7 +4981,7 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
           deny(res, 'constraints', policy);
           return;
         }
-        const started = Date.now();
+        const started = routeClock.now();
         const requestCleanupEpoch = getCleanupEpoch();
         try {
           const rawBody = await readJsonBody(req);
@@ -4040,13 +5025,25 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
               projectId,
             });
           }
-          const durationMs = Date.now() - started;
+          const durationMs = routeClock.now() - started;
           const fingerprintVersion = buildFingerprint().version;
           let stored: { ok: boolean; error?: string; code?: string; max?: number; actual?: number } = {
             ok: false,
             error: cleanupStale ? 'cleanup_stale' : traced ? 'trace' : 'persistence_disabled',
           };
           if (persistAllowed) {
+            const constraintDurationMs = Math.max(0, Math.round(durationMs));
+            const constraintModelSource: ResultModelSource = {
+              requestedModel: activeProfile(loadProviders())?.model ?? '',
+              actualModel: '',
+              source: 'local',
+              fallbackReason: null,
+              durationMs: constraintDurationMs,
+              generationMs: 0,
+              fallbackMs: constraintDurationMs,
+              strictSample: false,
+              verified: true,
+            };
             stored = appendResult(stateDir(), {
               id,
               at,
@@ -4069,6 +5066,7 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
                 version: fingerprintVersion,
                 stage: 'constraint',
               },
+              modelSource: constraintModelSource,
             });
           }
           if (stored.ok === false && stored.code === 'result_too_large') {
@@ -4355,11 +5353,13 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
       },
     };
 
-    // ---------- C06：改写幂等键、请求代际与会话关闭 ----------
+    // ---------- C06/D05：改写幂等键、会话代际、草稿版本与关闭 ----------
     type RewriteIdemEntry = {
       key: string;
       sessionId: string;
       stage: string;
+      /** D05：同 requestId 不同 body/版本冲突检测（只存 sha256 摘要） */
+      signature: string;
       status: 'inflight' | 'done';
       promise: Promise<Record<string, unknown>>;
       payload?: Record<string, unknown>;
@@ -4367,8 +5367,19 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
     const REWRITE_IDEM_LIMIT = 128;
     const rewriteIdem = new Map<string, RewriteIdemEntry>();
     const rewriteIdemBySession = new Map<string, Set<string>>();
+    /** D05：会话级单一代际（不再按 stage 拆分）；键为 sessionId 或 global */
     const rewriteGenerations = new Map<string, number>();
     const rewriteSessionEpochs = new Map<string, number>();
+    /** D05：仅进程内保存活跃草稿 id/hash 与 generation，不存正文、不写盘 */
+    const draftVersionStates = new Map<string, DraftVersionState>();
+
+    const bumpRewriteGeneration = (sessionKey: string): number => {
+      const next = (rewriteGenerations.get(sessionKey) ?? 0) + 1;
+      rewriteGenerations.set(sessionKey, next);
+      const state = draftVersionStates.get(sessionKey);
+      if (state) state.generation = next;
+      return next;
+    };
 
     const removeRewriteIdem = (key: string): void => {
       const entry = rewriteIdem.get(key);
@@ -4395,6 +5406,106 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
       }
     };
 
+    // ---------- D06：进程内操作状态表（仅元数据，不存正文、不写盘、不接触 C06 幂等表） ----------
+    type OperationStatus = 'queued' | 'running' | 'done' | 'failed' | 'cancelled' | 'unknown';
+    interface OperationEntry {
+      key: string;
+      sessionId: string;
+      operationId: string;
+      status: OperationStatus;
+      modelCalls: number;
+      startedAt: number;
+      updatedAt: number;
+      resultAvailable: boolean;
+      resultId?: string;
+      inflightPromise?: Promise<Record<string, unknown>>;
+    }
+    const OPERATION_LIMIT = 128;
+    const OPERATION_TTL_MS = 5 * 60 * 1000;
+    const operationRegistry = new Map<string, OperationEntry>();
+    const operationKey = (sessionId: string, operationId: string): string => `${sessionId || 'global'}\u0000${operationId}`;
+    const isOperationTerminal = (status: OperationStatus): boolean =>
+      status !== 'queued' && status !== 'running';
+    const pruneOperations = (now = routeClock.now()): void => {
+      for (const [key, entry] of [...operationRegistry.entries()]) {
+        if (isOperationTerminal(entry.status) && now - entry.updatedAt > OPERATION_TTL_MS) {
+          operationRegistry.delete(key);
+        }
+      }
+      while (operationRegistry.size > OPERATION_LIMIT) {
+        let victim: string | undefined;
+        for (const [key, entry] of operationRegistry) {
+          if (isOperationTerminal(entry.status)) {
+            victim = key;
+            break;
+          }
+        }
+        if (!victim) break;
+        operationRegistry.delete(victim);
+      }
+    };
+    const touchOperation = (entry: OperationEntry): void => {
+      entry.updatedAt = routeClock.now();
+    };
+    const createOperationEntry = (sessionId: string, operationId: string): OperationEntry => {
+      pruneOperations();
+      const now = routeClock.now();
+      const entry: OperationEntry = {
+        key: operationKey(sessionId, operationId),
+        sessionId: sessionId || 'global',
+        operationId,
+        status: 'queued',
+        modelCalls: 0,
+        startedAt: now,
+        updatedAt: now,
+        resultAvailable: false,
+      };
+      operationRegistry.set(entry.key, entry);
+      pruneOperations();
+      return entry;
+    };
+    const removeSessionOperations = (sessionId: string): void => {
+      const prefix = `${sessionId || 'global'}\u0000`;
+      for (const key of [...operationRegistry.keys()]) {
+        if (key.startsWith(prefix)) operationRegistry.delete(key);
+      }
+    };
+    const wrapLlmForOperation = (llm: unknown, onCall: () => void): unknown => {
+      if (!llm || typeof llm !== 'object') return llm;
+      const source = llm as HostLlmLike;
+      const wrapped: HostLlmLike = {
+        ...(typeof source.listProviders === 'function'
+          ? { listProviders: source.listProviders.bind(source) }
+          : {}),
+        ...(typeof source.listModels === 'function' ? { listModels: source.listModels.bind(source) } : {}),
+        ...(typeof source.complete === 'function'
+          ? {
+              complete: (request: Record<string, unknown>) => {
+                onCall();
+                return source.complete!(request);
+              },
+            }
+          : {}),
+        ...(typeof source.chat === 'function'
+          ? {
+              chat: (request: Record<string, unknown>) => {
+                onCall();
+                return source.chat!(request);
+              },
+            }
+          : {}),
+        ...(typeof source.stream === 'function'
+          ? {
+              stream: (request: Record<string, unknown>) => {
+                onCall();
+                return source.stream!(request);
+              },
+            }
+          : {}),
+      };
+      return wrapped;
+    };
+
     const runRewriteRequest = async (args: {
       body: PreviewBody;
       signal: AbortSignal;
@@ -4413,8 +5524,138 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
       const persistenceEnabled = config.values.persistenceEnabled !== false;
       const cleanupStaleAtStart = !isCleanupEpochCurrent(args.cleanupEpoch);
       const persistAllowed = persistenceEnabled && !traced && !cleanupStaleAtStart;
+      // D07：本请求 waiter 与执行共享同一绝对 deadline/有效预留；clock/schedule 来自路由注入。
+      const waiterBudgetMs = retryBudgetMs();
+      const waiterReserveMs = effectiveReturnReserveMs(deps.returnReserveMs, waiterBudgetMs);
+      const waiterDeadline = args.started + waiterBudgetMs;
+
+      // D05：新字段在 preview-route 内校验（不改 input-guard）；非法直接 400，0 模型/0 落盘。
+      if (requestId.length > 0 && !isSafeRequestId(requestId)) {
+        return {
+          ok: false,
+          error: 'invalid_field',
+          code: 'invalid_field',
+          reason: 'invalid_field',
+          field: 'requestId',
+          __httpStatus: 400,
+        };
+      }
+      let parsedDraft: { id: string; seq: number } | null = null;
+      if (body.draftVersionId !== undefined) {
+        parsedDraft = parseDraftVersionId(body.draftVersionId);
+        if (!parsedDraft) {
+          return {
+            ok: false,
+            error: 'invalid_field',
+            code: 'invalid_field',
+            reason: 'invalid_field',
+            field: 'draftVersionId',
+            __httpStatus: 400,
+          };
+        }
+      }
+      if (body.baseDraftHash !== undefined && !isDraftHash(body.baseDraftHash)) {
+        return {
+          ok: false,
+          error: 'invalid_field',
+          code: 'invalid_field',
+          reason: 'invalid_field',
+          field: 'baseDraftHash',
+          __httpStatus: 400,
+        };
+      }
+      // A-77 口径 3：旧客户端缺 baseDraftHash / draftVersionId 时按 stage 计算基准并落为 hash:<hex>。
+      const baseDraftHash = isDraftHash(body.baseDraftHash)
+        ? body.baseDraftHash
+        : fallbackBaseDraftHash(stageKey, body);
+      const draftVersionId = parsedDraft ? parsedDraft.id : `hash:${baseDraftHash}`;
+      const draftSeq = parsedDraft ? parsedDraft.seq : 0;
+      const bindingInfo: RewriteOutcomeExtra = {
+        ...(sessionId.length > 0 ? { sessionId } : {}),
+        ...(requestId.length > 0 ? { requestId } : {}),
+        draftVersionId,
+        baseDraftHash,
+      };
+      const signature = createHash('sha256')
+        .update(
+          JSON.stringify([
+            stageKey,
+            draftVersionId,
+            baseDraftHash,
+            typeof body.text === 'string' ? body.text : '',
+            typeof body.sourceText === 'string' ? body.sourceText : '',
+            typeof body.constraintText === 'string' ? body.constraintText : '',
+            typeof body.baseText === 'string' ? body.baseText : '',
+            typeof body.tier === 'string' ? body.tier : '',
+          ]),
+        )
+        .digest('hex');
+
+      // D04：仅当请求明确携带新协议字段时才建账/校验/检测冲突；旧请求完全不进入此分支。
+      const d04Active =
+        body.constraintLedgerVersion === 1 ||
+        body.constraintLedger !== undefined ||
+        body.conflictResolutions !== undefined;
+      let d04Processed: ConstraintLedgerProcessSuccess | null = null;
+      if (d04Active) {
+        if (body.constraintIncrement !== undefined && typeof body.constraintIncrement !== 'string') {
+          return {
+            ok: false,
+            error: 'invalid_field',
+            code: 'invalid_field',
+            reason: 'invalid_field',
+            field: 'constraintIncrement',
+            __httpStatus: 400,
+          };
+        }
+        const hasResolutions = Array.isArray(body.conflictResolutions) && body.conflictResolutions.length > 0;
+        let incrementText: string | null;
+        if (body.constraintIncrement !== undefined) {
+          incrementText = body.constraintIncrement as string;
+        } else if (hasResolutions) {
+          incrementText = null;
+        } else if (stageKey === 'refine') {
+          incrementText = typeof body.text === 'string' ? body.text : '';
+        } else {
+          incrementText =
+            typeof body.constraintText === 'string'
+              ? body.constraintText
+              : typeof body.text === 'string'
+                ? body.text
+                : '';
+        }
+        const processed = processConstraintLedger({
+          ledgerInput: body.constraintLedger,
+          sessionId,
+          requestId,
+          draftVersionId,
+          incrementText,
+          replaceMode: body.replaceMode,
+          turnId: body.turnId,
+          replaces: body.replaces,
+          conflictResolutions: body.conflictResolutions,
+        });
+        if (!processed.ok) {
+          return { ...processed, __httpStatus: 400 };
+        }
+        d04Processed = processed;
+      }
+
+      const requestConflictPayload = (error: string, stale: boolean): Record<string, unknown> => ({
+        ok: false,
+        error,
+        code: error,
+        reason: error,
+        stage: stageKey,
+        durationMs: Math.max(0, routeClock.now() - args.started),
+        ...bindingInfo,
+        ...(stale ? { stale: true, conflict: true } : { conflict: true }),
+        outcome: error === 'request_conflict' ? failedRouteOutcome('request_conflict') : staleRouteOutcome(),
+        __httpStatus: 409,
+      });
+
       let idemKey = '';
-      // C07：无痕或关闭持久化时不读不写幂等表（内存+落盘），也不消费去重
+      // A-77 口径 1 / C07：无痕、关闭持久化或 cleanup stale 时不读不写幂等表，也不消费去重。
       if (persistAllowed && (requestId.length > 0 || sessionId.length > 0)) {
         const scope = sessionId || 'global';
         if (requestId.length > 0) {
@@ -4435,42 +5676,205 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
         }
         const existing = rewriteIdem.get(idemKey);
         if (existing) {
+          if (existing.signature !== signature) {
+            return requestConflictPayload('request_conflict', false);
+          }
           if (existing.status === 'done' && existing.payload) {
             return { ...existing.payload, deduplicated: true };
           }
-          const reused = await existing.promise;
+          const reused = await waitForPromiseWithSignal(
+            existing.promise,
+            args.signal,
+            waiterDeadline,
+            waiterReserveMs,
+            routeClock,
+            routeSchedule,
+          );
           return { ...reused, deduplicated: true };
         }
       }
-      const genKey = `${sessionId || 'global'}\u0000${stageKey}`;
-      const generation = (rewriteGenerations.get(genKey) ?? 0) + 1;
-      rewriteGenerations.set(genKey, generation);
+
+      // D06：仅同 operationId 仍在途时附挂同一操作，避免第二次付费调用；不是完成结果去重。
+      if (requestId.length > 0) {
+        pruneOperations();
+        const existingOperation = operationRegistry.get(operationKey(sessionId, requestId));
+        if (
+          existingOperation &&
+          (existingOperation.status === 'queued' || existingOperation.status === 'running') &&
+          existingOperation.inflightPromise
+        ) {
+          const attachedPayload = await waitForPromiseWithSignal(
+            existingOperation.inflightPromise,
+            args.signal,
+            waiterDeadline,
+            waiterReserveMs,
+            routeClock,
+            routeSchedule,
+          );
+          return { ...attachedPayload, attached: true };
+        }
+      }
+
+      const sessionKey = sessionId || 'global';
+      let draftState = draftVersionStates.get(sessionKey);
+      if (!draftState) {
+        draftState = {
+          activeSeq: 0,
+          activeDraftVersionId: '',
+          activeDraftHash: '',
+          generation: rewriteGenerations.get(sessionKey) ?? 0,
+        };
+        draftVersionStates.set(sessionKey, draftState);
+      }
+      // A-77 口径 2：新请求携带更高 seq 且绑定基准合法时进站即原子提升；低 seq / 同 seq 异 hash 早退。
+      if (draftSeq > 0) {
+        if (draftSeq < draftState.activeSeq) {
+          return staleRewritePayload(stageKey, args.started, bindingInfo, routeClock);
+        }
+        if (draftSeq === draftState.activeSeq) {
+          if (draftState.activeDraftVersionId !== draftVersionId || draftState.activeDraftHash !== baseDraftHash) {
+            return requestConflictPayload('draft_version_conflict', true);
+          }
+        } else {
+          draftState.activeSeq = draftSeq;
+          draftState.activeDraftVersionId = draftVersionId;
+          draftState.activeDraftHash = baseDraftHash;
+        }
+      } else if (draftState.activeSeq === 0) {
+        // 旧客户端无序号：只记录当前 hash 供观测，不覆盖任何更高版本。
+        draftState.activeDraftVersionId = draftVersionId;
+        draftState.activeDraftHash = baseDraftHash;
+      }
+
+      const generation = bumpRewriteGeneration(sessionKey);
+      draftState.generation = generation;
       const epoch = sessionId ? (rewriteSessionEpochs.get(sessionId) ?? 0) : 0;
       const generationCheck = (): boolean => {
-        if (rewriteGenerations.get(genKey) !== generation) return false;
+        if (rewriteGenerations.get(sessionKey) !== generation) return false;
         if (sessionId && (rewriteSessionEpochs.get(sessionId) ?? 0) !== epoch) return false;
+        const current = draftVersionStates.get(sessionKey);
+        if (draftSeq > 0) {
+          if (
+            !current ||
+            current.activeSeq !== draftSeq ||
+            current.activeDraftVersionId !== draftVersionId ||
+            current.activeDraftHash !== baseDraftHash
+          ) {
+            return false;
+          }
+        } else if (current && current.activeSeq > 0 && current.activeDraftHash !== baseDraftHash) {
+          return false;
+        }
         return true;
       };
-      const execute = (): Promise<Record<string, unknown>> =>
-        executeRewrite({
-          body,
-          deps,
-          policy: currentPolicy,
-          started: args.started,
-          signal: args.signal,
-          sink: args.sink,
-          ...rewriteRuntime,
-          generationCheck,
-          ...(sessionId.length > 0 ? { sessionId } : {}),
-          projectId,
-          traced,
-          persistenceEnabled,
-          cleanupEpoch: args.cleanupEpoch,
-          cleanupEpochCurrent: isCleanupEpochCurrent,
-        });
+      const execute = (): Promise<Record<string, unknown>> => {
+        // D04：未确认冲突并列返回，0 模型/0 外连/0 results/history/audit 写入，不生成正文。
+        if (d04Processed && d04Processed.requiresConfirmation) {
+          return Promise.resolve({
+            ok: false,
+            error: 'requires_confirmation',
+            code: 'requires_confirmation',
+            reason: 'requires_confirmation',
+            provider: 'none',
+            stage: stageKey,
+            durationMs: Math.max(0, routeClock.now() - args.started),
+            ...bindingInfo,
+            requiresConfirmation: true,
+            conflicts: d04Processed.conflicts,
+            constraintConflicts: d04Processed.conflicts,
+            constraintLedger: cloneConstraintLedger(d04Processed.ledger),
+            persisted: false,
+          });
+        }
+        const d04Outcome: { ledger: ConstraintLedger; conflicts: ConstraintConflict[] } | null = d04Processed
+          ? { ledger: d04Processed.ledger, conflicts: d04Processed.conflicts }
+          : null;
+        let operationEntry: OperationEntry | undefined = requestId.length > 0 ? createOperationEntry(sessionKey, requestId) : undefined;
+        const entry = operationEntry;
+        if (entry) {
+          entry.status = 'running';
+          touchOperation(entry);
+        }
+        const depsForExecute = entry
+          ? {
+              ...deps,
+              llm: wrapLlmForOperation(deps.llm, () => {
+                entry.modelCalls += 1;
+                touchOperation(entry);
+              }),
+            }
+          : deps;
+        const holder: { promise?: Promise<Record<string, unknown>> } = {};
+        const promise = (async () => {
+          try {
+            const result = await executeRewrite({
+              body,
+              deps: depsForExecute,
+              policy: currentPolicy,
+              started: args.started,
+              signal: args.signal,
+              sink: args.sink,
+              ...rewriteRuntime,
+              generationCheck,
+              ...(sessionId.length > 0 ? { sessionId } : {}),
+              projectId,
+              traced,
+              persistenceEnabled,
+              binding: bindingInfo,
+              cleanupEpoch: args.cleanupEpoch,
+              cleanupEpochCurrent: isCleanupEpochCurrent,
+            });
+            if (entry) {
+              touchOperation(entry);
+              if (result && result.stale === true) entry.status = 'cancelled';
+              else if (result && result.ok === false && result.provider !== 'none' && result.persisted !== true) {
+                entry.status = 'failed';
+              } else {
+                entry.status = 'done';
+              }
+              if (result && typeof result.id === 'string') entry.resultId = result.id;
+              entry.resultAvailable = Boolean(result && result.persisted === true && result.stale !== true);
+            }
+            if (d04Outcome && result && result.stale !== true) {
+              return {
+                ...result,
+                constraintLedger: cloneConstraintLedger(d04Outcome.ledger),
+                constraintConflicts: d04Outcome.conflicts.map((item) => ({ ...item })),
+                requiresConfirmation: false,
+              };
+            }
+            return result;
+          } catch (error) {
+            if (entry) {
+              entry.status =
+                error instanceof CancelledError || isCancelledError(error) || isClientCancelled(args.signal) || args.signal.aborted
+                  ? 'cancelled'
+                  : 'failed';
+              entry.resultAvailable = false;
+              entry.resultId = undefined;
+              touchOperation(entry);
+            }
+            throw error;
+          } finally {
+            if (entry) {
+              if (holder.promise && entry.inflightPromise === holder.promise) delete entry.inflightPromise;
+              touchOperation(entry);
+            }
+          }
+        })();
+        holder.promise = promise;
+        if (entry) entry.inflightPromise = promise;
+        return promise;
+      };
       if (cleanupStaleAtStart) {
         const stalePayload = await execute();
-        return { ...stalePayload, persisted: false, persistSkipped: 'cleanup_stale', persistError: 'cleanup_stale' };
+        return {
+          ...stalePayload,
+          ...bindingInfo,
+          persisted: false,
+          persistSkipped: 'cleanup_stale',
+          persistError: 'cleanup_stale',
+        };
       }
       if (idemKey.length === 0) return execute();
 
@@ -4493,6 +5897,7 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
         key: idemKey,
         sessionId: sessionId || 'global',
         stage: stageKey,
+        signature,
         status: 'inflight',
         promise,
       };
@@ -4524,8 +5929,12 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
       }
       const prefix = `${sessionId}\u0000`;
       for (const key of [...rewriteGenerations.keys()]) {
-        if (key.startsWith(prefix)) rewriteGenerations.delete(key);
+        if (key === sessionId || key.startsWith(prefix)) rewriteGenerations.delete(key);
       }
+      // D05：会话关闭同时丢弃进程内活跃草稿 id/hash；旧请求由 epoch/generation 判 stale。
+      draftVersionStates.delete(sessionId);
+      // D06：同步清理进程内操作状态元数据（不存正文、不写盘）
+      removeSessionOperations(sessionId);
       // C07/C09：同步清除窗口无痕登记、宿主绑定、当前会话对应的 last 记录与 scoped history
       const projectId = resolveProjectId();
       const traceCleared = traceRegistry.clearSession(sessionId);
@@ -4641,6 +6050,10 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
             removed += rewriteIdem.size;
             rewriteIdem.clear();
             rewriteIdemBySession.clear();
+            // D05：清理进程内草稿版本表（只存 id/hash，不写盘）；在途请求另由 cleanup epoch 判 stale。
+            draftVersionStates.clear();
+            // D06：清理进程内操作状态元数据（不存正文、不写盘、不触碰 C06 幂等表）
+            operationRegistry.clear();
             // 保留 generation/sessionEpoch 计数：在途请求由 cleanup epoch 判定 stale 并跳过落盘，
             // 避免提前返回 legacy stale 载荷而丢失 persisted/persistSkipped 回执字段。
             return removed;
@@ -4687,6 +6100,93 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
     });
     disposers.push(offCleanup);
 
+    // ---------- D05：进程内草稿版本公告（只存 id/hash，不存正文、不写盘、0 模型/0 外连） ----------
+    const offDraftVersion = webServer.register({
+      kind: 'exact',
+      path: `${PREVIEW_ROUTE_PREFIX}/draft/version`,
+      handler: async (req, res) => {
+        if (req.method !== 'POST') {
+          json(res, 405, { ok: false, error: 'method not allowed' });
+          return;
+        }
+        let raw: unknown;
+        try {
+          raw = await readJsonBody(req);
+        } catch {
+          json(res, 400, { ok: false, error: 'invalid_field', code: 'invalid_field', field: 'body' });
+          return;
+        }
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+          json(res, 400, { ok: false, error: 'invalid_field', code: 'invalid_field', field: 'body' });
+          return;
+        }
+        const body = raw as Record<string, unknown>;
+        const sessionId = typeof body.sessionId === 'string' ? body.sessionId.trim() : '';
+        if (!isSafeSessionId(sessionId)) {
+          json(res, 400, { ok: false, error: 'invalid_field', code: 'invalid_field', field: 'sessionId' });
+          return;
+        }
+        const parsed = parseDraftVersionId(body.draftVersionId);
+        if (!parsed) {
+          json(res, 400, { ok: false, error: 'invalid_field', code: 'invalid_field', field: 'draftVersionId' });
+          return;
+        }
+        if (!isDraftHash(body.draftHash)) {
+          json(res, 400, { ok: false, error: 'invalid_field', code: 'invalid_field', field: 'draftHash' });
+          return;
+        }
+        const draftHash = body.draftHash;
+        let state = draftVersionStates.get(sessionId);
+        if (!state) {
+          state = {
+            activeSeq: 0,
+            activeDraftVersionId: '',
+            activeDraftHash: '',
+            generation: rewriteGenerations.get(sessionId) ?? 0,
+          };
+          draftVersionStates.set(sessionId, state);
+        }
+        const currentPayload = (): Record<string, unknown> => ({
+          sessionId,
+          activeSeq: state!.activeSeq,
+          activeDraftVersionId: state!.activeDraftVersionId,
+          activeDraftHash: state!.activeDraftHash,
+          draftVersionId: state!.activeDraftVersionId,
+          draftHash: state!.activeDraftHash,
+          generation: state!.generation,
+        });
+        if (parsed.seq < state.activeSeq) {
+          json(res, 200, { ok: true, ignored: true, ...currentPayload() });
+          return;
+        }
+        if (parsed.seq === state.activeSeq) {
+          if (state.activeDraftVersionId === parsed.id && state.activeDraftHash === draftHash) {
+            json(res, 200, { ok: true, ignored: false, idempotent: true, ...currentPayload() });
+            return;
+          }
+          json(res, 409, {
+            ok: false,
+            error: 'draft_version_conflict',
+            code: 'draft_version_conflict',
+            conflict: true,
+            sessionId,
+            requestedDraftVersionId: parsed.id,
+            requestedDraftHash: draftHash,
+            ...currentPayload(),
+          });
+          return;
+        }
+        state.activeSeq = parsed.seq;
+        state.activeDraftVersionId = parsed.id;
+        state.activeDraftHash = draftHash;
+        // A-77：更高版本公告使在途旧请求失效（会话级 generation 递增）。
+        bumpRewriteGeneration(sessionId);
+        state.generation = rewriteGenerations.get(sessionId) ?? state.generation;
+        json(res, 200, { ok: true, ignored: false, promoted: true, ...currentPayload() });
+      },
+    });
+    disposers.push(offDraftVersion);
+
     const offSessionClose = webServer.register({
       kind: 'exact',
       path: `${PREVIEW_ROUTE_PREFIX}/session/close`,
@@ -4730,12 +6230,84 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
     });
     disposers.push(offSessionClose);
 
+    // ---------- D06：能力查询（0 模型/0 外连/0 写入/无正文） ----------
+    const offRewriteCapabilities = webServer.register({
+      kind: 'exact',
+      path: `${PREVIEW_ROUTE_PREFIX}/rewrite/capabilities`,
+      handler: async (req, res) => {
+        const method = (req.method ?? 'GET').toUpperCase();
+        if (method !== 'GET') {
+          json(res, 405, { ok: false, error: 'method not allowed' });
+          return;
+        }
+        const streaming = typeof res.write === 'function';
+        json(res, 200, {
+          ok: true,
+          streaming,
+          endpoints: { rewrite: true, stream: streaming },
+          operationStatus: true,
+        });
+      },
+    });
+    disposers.push(offRewriteCapabilities);
+
+    // ---------- D06：操作状态查询（仅内存元数据，无正文，0 模型/0 外连/0 写入） ----------
+    const offRewriteOperation = webServer.register({
+      kind: 'exact',
+      path: `${PREVIEW_ROUTE_PREFIX}/rewrite/operation`,
+      handler: async (req, res) => {
+        const method = (req.method ?? 'GET').toUpperCase();
+        if (method !== 'GET') {
+          json(res, 405, { ok: false, error: 'method not allowed' });
+          return;
+        }
+        const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+        const operationId = (url.searchParams.get('operationId') ?? '').trim();
+        const sessionId = (url.searchParams.get('sessionId') ?? '').trim();
+        if (!isSafeRequestId(operationId)) {
+          json(res, 400, { ok: false, error: 'invalid_field', code: 'invalid_field', field: 'operationId' });
+          return;
+        }
+        if (!isSafeSessionId(sessionId)) {
+          json(res, 400, { ok: false, error: 'invalid_field', code: 'invalid_field', field: 'sessionId' });
+          return;
+        }
+        pruneOperations();
+        const entry = operationRegistry.get(operationKey(sessionId, operationId));
+        if (!entry) {
+          json(res, 200, {
+            ok: true,
+            found: false,
+            operationId,
+            sessionId,
+            status: 'not_found',
+            modelCalls: 0,
+            resultAvailable: false,
+          });
+          return;
+        }
+        json(res, 200, {
+          ok: true,
+          found: true,
+          operationId,
+          sessionId,
+          status: entry.status,
+          modelCalls: entry.modelCalls,
+          startedAt: new Date(entry.startedAt).toISOString(),
+          updatedAt: new Date(entry.updatedAt).toISOString(),
+          resultAvailable: entry.resultAvailable,
+          ...(entry.resultId ? { resultId: entry.resultId } : {}),
+        });
+      },
+    });
+    disposers.push(offRewriteOperation);
+
     const offRewrite = webServer.register({
       kind: 'exact',
       path: `${PREVIEW_ROUTE_PREFIX}/rewrite`,
       handler: async (req, res) => {
         if (req.method !== 'POST') {
-          json(res, 405, { ok: false, error: 'method not allowed' });
+          json(res, 405, { ok: false, error: 'method not allowed', outcome: deniedRouteOutcome('method_not_allowed') });
           return;
         }
         const entryPolicy = currentPolicy();
@@ -4743,7 +6315,7 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
           deny(res, 'rewrite', entryPolicy);
           return;
         }
-        const started = Date.now();
+        const started = routeClock.now();
         const requestCleanupEpoch = getCleanupEpoch();
         const clientAbort = new AbortController();
         // 只认 res 的 close，且必须还没正常结束；req.close 在 body 读完就会触发，不能当取消。
@@ -4756,7 +6328,7 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
           if (isClientCancelled(clientAbort.signal)) throw new CancelledError();
           const bodyGuard = validateRewriteBody(rawBody, config);
           if (!bodyGuard.ok) {
-            denyInput(res, 'rewrite', bodyGuard, { durationMs: Date.now() - started });
+            denyInput(res, 'rewrite', bodyGuard, { durationMs: routeClock.now() - started });
             return;
           }
           const payload = await runRewriteRequest({
@@ -4766,12 +6338,14 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
             started,
             cleanupEpoch: requestCleanupEpoch,
           });
-          json(res, 200, payload);
+          const status = payload.__httpStatus === 400 || payload.__httpStatus === 409 ? payload.__httpStatus : 200;
+          delete payload.__httpStatus;
+          json(res, status, payload);
         } catch (error) {
           // 取消不是失败：不写错误响应、不触发兜底、不落盘。
           if (isClientCancelled(clientAbort.signal) || isCancelledError(error)) return;
           if (error instanceof InputGuardError) {
-            denyInput(res, 'rewrite', error.issue, { durationMs: Date.now() - started });
+            denyInput(res, 'rewrite', error.issue, { durationMs: routeClock.now() - started });
             return;
           }
           if (error instanceof AccessDeniedError) {
@@ -4783,13 +6357,16 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
               reason: error.reason,
               allowed: false,
               policy: copyAccessPolicy(policy),
+              outcome: deniedRouteOutcome(error.reason, 'policy_denied'),
             });
             return;
           }
+          const message = (error as Error)?.message ?? 'rewrite_failed';
           json(res, 200, {
             ok: false,
-            error: (error as Error)?.message ?? 'rewrite_failed',
-            durationMs: Date.now() - started,
+            error: message,
+            durationMs: routeClock.now() - started,
+            outcome: failedRouteOutcome(safeOutcomeCode(failureCode(message), 'rewrite_failed')),
           });
         } finally {
           res.off?.('close', onClose);
@@ -4807,12 +6384,12 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
       path: `${PREVIEW_ROUTE_PREFIX}/rewrite/stream`,
       handler: async (req, res) => {
         if (req.method !== 'POST') {
-          json(res, 405, { ok: false, error: 'method not allowed' });
+          json(res, 405, { ok: false, error: 'method not allowed', outcome: deniedRouteOutcome('method_not_allowed') });
           return;
         }
         // 老宿主可能只给了一个最小 response 实现；没有 write 就不要装成流式。
         if (typeof res.write !== 'function') {
-          json(res, 503, { ok: false, error: 'stream_unavailable' });
+          json(res, 503, { ok: false, error: 'stream_unavailable', outcome: failedRouteOutcome('stream_unavailable') });
           return;
         }
         const entryPolicy = currentPolicy();
@@ -4825,7 +6402,7 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
           const policy = currentPolicy();
           return policy.allowed && policy.revision === entryRevision;
         };
-        const started = Date.now();
+        const started = routeClock.now();
         const requestCleanupEpoch = getCleanupEpoch();
         const clientAbort = new AbortController();
         const onClose = () => {
@@ -4874,6 +6451,7 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
           });
           // 取消：不写 done、不落盘（finalize 内部已再确认一次）
           if (isClientCancelled(clientAbort.signal)) return;
+          delete payload.__httpStatus;
           writeEvent(res, { type: 'done', payload });
           res.end();
         } catch (error) {
@@ -4893,6 +6471,7 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
               message: 'access_denied',
               reason: error.reason,
               failure: null,
+              outcome: deniedRouteOutcome(error.reason, 'policy_denied'),
             });
             res.end();
             return;
@@ -4903,7 +6482,12 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
             [{ name: '流式输出', code, hint: explainFailure(code, message).label, detail: message }],
             'zh',
           );
-          writeEvent(res, { type: 'error', message, failure: failure ?? null });
+          writeEvent(res, {
+            type: 'error',
+            message,
+            failure: failure ?? null,
+            outcome: failedRouteOutcome(safeOutcomeCode(code, 'rewrite_failed')),
+          });
           res.end();
         } finally {
           res.off?.('close', onClose);
@@ -5323,7 +6907,7 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
           authorizationHint: authorizationHint(policy),
           purpose: AUTO_PURPOSE,
         };
-        const started = Date.now();
+        const started = routeClock.now();
         try {
           const body = await readJsonBody(req);
           // C05：必须显式二次确认；未确认前 0 网络、0 保存
@@ -5349,7 +6933,7 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
             json(res, 200, {
               ok: false,
               error: '这个 key 在 DeepSeek / Kimi / OpenAI 都没有通过验证，请确认是否复制完整、是否已开通',
-              durationMs: Date.now() - started,
+              durationMs: routeClock.now() - started,
               probed: true,
               saved: false,
               ...scope,
@@ -5392,7 +6976,7 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
             activeId: nextStore.activeId,
             vendor: detected.name,
             modelCount: detected.modelCount,
-            durationMs: Date.now() - started,
+            durationMs: routeClock.now() - started,
             probed: true,
             saved: true,
             ...scope,

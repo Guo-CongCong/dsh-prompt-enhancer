@@ -12,6 +12,7 @@
  */
 
 import type { EffectiveAccessPolicy } from './core/access-policy.js';
+import type { RewriteOutcome } from './core/outcome.js';
 
 /** 档位：轻改 / 标准 / 深度 */
 export type Tier = 'light' | 'standard' | 'deep';
@@ -68,7 +69,8 @@ export type ReasonCode =
   | 'sensitive_blocked'
   | 'invalid_field'
   | 'field_too_long'
-  | 'composed_too_long';
+  | 'composed_too_long'
+  | 'cancelled';
 
 /** 意图类型 */
 export type IntentKind =
@@ -173,6 +175,57 @@ export interface EnhanceRequest {
   cleanupEpoch?: number;
 }
 
+/** D02：内容失败/裁剪报告（只放类型码、计数、章节标题与安全短码，不含正文） */
+export type ContentIssueCode =
+  | 'length_overflow'
+  | 'trim_complete_failed'
+  | 'required_sections_missing'
+  | 'recommended_sections_missing';
+export type ContentIssueSeverity = 'error' | 'warning';
+
+export interface ContentIssueDetails {
+  kind?: string;
+  cap?: number;
+  actual?: number;
+  missing?: string[];
+  coverage?: number;
+}
+
+export interface ContentIssue {
+  code: ContentIssueCode;
+  severity: ContentIssueSeverity;
+  details?: ContentIssueDetails;
+}
+
+/** 裁剪/去重后逐项复验保留项的轻量报告（仅安全标签，不放正文） */
+export interface RetainedProof {
+  kept: string[];
+  lost: string[];
+}
+
+/** D03：再次修改的逐条落实证明 */
+export type RefineDeltaKind = 'format' | 'content' | 'unverifiable';
+export type RefineDeltaStatus = 'applied' | 'not_applied' | 'unverifiable';
+
+export interface RefineDeltaItem {
+  id: string;
+  kind: RefineDeltaKind;
+  snippet: string;
+  status: RefineDeltaStatus;
+  reasonCode?: string;
+}
+
+export interface RefineDelta {
+  schemaVersion: 1;
+  sourceHash: string;
+  baseDraftHash: string;
+  incrementHash: string;
+  finalHash: string;
+  stale?: boolean;
+  items: RefineDeltaItem[];
+  supplement?: string;
+}
+
 /** 增强结果对象 */
 export interface EnhanceResult {
   status: ResultStatus;
@@ -184,6 +237,8 @@ export interface EnhanceResult {
   source: EngineSource;
   durationMs: number;
   reasonCode?: ReasonCode;
+  /** D09：本次请求被取消（不得冒充成功/预览，也不得落盘） */
+  cancelled?: boolean;
   /** 本轮尝试云增强的次数；0 表示未走云 */
   cloudAttempts?: number;
   /** 云候选未通过的原因（仅内部诊断，不进审计） */
@@ -203,6 +258,22 @@ export interface EnhanceResult {
   persistError?: string;
   /** C08：清理代际变化导致本次写入被跳过 */
   persistSkipped?: string;
+  /**
+   * D01：拆分后的生成/内容/变化/留存/来源/原因（新增可选字段，不改变旧字段语义）。
+   * A-75：content 使用 manual_review，retention 含 not_attempted，reason 可选并支持 reasonCodes。
+   */
+  outcome?: RewriteOutcome;
+  /** D02：细分内容失败/裁剪问题（固定顺序；旧字段语义保持不变） */
+  contentIssues?: ContentIssue[];
+  /** D02：裁剪后保留项复验（安全标签） */
+  retained?: RetainedProof;
+  /** D03：再次修改逐条落实证明（只进 results/响应，不写审计诊断） */
+  delta?: RefineDelta;
+  /** D05：请求与草稿版本绑定（只存 id/hash，不存正文） */
+  sessionId?: string;
+  requestId?: string;
+  draftVersionId?: string;
+  baseDraftHash?: string;
 }
 
 /** 混合策略的运行指标，面板可读、审计不落 */
@@ -418,6 +489,8 @@ export interface SubmitInput {
   /** 用户是否已确认把结构化上下文标签用于增强（P3 的确认机制） */
   contextApproved?: boolean;
   tier?: Tier;
+  /** D09：可选外部取消信号；缺省行为与旧调用完全一致 */
+  signal?: AbortSignal;
 }
 
 export interface SubmitOutcome {
@@ -516,4 +589,48 @@ export interface PanelState {
   /** 待确认的预览提案；没有则为 null */
   preview: PreviewProposal | null;
   metrics: RuntimeMetrics;
+}
+
+/** D04：多轮约束台账（仅随请求/响应传递，不写入 results/history/audit/localStorage）。 */
+export type ConstraintLedgerReplaceMode = 'add' | 'replace' | 'withdraw';
+export type ConstraintLedgerTurnStatus = 'active' | 'superseded' | 'withdrawn' | 'pending_conflict';
+export type ConstraintConflictStatus = 'pending' | 'resolved_keep_old' | 'resolved_use_new';
+export type ConstraintConflictChoice = 'keep_old' | 'use_new';
+
+export interface ConstraintLedgerTurn {
+  turnId: string;
+  seq: number;
+  source: 'user_explicit';
+  replaceMode: ConstraintLedgerReplaceMode;
+  constraintId: string;
+  text: string;
+  status: ConstraintLedgerTurnStatus;
+  replaces?: string[];
+  replacedBy?: string;
+  originRequestId: string;
+  draftVersionId: string;
+}
+
+export interface ConstraintConflict {
+  conflictId: string;
+  oldId: string;
+  newId: string;
+  oldText: string;
+  newText: string;
+  status: ConstraintConflictStatus;
+  /** 并列展示用：约束条 id（与 oldId/newId 同值，便于客户端直接读取） */
+  oldConstraintId?: string;
+  newConstraintId?: string;
+}
+
+export interface ConstraintLedger {
+  schemaVersion: 1;
+  sessionId: string;
+  turns: ConstraintLedgerTurn[];
+  conflicts: ConstraintConflict[];
+}
+
+export interface ConstraintResolutionInput {
+  conflictId: string;
+  choice: ConstraintConflictChoice;
 }

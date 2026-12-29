@@ -8,7 +8,7 @@
 
 - **是什么**：Cordis 插件（in-process），随 dsh 桌面 profile 安装，不改宿主源码。`/enhance` 把一句话扩成带结构、约束、验收的任务书；`inject` 模式只在原话后追加一条约束。
 - **给谁**：已经在用 DeepSeek Harness 桌面端、想“说一句就得到可执行提示词”的个人用户。不配 API key 也能用（默认本地模板）；想要更好的扩写再配 BYOK。
-- **守则**：命中敏感、超长或无意义输入时原样放行；任何内部异常都不抛给宿主。当前版本 **0.54.0**。
+- **守则**：命中敏感、超长或无意义输入时原样放行；任何内部异常都不抛给宿主。当前版本 **0.55.0**。
 
 ## 界面预览
 
@@ -31,25 +31,25 @@
 
 ## 三步安装
 
-1. 从 [Releases](https://github.com/Guo-CongCong/dsh-prompt-enhancer/releases) 下载 `dsh-prompt-enhancer-0.54.0.tgz`，解包并装进桌面 profile（脚本会写清单并执行 `pnpm install`）：
+1. 从 [Releases](https://github.com/Guo-CongCong/dsh-prompt-enhancer/releases) 下载 `dsh-prompt-enhancer-0.55.0.tgz`，解包并装进桌面 profile（脚本会写清单并执行 `pnpm install`）：
 
    ```bash
-   tar -xzf dsh-prompt-enhancer-0.54.0.tgz
-   node package/scripts/install-desktop.mjs dsh-prompt-enhancer-0.54.0.tgz
+   tar -xzf dsh-prompt-enhancer-0.55.0.tgz
+   node package/scripts/install-desktop.mjs dsh-prompt-enhancer-0.55.0.tgz
    ```
 
    脚本会把 tgz 复制到 profile 的 `vendor/` 并指向该副本，之后删掉下载的包也不会让 `pnpm install` 断链。
 
 2. **完全退出** DeepSeek Harness，再重新打开（profile 只在启动时组合，热加载无效）。
 
-3. 在输入框执行 `/enhance 你好`，返回结果的状态行会带 `buildVersion`；或读宿主状态接口 `GET http://127.0.0.1:<port>/prompt-enhancer/state`，看 `buildVersion` 是否为 `0.54.0+<sha>`。
+3. 在输入框执行 `/enhance 你好`，返回结果的状态行会带 `buildVersion`；或读宿主状态接口 `GET http://127.0.0.1:<port>/prompt-enhancer/state`，看 `buildVersion` 是否为 `0.55.0+<sha>`。
 
 更细的安装、自查与卸载说明见 [INSTALL.md](INSTALL.md)，两处安装命令逐字一致。
 
 ## 首次启动与 /state 自查
 
 - 状态接口：`GET /prompt-enhancer/state`。端口是本机监听端口，可用 `netstat -ano | findstr LISTENING` 对照 Harness 进程 PID 找到。
-- 关键字段：`buildVersion`（应为 `0.54.0+<构建 sha>`）、`provider`、`model`、`pool.healthy`、`pool.cooling`。
+- 关键字段：`buildVersion`（应为 `0.55.0+<构建 sha>`）、`provider`、`model`、`pool.healthy`、`pool.cooling`。
 - 只想确认“装上没”：看 `buildVersion` 即可，不必发模型请求。
 
 ## BYOK（可选）
@@ -66,7 +66,7 @@
 npm ci
 npm run build
 npm test            # 离线测试，不调用模型
-npm pack            # 得到 dsh-prompt-enhancer-0.54.0.tgz
+npm pack            # 得到 dsh-prompt-enhancer-0.55.0.tgz
 ```
 
 打出来的包只含 `dist/src`、`client/`、`scripts/` 与文档，不含测试产物。
@@ -101,16 +101,26 @@ node package/scripts/install-desktop.mjs --uninstall
 - **跨项目与缓存隔离**：缓存键包含项目、会话、规则、语言、模型、来源与授权快照，先鉴权后读缓存；权限撤销、提供方/策略变更、会话关闭与项目切换即失效；结果、历史与客户端版本按项目隔离，客户端缺项目标识时 fail-closed。
 - **旧配置 schema v2 内存迁移与反例**：旧配置自动内存迁移、不回写磁盘；旧平面键与未知键不生效且诊断脱敏；`cloud.enabled:true` 不自动扩权；managed 冲突覆盖并记录锁定，managed 未来或非法版本全入口 fail-closed。
 
+## 阶段 D 最新能力与兼容说明
+
+- **响应、质量与保存状态拆分（D01）**：保留旧响应/结果字段，新增统一 `outcome` 五段结构；旧响应/旧记录缺字段标记未验证，不冒充已验证合格新稿。
+- **内容失败细分与再次修改落实（D02/D03）**：细分长度超界、裁剪未完成、指定章节缺失与建议章节不足；再次修改按不可变原文/当前稿给出落实证明，本地格式变更明确未应用并保存补充内容。
+- **约束台账、版本防迟到、能力查询与操作编号（D04/D05/D06）**：多轮约束记录来源与替换/撤回，矛盾并列确认；结果绑定会话/请求/原稿版本，手改/取消/切会话使旧结果失效；生成前查询流能力并共用操作编号，状态不明不自动二次付费生成。
+- **取消、统一截止时间与失败分类（D09/D07/D08）**：取消信号贯穿排队/重试/云端/写盘前检查，半成品仅内存可见；一次动作统一截止时间并预留返回时间；区分鉴权/额度/限流/瞬时异常/不可达，仅对许可瞬时错误限次退避与切换。
+- **模型来源与降级标注（D10）**：`modelSource` 统一标注请求模型、实际模型、来源（profile/host/direct/local/none）、回退原因枚举、生成耗时/总耗时、严格样本与已验证状态，覆盖响应、流式结果、状态页与结果记录；`local-template`/`none` 实际模型强制为空串；旧记录不合成 `modelSource`，界面显示“未验证”。
+- **兼容与验证**：离线测试 **704/704**（旧 693 实质断言保持 + D10 新增 11），0 真实模型调用、0 真实外连、0 真实等待；`engines.dsh` 保持 `>=0.2.0 <0.3.0` 不放宽。
+
 ## 已知限制
 
 - **c2 邮件样例**：8 段结构里，字数区间出现在「篇幅与语气」与「交付」；「验收」段只写“核对字数”，不重复 200–250 区间。
-- **没有新增 90 条**：0.54.0 未单独重跑 90，产品行为继承 0.53.30 的 90 条验收；阶段 C 的 606 条离线测试与 C0–C4 证据保存在仓库（不随包分发）。
+- **没有新增 90 条**：0.55.0 未单独重跑 90，产品行为继承 0.53.30 的 90 条验收；阶段 D 的 704 条离线测试（继承阶段 C 606）与阶段证据保存在仓库（不随包分发）。
 - **宿主兼容性**：宿主实测 0.3.0-rc.4 不在 `engines.dsh` 声明范围，本轮不放宽，留待阶段 G 真实桌面验证后决定。
 - **仅桌面 profile**：CLI 对 `desktop` 有硬编码拦截，本包只保证桌面端安装路径。
 - **非官方**：与宿主内部接口耦合，dsh 升级后可能需要跟版。
 
 ## 版本
 
+- **0.55.0**（2026-12-29）：阶段 D 收口与门禁版本（D01–D10：响应/质量/保存拆分、内容失败细分与修改落实、约束冲突与撤回、迟到结果防护、流式能力查询与操作编号、取消与半成品草稿、统一截止时间、失败分类重试、真实模型与降级标注 `modelSource`；旧记录不合成 `modelSource` 显示未验证；离线测试 704/704，0 真实模型调用、0 真实外连、0 真实等待；继承 0.53.30 的 90 条验收）。
 - **0.54.0**（2026-12-25）：阶段 C 收口与门禁版本（C01–C10 入口与访问策略、实时注入、字段边界、通道授权、保存与探测分离、去重与会话、无痕与分层留存、清理范围与失败回执、跨项目与缓存隔离、旧配置 schema v2 内存迁移与反例；离线测试 606 全过，0 真实模型调用、0 真实外连；继承 0.53.30 的 90 条验收）。
 - **0.53.39**（2026-12-24）：阶段 B 收口与门禁版本（B01–B10 实现与判定、B3-fix 至 B3-fix-4 边界修复；离线测试 533 全过，0 真实模型调用；B0–B3-fix-4 基线 114/114，未重跑 0.53.30 的 90 条）。
 - **0.53.38**（2026-12-24）：阶段 A 验收与关键修复（A01–A08 全部通过；A04 回归输入重定义并登记，A08 安装脚本加固与回滚，A06-D1 历史恢复元数据修复）；495+ 离线测试，0 真实模型调用；继承 0.53.30 的 90 条验收。

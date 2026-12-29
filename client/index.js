@@ -25,6 +25,118 @@ window.__ModuleLoader__.load({
     const API = '/prompt-enhancer';
     // C06：每个窗口一个内存态会话标识；不写 localStorage，窗口关闭由 pagehide + keepalive 通知清理。
     const WINDOW_SESSION_ID = `pe-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+    // D05：客户端草稿版本与请求标识（纯内存、单调递增，不做持久化）
+    let CLIENT_DRAFT_VERSION_SEQ = 0;
+    let CLIENT_REQUEST_SEQ = 0;
+    function nextDraftVersionId() {
+      CLIENT_DRAFT_VERSION_SEQ += 1;
+      const nonce = Math.random().toString(36).slice(2, 8) || 'dv';
+      return `dv-${CLIENT_DRAFT_VERSION_SEQ}-${nonce}`;
+    }
+    function nextClientRequestId() {
+      CLIENT_REQUEST_SEQ += 1;
+      const nonce = Math.random().toString(36).slice(2, 6) || 'rq';
+      return `rq-${Date.now().toString(36)}-${CLIENT_REQUEST_SEQ}-${nonce}`;
+    }
+    function draftVersionSeqOf(value) {
+      const match = /^dv-([1-9]\d*)-[A-Za-z0-9_-]{1,32}$/.exec(typeof value === 'string' ? value : '');
+      return match ? Number(match[1]) : 0;
+    }
+    /** D05：仅当响应/流式终态回显的 sessionId、draftVersionId、requestId 与活跃请求三元组完全一致才接受。 */
+    function rewriteResponseMatches(active, payload) {
+      if (!active || !payload || typeof payload !== 'object' || Array.isArray(payload)) return false;
+      const activeSession = typeof active.sessionId === 'string' ? active.sessionId : '';
+      const activeVersion = typeof active.draftVersionId === 'string' ? active.draftVersionId : '';
+      const activeRequest = typeof active.requestId === 'string' ? active.requestId : '';
+      if (!activeSession || !activeVersion || !activeRequest) return false;
+      return (
+        payload.sessionId === activeSession &&
+        payload.draftVersionId === activeVersion &&
+        payload.requestId === activeRequest
+      );
+    }
+    function makeDraftVersionAnnouncement(draftVersionId, draftHash) {
+      return { sessionId: WINDOW_SESSION_ID, draftVersionId, draftHash };
+    }
+    // D04：约束台账只在请求/响应与组件独立内存表内流转，不写入版本对象或磁盘存储。
+    let CLIENT_TURN_SEQ = 0;
+    let CLIENT_VERSION_KEY_SEQ = 0;
+    function nextConstraintTurnId() {
+      CLIENT_TURN_SEQ += 1;
+      const nonce = Math.random().toString(36).slice(2, 6) || 'turn';
+      return `turn-${Date.now().toString(36)}-${CLIENT_TURN_SEQ}-${nonce}`;
+    }
+    function nextRewriteVersionClientId() {
+      CLIENT_VERSION_KEY_SEQ += 1;
+      const nonce = Math.random().toString(36).slice(2, 6) || 'ver';
+      return `ver-${Date.now().toString(36)}-${CLIENT_VERSION_KEY_SEQ}-${nonce}`;
+    }
+    function createEmptyConstraintLedger(sessionId) {
+      return {
+        schemaVersion: 1,
+        sessionId: typeof sessionId === 'string' && sessionId ? sessionId : WINDOW_SESSION_ID,
+        turns: [],
+        conflicts: [],
+      };
+    }
+    function cloneConstraintLedgerSafe(value) {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+      try {
+        const copy = JSON.parse(JSON.stringify(value));
+        if (!copy || copy.schemaVersion !== 1 || !Array.isArray(copy.turns) || !Array.isArray(copy.conflicts)) {
+          return null;
+        }
+        return copy;
+      } catch {
+        return null;
+      }
+    }
+    function sanitizeRewriteVersionItem(item) {
+      if (!item || typeof item !== 'object' || Array.isArray(item) || typeof item.text !== 'string') return null;
+      const copy = {};
+      for (const key of Object.keys(item)) {
+        if (/constraint|conflict|ledger/i.test(key)) continue;
+        copy[key] = item[key];
+      }
+      copy.text = item.text;
+      return copy;
+    }
+    function rewriteVersionLedgerKey(item) {
+      if (!item || typeof item !== 'object') return '';
+      if (typeof item.versionClientId === 'string' && item.versionClientId) return item.versionClientId;
+      const at = Number(item.at);
+      const text = typeof item.text === 'string' ? item.text : '';
+      return `${Number.isFinite(at) ? at : 0}|${clientContentHash(text)}`;
+    }
+    // D06：能力预查与操作状态分支（纯函数，便于本地 stub 验证）。
+    function canUseRewriteCapabilities(value) {
+      return Boolean(
+        value &&
+          typeof value === 'object' &&
+          value.ok === true &&
+          value.streaming === true &&
+          value.endpoints &&
+          typeof value.endpoints === 'object' &&
+          value.endpoints.stream === true,
+      );
+    }
+    function resolveOperationFollowup(status, generationSent, connectionUndelivered) {
+      const normalized = typeof status === 'string' ? status : 'unknown';
+      if (normalized === 'queued' || normalized === 'running') return 'poll';
+      if (normalized === 'done') return 'reuse_done';
+      if (normalized === 'failed' || normalized === 'cancelled') return 'failed_no_retry';
+      if (normalized === 'not_found') {
+        return generationSent !== true || connectionUndelivered === true ? 'retry_plain_once' : 'unknown_no_retry';
+      }
+      return 'unknown_no_retry';
+    }
+    function createRewriteOperationState(operationId) {
+      return { operationId: typeof operationId === 'string' ? operationId : '', generationSent: false };
+    }
+    function markOperationGenerationSent(state) {
+      if (state && typeof state === 'object') state.generationSent = true;
+      return state;
+    }
     // 0.53.37 项目图标：由 docs/icon.png 等比缩放得到的 64×64 PNG（base64 data URL），仅用于面板标题与底部入口的品牌位
     const LOGO_DATA_URL =
       'data:image/png;base64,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';
@@ -516,6 +628,10 @@ window.__ModuleLoader__.load({
       partialHint: '内容可能不完整',
       cancelledPartial: '已取消（部分内容）',
       cancelPartialKept: '已取消，保留已生成的部分内容（不写入记录）',
+      incompleteDraft: '未完成草稿（不可作为合格新稿）',
+      incompleteDraftConnection: '连接中断，已保留未完成草稿（不写入记录）',
+      connectionInterrupted: '连接中断',
+      discardIncomplete: '丢弃半成品',
       models: '配置',
       providersTitle: '模型配置',
       providersHint: '模型改写优先用「当前使用」的配置；没有配置时回退内置通道或本地模板。',
@@ -670,6 +786,62 @@ window.__ModuleLoader__.load({
       historyResultTag: '历史结果 · {time}',
       resultTruncated: '旧记录正文超过 16KB，已截断。',
       resultTooLargeUnsaved: '结果超过 16KB，未保存（未截断）',
+      outcomeUnverified: '未验证',
+      outcomeGen: '生成',
+      outcomeContent: '内容',
+      outcomeChange: '变化',
+      outcomeRetention: '留存',
+      outcomeSource: '来源',
+      outcomeReason: '原因',
+      outcomeLegacyHint: '旧数据缺少 outcome，无法验证内容/变化/来源',
+      modelRequested: '请求模型',
+      modelActual: '实际模型',
+      modelSourceLabel: '来源',
+      modelFallbackReasonLabel: '回退原因',
+      modelSourceTiming: '生成 {gen}ms / 总 {total}ms',
+      modelSourceUnverified: '未验证',
+      modelSource_profile: '配置模型',
+      modelSource_host: '宿主模型',
+      modelSource_direct: '直连',
+      modelSource_local: '本地模板',
+      modelSource_none: '无模型',
+      modelFallback_none: '无',
+      modelFallback_quota: '额度不足',
+      modelFallback_rate: '频率限制',
+      modelFallback_error: '调用失败',
+      modelFallback_auth: '鉴权失败',
+      modelFallback_global_fallback: '跨配置兜底',
+      modelFallback_host_fallback: '宿主通道兜底',
+      modelFallback_direct_fallback: '直连通道兜底',
+      modelFallback_local_fallback: '本地模板兜底',
+      modelSourceBanner: '请求模型 {from} → 实际模型 {to} · 回退原因 {reason}（{label}）',
+      outcomeStaleResult: '结果已过期/未采用',
+      conflictNeedsConfirm: '检测到约束冲突，请确认保留旧项或采用新项',
+      conflictOldLabel: '旧约束',
+      conflictNewLabel: '新约束',
+      conflictKeepOld: '保留旧项',
+      conflictUseNew: '采用新项',
+      conflictResolveFailed: '冲突确认失败，请重试',
+      operationStatusUnknown: '生成状态不明，未自动重试；请手动重试',
+      operationDoneNotRetained: '生成已完成，但正文未留存；未自动重发',
+      operationFailedNoRetry: '生成失败或已取消，未自动重试',
+      operationStillRunning: '生成仍在进行，请稍后重试',
+      outcomeFailureDraft: '失败样稿',
+      outcomeFailureHint: '内容未通过校验，不可作为合格新稿',
+      outcomeFailureRetentionNote: '留存状态：{status}，保存成功也不代表内容合格',
+      outcomeFailureSavedWarn: '内容失败（不可作为合格新稿）；即使已留存也不代表已验证合格',
+      contentIssue_length_overflow: '长度超出上限',
+      contentIssue_trim_complete_failed: '裁剪未完整保留',
+      contentIssue_required_sections_missing: '缺少必需章节',
+      contentIssue_recommended_sections_missing: '建议章节覆盖不足',
+      outcomeDelta: '修改证明',
+      outcomeDeltaApplied: '已落实',
+      outcomeDeltaNotApplied: '未落实',
+      outcomeDeltaUnverifiable: '无法验证',
+      outcomeDeltaUnverified: '未验证（缺少修改证明）',
+      outcomeDeltaUnverifiedHint: '旧记录或缺少证明数据，不能确认修改已落实',
+      outcomeDeltaStale: '修改证明已失效',
+      outcomeDeltaStaleHint: '当前稿与证明记录的指纹不一致，修改是否落实不可信',
       traceEnable: '开启隐私模式',
       traceDisable: '关闭隐私模式',
       traceOn: '本窗口隐私模式已开启',
@@ -1004,6 +1176,10 @@ window.__ModuleLoader__.load({
       partialHint: 'Content may be incomplete',
       cancelledPartial: 'Cancelled (partial)',
       cancelPartialKept: 'Cancelled — the partial result is kept and not saved to history',
+      incompleteDraft: 'Incomplete draft (not a valid new prompt)',
+      incompleteDraftConnection: 'Connection lost — incomplete draft kept, not saved to history',
+      connectionInterrupted: 'Connection lost',
+      discardIncomplete: 'Discard draft',
       models: 'Configuration',
       providersTitle: 'Model configuration',
       providersHint: 'Model rewrite prefers the active profile; without one it falls back to the built-in channel or the local template.',
@@ -1158,6 +1334,62 @@ window.__ModuleLoader__.load({
       historyResultTag: 'Saved result · {time}',
       resultTruncated: 'Old record body exceeded 16KB and was truncated.',
       resultTooLargeUnsaved: 'Result exceeds 16KB and was not saved (not truncated)',
+      outcomeUnverified: 'Unverified',
+      outcomeGen: 'gen',
+      outcomeContent: 'content',
+      outcomeChange: 'change',
+      outcomeRetention: 'retention',
+      outcomeSource: 'source',
+      outcomeReason: 'reason',
+      outcomeLegacyHint: 'Old data has no outcome; content/change/source cannot be verified',
+      modelRequested: 'Requested model',
+      modelActual: 'Actual model',
+      modelSourceLabel: 'Source',
+      modelFallbackReasonLabel: 'Fallback reason',
+      modelSourceTiming: 'generation {gen}ms / total {total}ms',
+      modelSourceUnverified: 'Unverified',
+      modelSource_profile: 'Profile',
+      modelSource_host: 'Host',
+      modelSource_direct: 'Direct',
+      modelSource_local: 'Local template',
+      modelSource_none: 'No model',
+      modelFallback_none: 'None',
+      modelFallback_quota: 'Quota',
+      modelFallback_rate: 'Rate limit',
+      modelFallback_error: 'Call failed',
+      modelFallback_auth: 'Auth failed',
+      modelFallback_global_fallback: 'Cross-profile fallback',
+      modelFallback_host_fallback: 'Host channel fallback',
+      modelFallback_direct_fallback: 'Direct channel fallback',
+      modelFallback_local_fallback: 'Local template fallback',
+      modelSourceBanner: 'Requested model {from} → actual model {to} · fallback reason {reason} ({label})',
+      outcomeStaleResult: 'Result expired / not adopted',
+      conflictNeedsConfirm: 'Constraint conflict detected; choose to keep the old item or use the new item',
+      conflictOldLabel: 'Old constraint',
+      conflictNewLabel: 'New constraint',
+      conflictKeepOld: 'Keep old',
+      conflictUseNew: 'Use new',
+      conflictResolveFailed: 'Failed to confirm conflict; please retry',
+      operationStatusUnknown: 'Generation status unknown; not retried automatically. Please retry manually.',
+      operationDoneNotRetained: 'Generation completed, but the text was not retained; not resent automatically.',
+      operationFailedNoRetry: 'Generation failed or was cancelled; not retried automatically.',
+      operationStillRunning: 'Generation is still running; please retry later.',
+      outcomeFailureDraft: 'Failed draft',
+      outcomeFailureHint: 'Content failed verification and cannot be used as a qualified draft',
+      outcomeFailureRetentionNote: 'retention: {status}; saved does not mean qualified',
+      outcomeFailureSavedWarn: 'Content failed (not a qualified draft); even if saved, it is not verified as qualified',
+      contentIssue_length_overflow: 'Length exceeds limit',
+      contentIssue_trim_complete_failed: 'Trim did not preserve everything',
+      contentIssue_required_sections_missing: 'Required sections missing',
+      contentIssue_recommended_sections_missing: 'Recommended section coverage too low',
+      outcomeDelta: 'Refine proof',
+      outcomeDeltaApplied: 'applied',
+      outcomeDeltaNotApplied: 'not applied',
+      outcomeDeltaUnverifiable: 'unverifiable',
+      outcomeDeltaUnverified: 'Unverified (no refine proof)',
+      outcomeDeltaUnverifiedHint: 'Old record or missing proof; cannot confirm the refinement was applied',
+      outcomeDeltaStale: 'Refine proof expired',
+      outcomeDeltaStaleHint: 'Current draft hash differs from the proof; applied status cannot be trusted',
       traceEnable: 'Enable private mode',
       traceDisable: 'Disable private mode',
       traceOn: 'Private mode is on for this window',
@@ -4641,11 +4873,504 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
       return { visible: true, state: meta.state, hint, title };
     }
 
+    const OUTCOME_TERMINALS = ['completed', 'partial', 'cancelled', 'failed', 'denied', 'skipped', 'stale', 'cleanup_stale'];
+    const OUTCOME_CONTENT = ['pass', 'fail', 'manual_review', 'unverified', 'not_applicable'];
+    const OUTCOME_CHANGE = ['changed', 'unchanged', 'not_applicable', 'format_only', 'unverified'];
+    const OUTCOME_RETENTION = ['saved', 'skipped', 'failed', 'not_attempted'];
+    const OUTCOME_SOURCE_KINDS = ['none', 'local', 'cloud'];
+    const OUTCOME_CODE_PATTERN = /^[A-Za-z0-9_.:-]{1,64}$/;
+    const OUTCOME_POLICY_SKIP_REASONS = ['trace', 'persistence_disabled', 'cleanup_stale', 'preview'];
+
+    function isClientSafeOutcomeCode(value) {
+      return typeof value === 'string' && value.length > 0 && OUTCOME_CODE_PATTERN.test(value);
+    }
+
+    function isValidClientOutcome(value) {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+      if (value.schemaVersion !== 1 || typeof value.verified !== 'boolean') return false;
+      if (!value.generation || !OUTCOME_TERMINALS.includes(value.generation.terminal)) return false;
+      if (!value.content || !OUTCOME_CONTENT.includes(value.content.verdict)) return false;
+      if (value.content.reasonCodes !== undefined) {
+        if (!Array.isArray(value.content.reasonCodes) || !value.content.reasonCodes.every(isClientSafeOutcomeCode)) return false;
+      }
+      if (!value.change || !OUTCOME_CHANGE.includes(value.change.verdict)) return false;
+      if (value.change.reasonCodes !== undefined) {
+        if (!Array.isArray(value.change.reasonCodes) || !value.change.reasonCodes.every(isClientSafeOutcomeCode)) return false;
+      }
+      if (!value.retention || !OUTCOME_RETENTION.includes(value.retention.status)) return false;
+      if (!value.source || !OUTCOME_SOURCE_KINDS.includes(value.source.kind)) return false;
+      if (value.reason !== undefined) {
+        if (!value.reason || typeof value.reason !== 'object' || Array.isArray(value.reason)) return false;
+        if (!isClientSafeOutcomeCode(value.reason.code)) return false;
+      }
+      return true;
+    }
+
+    function legacyClientRetention(item) {
+      if (item.persisted === true) {
+        const id = typeof item.id === 'string' && item.id.length > 0 ? item.id : '';
+        return { status: 'saved', ...(id ? { resultId: id } : {}) };
+      }
+      const skipRaw = typeof item.persistSkipped === 'string' ? item.persistSkipped.trim() : '';
+      const skipCode = isClientSafeOutcomeCode(skipRaw) ? skipRaw : '';
+      if (skipCode && OUTCOME_POLICY_SKIP_REASONS.includes(skipCode)) {
+        return { status: 'skipped', reason: skipCode };
+      }
+      const errRaw = typeof item.persistError === 'string' ? item.persistError.trim() : '';
+      if (errRaw.length > 0) {
+        return { status: 'failed', reason: isClientSafeOutcomeCode(errRaw) ? errRaw : 'persist_failed' };
+      }
+      if (skipCode) return { status: 'not_attempted', reason: skipCode };
+      return { status: 'not_attempted', reason: 'not_attempted' };
+    }
+
+    /** D01：旧包/旧版本/旧记录缺 outcome 时的只读合成；一律未验证，不冒充已保存。 */
+    function legacyClientOutcome(source) {
+      const item = source && typeof source === 'object' ? source : {};
+      const text = typeof item.text === 'string' ? item.text : '';
+      const provider = typeof item.provider === 'string' ? item.provider : '';
+      const model = typeof item.model === 'string' ? item.model : '';
+      const failed = text.length === 0 || item.status === 'failed' || item.status === 'degraded' || item.status === 'skipped';
+      const kind = provider === '' || provider === 'none' ? 'none' : provider === 'local-template' || provider === 'local' ? 'local' : 'cloud';
+      return {
+        schemaVersion: 1,
+        verified: false,
+        unverifiedFields: ['content', 'change', 'source'],
+        generation: { terminal: failed ? 'failed' : 'completed' },
+        content: { verdict: 'unverified', basis: 'legacy' },
+        change: { verdict: 'unverified' },
+        retention: legacyClientRetention(item),
+        source: { kind, provider, model, fallback: false },
+        reason: { code: 'legacy_unverified' },
+      };
+    }
+
+    function resolveClientOutcome(outcome, source) {
+      return isValidClientOutcome(outcome) ? outcome : legacyClientOutcome(source);
+    }
+
+    /**
+     * D09：流式已收到至少一个 delta 后取消/断流时的半成品草稿。
+     * 只存在于当前窗口内存；带 incomplete/partial 标记与不合格 outcome，绝不当完整稿落盘。
+     */
+    function buildIncompleteDraft(input) {
+      const source = input && typeof input === 'object' ? input : {};
+      const reason = source.reason === 'connection_lost' ? 'connection_lost' : 'user_cancel';
+      const cancelled = reason === 'user_cancel';
+      const code = cancelled ? 'cancelled' : 'stream_interrupted';
+      const at = Number.isFinite(Number(source.at)) ? Number(source.at) : Date.now();
+      const durationMs = Math.max(0, Math.round(Number(source.durationMs) || 0));
+      return {
+        at,
+        durationMs,
+        text: typeof source.text === 'string' ? source.text : '',
+        incomplete: true,
+        partial: true,
+        requestId: typeof source.requestId === 'string' ? source.requestId : '',
+        draftVersionId: typeof source.draftVersionId === 'string' ? source.draftVersionId : '',
+        reason,
+        outcome: {
+          schemaVersion: 1,
+          verified: true,
+          generation: { terminal: cancelled ? 'cancelled' : 'failed', reasonCode: code },
+          content: { verdict: 'fail', basis: 'guard' },
+          change: { verdict: 'unverified' },
+          retention: { status: 'not_attempted', reason: 'not_stored' },
+          source: { kind: 'none', provider: '', model: '', fallback: false },
+          reason: { code },
+        },
+      };
+    }
+
+    const CONTENT_ISSUE_CODES = [
+      'length_overflow',
+      'trim_complete_failed',
+      'required_sections_missing',
+      'recommended_sections_missing',
+    ];
+    const DELTA_ITEM_KINDS = ['format', 'content', 'unverifiable'];
+    const DELTA_ITEM_STATUSES = ['applied', 'not_applied', 'unverifiable'];
+    const DELTA_HASH_PATTERN = /^[0-9a-f]{16}$/;
+
+    /** D03：与服务端同口径的 UTF-8 FNV-1a 64-bit（16 位小写 hex）。 */
+    function clientContentHash(value) {
+      const text = typeof value === 'string' ? value : '';
+      const bytes = [];
+      for (let i = 0; i < text.length; i += 1) {
+        let cp = text.charCodeAt(i);
+        if (cp >= 0xd800 && cp <= 0xdbff && i + 1 < text.length) {
+          const lo = text.charCodeAt(i + 1);
+          if (lo >= 0xdc00 && lo <= 0xdfff) {
+            cp = 0x10000 + ((cp - 0xd800) << 10) + (lo - 0xdc00);
+            i += 1;
+          }
+        }
+        if (cp < 0x80) bytes.push(cp);
+        else if (cp < 0x800) bytes.push(0xc0 | (cp >> 6), 0x80 | (cp & 0x3f));
+        else if (cp < 0x10000) bytes.push(0xe0 | (cp >> 12), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f));
+        else bytes.push(0xf0 | (cp >> 18), 0x80 | ((cp >> 12) & 0x3f), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f));
+      }
+      let hash = 0xcbf29ce484222325n;
+      const prime = 0x100000001b3n;
+      const mask = 0xffffffffffffffffn;
+      for (const byte of bytes) {
+        hash ^= BigInt(byte);
+        hash = (hash * prime) & mask;
+      }
+      return hash.toString(16).padStart(16, '0');
+    }
+
+    function normalizeClientContentIssues(value) {
+      if (!Array.isArray(value)) return [];
+      const issues = [];
+      for (const raw of value) {
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+        const code = typeof raw.code === 'string' && CONTENT_ISSUE_CODES.includes(raw.code) ? raw.code : '';
+        const severity = raw.severity === 'error' || raw.severity === 'warning' ? raw.severity : '';
+        if (!code || !severity) continue;
+        const issue = { code, severity };
+        if (raw.details && typeof raw.details === 'object' && !Array.isArray(raw.details)) {
+          const details = {};
+          if (typeof raw.details.kind === 'string') details.kind = raw.details.kind.slice(0, 64);
+          if (typeof raw.details.cap === 'number' && Number.isFinite(raw.details.cap)) details.cap = raw.details.cap;
+          if (typeof raw.details.actual === 'number' && Number.isFinite(raw.details.actual)) details.actual = raw.details.actual;
+          if (Array.isArray(raw.details.missing)) {
+            details.missing = raw.details.missing.filter((item) => typeof item === 'string').map((item) => item.slice(0, 64)).slice(0, 20);
+          }
+          if (typeof raw.details.coverage === 'number' && Number.isFinite(raw.details.coverage)) details.coverage = raw.details.coverage;
+          if (Object.keys(details).length > 0) issue.details = details;
+        }
+        issues.push(issue);
+      }
+      return issues.sort((a, b) => CONTENT_ISSUE_CODES.indexOf(a.code) - CONTENT_ISSUE_CODES.indexOf(b.code));
+    }
+
+    /** D03：规范化并校验 delta；不合法返回 undefined（按无证明处理）。 */
+    function normalizeClientDelta(value, context) {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+      if (value.schemaVersion !== 1) return undefined;
+      const hashes = ['sourceHash', 'baseDraftHash', 'incrementHash', 'finalHash'];
+      for (const key of hashes) {
+        if (typeof value[key] !== 'string' || !DELTA_HASH_PATTERN.test(value[key])) return undefined;
+      }
+      if (!Array.isArray(value.items) || value.items.length > 12) return undefined;
+      const items = [];
+      for (const raw of value.items) {
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+        if (typeof raw.id !== 'string' || raw.id.length === 0 || raw.id.length > 32) return undefined;
+        if (!DELTA_ITEM_KINDS.includes(raw.kind)) return undefined;
+        if (typeof raw.snippet !== 'string') return undefined;
+        if (!DELTA_ITEM_STATUSES.includes(raw.status)) return undefined;
+        const item = { id: raw.id, kind: raw.kind, snippet: raw.snippet, status: raw.status };
+        if (typeof raw.reasonCode === 'string' && isClientSafeOutcomeCode(raw.reasonCode)) item.reasonCode = raw.reasonCode;
+        else if (raw.reasonCode !== undefined) item.reasonCode = 'unverified';
+        items.push(item);
+      }
+      let supplement;
+      if (value.supplement !== undefined) {
+        if (typeof value.supplement !== 'string') return undefined;
+        supplement = value.supplement;
+      }
+      const delta = {
+        schemaVersion: 1,
+        sourceHash: value.sourceHash,
+        baseDraftHash: value.baseDraftHash,
+        incrementHash: value.incrementHash,
+        finalHash: value.finalHash,
+        ...(value.stale === true ? { stale: true } : {}),
+        items,
+        ...(supplement !== undefined ? { supplement } : {}),
+      };
+      const ctx = context && typeof context === 'object' ? context : {};
+      let stale = delta.stale === true || ctx.edited === true;
+      if (!stale && typeof ctx.finalText === 'string' && clientContentHash(ctx.finalText) !== delta.finalHash) stale = true;
+      if (!stale && typeof ctx.currentDraftText === 'string' && clientContentHash(ctx.currentDraftText) !== delta.baseDraftHash) stale = true;
+      if (stale) delta.stale = true;
+      return delta;
+    }
+
+    function applyClientDeltaStaleness(delta, context) {
+      return normalizeClientDelta(delta, context);
+    }
+
+    function deltaStatusView(delta, translate, context) {
+      const tr = typeof translate === 'function' ? translate : (key) => key;
+      const resolved = normalizeClientDelta(delta, context);
+      if (!resolved) {
+        return {
+          present: false,
+          stale: false,
+          unverified: true,
+          label: tr('outcomeDeltaUnverified'),
+          detail: tr('outcomeDeltaUnverifiedHint'),
+          appliedCount: 0,
+          total: 0,
+          data: {
+            'data-pe-delta': 'unverified',
+            'data-pe-delta-stale': 'false',
+            'data-pe-delta-applied': '0',
+            'data-pe-delta-total': '0',
+          },
+        };
+      }
+      const total = resolved.items.length;
+      if (resolved.stale === true) {
+        const label = tr('outcomeDeltaStale');
+        return {
+          present: true,
+          stale: true,
+          unverified: true,
+          delta: resolved,
+          label,
+          detail: tr('outcomeDeltaStaleHint'),
+          appliedCount: 0,
+          total,
+          data: {
+            'data-pe-delta': 'stale',
+            'data-pe-delta-stale': 'true',
+            'data-pe-delta-applied': '0',
+            'data-pe-delta-total': String(total),
+          },
+        };
+      }
+      const appliedCount = resolved.items.filter((item) => item.status === 'applied').length;
+      const label = `${tr('outcomeDelta')}: ${appliedCount}/${total} ${tr('outcomeDeltaApplied')}`;
+      return {
+        present: true,
+        stale: false,
+        unverified: false,
+        delta: resolved,
+        label,
+        detail: label,
+        appliedCount,
+        total,
+        data: {
+          'data-pe-delta': 'fresh',
+          'data-pe-delta-stale': 'false',
+          'data-pe-delta-applied': String(appliedCount),
+          'data-pe-delta-total': String(total),
+        },
+      };
+    }
+
+    /** 响应归一：保留全部旧字段，只在顶层补/规范 outcome、contentIssues、delta。 */
+    function normalizeRewritePayload(payload, context) {
+      if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return payload;
+      const outcome = resolveClientOutcome(payload.outcome, payload);
+      const contentIssues = normalizeClientContentIssues(
+        payload.contentIssues !== undefined ? payload.contentIssues : payload.expandHardening && payload.expandHardening.issues,
+      );
+      const ctx = context && typeof context === 'object' ? context : {};
+      const deltaContext = { ...ctx, finalText: typeof ctx.finalText === 'string' ? ctx.finalText : typeof payload.text === 'string' ? payload.text : undefined };
+      const delta = payload.delta !== undefined ? normalizeClientDelta(payload.delta, deltaContext) : undefined;
+      const next = { ...payload, outcome, contentIssues };
+      if (delta) next.delta = delta;
+      else if (payload.delta !== undefined) delete next.delta;
+      return next;
+    }
+
+    function outcomeStatusView(outcome, translate, contentIssues) {
+      const tr = typeof translate === 'function' ? translate : (key) => key;
+      const issues = normalizeClientContentIssues(contentIssues);
+      const resolved = isValidClientOutcome(outcome) ? outcome : legacyClientOutcome({});
+      if (resolved.verified !== true) {
+        const label = tr('outcomeUnverified');
+        return {
+          verified: false,
+          unverified: true,
+          contentFailed: false,
+          contentIssues: issues,
+          outcome: resolved,
+          label,
+          text: label,
+          detail: tr('outcomeLegacyHint'),
+        };
+      }
+      const retention = `${resolved.retention.status}${resolved.retention.reason ? `(${resolved.retention.reason})` : ''}`;
+      const sourceText = `${resolved.source.kind}/${resolved.source.provider || '-'}/${resolved.source.model || '-'}${resolved.source.fallback ? '/fallback' : ''}`;
+      const reasonCode = resolved.reason && typeof resolved.reason.code === 'string' ? resolved.reason.code : '';
+      const hasErrorIssue = issues.some((issue) => issue.severity === 'error');
+      const contentFailed = resolved.content.verdict === 'fail' || hasErrorIssue;
+      const parts = [
+        `${tr('outcomeGen')}:${resolved.generation.terminal}`,
+        `${tr('outcomeContent')}:${resolved.content.verdict}`,
+        `${tr('outcomeChange')}:${resolved.change.verdict}`,
+        `${tr('outcomeRetention')}:${retention}`,
+        `${tr('outcomeSource')}:${sourceText}`,
+        `${tr('outcomeReason')}:${reasonCode || '-'}`,
+      ];
+      if (contentFailed) parts.push(`${tr('outcomeFailureDraft')} (${tr('outcomeFailureRetentionNote').replace('{status}', resolved.retention.status)})`);
+      const label = parts.join(' · ');
+      return {
+        verified: true,
+        unverified: false,
+        contentFailed,
+        contentIssues: issues,
+        outcome: resolved,
+        label,
+        text: label,
+        detail: contentFailed ? `${tr('outcomeFailureHint')} · ${label}` : label,
+      };
+    }
+
+    function outcomeDataAttributes(outcome, contentIssues) {
+      const resolved = isValidClientOutcome(outcome) ? outcome : legacyClientOutcome({});
+      const issues = normalizeClientContentIssues(contentIssues);
+      const contentFailed = resolved.content.verdict === 'fail' || issues.some((issue) => issue.severity === 'error');
+      return {
+        'data-pe-outcome': 'true',
+        'data-pe-outcome-verified': String(resolved.verified === true),
+        'data-pe-outcome-terminal': resolved.generation.terminal,
+        'data-pe-outcome-content': resolved.content.verdict,
+        'data-pe-outcome-change': resolved.change.verdict,
+        'data-pe-outcome-retention': resolved.retention.status,
+        'data-pe-outcome-retention-reason': resolved.retention.reason || '',
+        'data-pe-outcome-source': resolved.source.kind,
+        'data-pe-outcome-reason':
+          resolved.reason && typeof resolved.reason.code === 'string' ? resolved.reason.code : '',
+        'data-pe-outcome-fail': String(contentFailed),
+        'data-pe-outcome-failure-sample': String(contentFailed),
+        'data-pe-content-issues': issues.map((issue) => issue.code).join(','),
+      };
+    }
+
+    const CLIENT_MODEL_SOURCE_KINDS = ['profile', 'host', 'direct', 'local', 'none'];
+    const CLIENT_MODEL_SOURCE_FALLBACKS = [
+      'quota',
+      'rate',
+      'error',
+      'auth',
+      'global_fallback',
+      'host_fallback',
+      'direct_fallback',
+      'local_fallback',
+    ];
+    const CLIENT_MODEL_SOURCE_TEXT_LIMIT = 128;
+
+    /** D10：客户端窄校验 modelSource；旧记录缺字段返回 undefined，不补造。 */
+    function normalizeClientModelSource(value) {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+      const narrowText = (raw) => {
+        if (typeof raw !== 'string' || raw.length > CLIENT_MODEL_SOURCE_TEXT_LIMIT) return undefined;
+        if (/[\u0000-\u001f\u007f]/.test(raw)) return undefined;
+        return raw.trim();
+      };
+      const requestedModel = narrowText(value.requestedModel);
+      const actualModel = narrowText(value.actualModel);
+      if (requestedModel === undefined || actualModel === undefined) return undefined;
+      if (!CLIENT_MODEL_SOURCE_KINDS.includes(value.source)) return undefined;
+      const fallbackReason = value.fallbackReason === null
+        ? null
+        : CLIENT_MODEL_SOURCE_FALLBACKS.includes(value.fallbackReason)
+          ? value.fallbackReason
+          : undefined;
+      if (fallbackReason === undefined) return undefined;
+      const narrowMs = (raw) => {
+        if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0) return undefined;
+        return Math.round(raw);
+      };
+      const durationMs = narrowMs(value.durationMs);
+      const generationMs = narrowMs(value.generationMs);
+      const fallbackMs = narrowMs(value.fallbackMs);
+      if (durationMs === undefined || generationMs === undefined || fallbackMs === undefined) return undefined;
+      if (typeof value.strictSample !== 'boolean' || typeof value.verified !== 'boolean') return undefined;
+      return {
+        requestedModel,
+        actualModel,
+        source: value.source,
+        fallbackReason,
+        durationMs,
+        generationMs,
+        fallbackMs,
+        strictSample: value.strictSample,
+        verified: value.verified,
+      };
+    }
+
+    /** D10：结果卡/历史卡统一模型来源视图；旧记录/未验证一律显示“未验证”。 */
+    function resolveModelSourceView(value, translate) {
+      const tr = typeof translate === 'function' ? translate : (key) => key;
+      const unverified = {
+        verified: false,
+        unverified: true,
+        requestedModel: '',
+        actualModel: '',
+        source: '',
+        sourceLabel: '',
+        fallbackReason: null,
+        fallbackLabel: '',
+        generationMs: null,
+        durationMs: null,
+        fields: [],
+        text: tr('modelSourceUnverified'),
+        bannerText: '',
+      };
+      const normalized = normalizeClientModelSource(value);
+      if (!normalized || normalized.verified !== true) return unverified;
+      const sourceLabel = tr(`modelSource_${normalized.source}`);
+      const fallbackLabel = normalized.fallbackReason
+        ? tr(`modelFallback_${normalized.fallbackReason}`)
+        : tr('modelFallback_none');
+      const requestedText = normalized.requestedModel || '—';
+      const actualText = normalized.actualModel || '—';
+      const fallbackText = normalized.fallbackReason
+        ? `${fallbackLabel}（${normalized.fallbackReason}）`
+        : fallbackLabel;
+      const timingText = tr('modelSourceTiming')
+        .replace('{gen}', String(normalized.generationMs))
+        .replace('{total}', String(normalized.durationMs));
+      const fields = [
+        `${tr('modelRequested')}：${requestedText}`,
+        `${tr('modelActual')}：${actualText}`,
+        `${tr('modelSourceLabel')}：${sourceLabel}`,
+        `${tr('modelFallbackReasonLabel')}：${fallbackText}`,
+        timingText,
+      ];
+      const bannerText = normalized.fallbackReason
+        ? tr('modelSourceBanner')
+            .replace('{from}', requestedText)
+            .replace('{to}', actualText)
+            .replace('{reason}', normalized.fallbackReason)
+            .replace('{label}', fallbackLabel)
+        : '';
+      return {
+        verified: true,
+        unverified: false,
+        requestedModel: normalized.requestedModel,
+        actualModel: normalized.actualModel,
+        source: normalized.source,
+        sourceLabel,
+        fallbackReason: normalized.fallbackReason,
+        fallbackLabel,
+        generationMs: normalized.generationMs,
+        durationMs: normalized.durationMs,
+        fields,
+        text: fields.join(' · '),
+        bannerText,
+      };
+    }
+
+    function modelSourceFallbackBannerText(fallback, modelSource, translate) {
+      const view = resolveModelSourceView(modelSource, translate);
+      if (!view.verified || !view.fallbackReason) return '';
+      return view.bannerText;
+    }
+
     /** 恢复历史结果/版本时，把结构化待确认项与 fallback 元数据一并带入 rewrite 状态。 */
-    function buildRestoredRewrite(item, origin) {
+    function buildRestoredRewrite(item, origin, context) {
       const questions = Array.isArray(item.questions) ? item.questions.slice() : null;
       const assumptions = Array.isArray(item.assumptions) ? item.assumptions.slice() : null;
       const fallback = restoredFallbackMeta(item);
+      const outcome = resolveClientOutcome(item.outcome, item);
+      const contentIssues = normalizeClientContentIssues(item.contentIssues);
+      const ctx = context && typeof context === 'object' ? context : {};
+      const delta = item.delta !== undefined
+        ? normalizeClientDelta(item.delta, {
+            ...ctx,
+            finalText: typeof ctx.finalText === 'string' ? ctx.finalText : typeof item.text === 'string' ? item.text : undefined,
+          })
+        : undefined;
+      const modelSource = normalizeClientModelSource(item.modelSource);
       return {
         id: typeof item.id === 'string' ? item.id : '',
         text: item.text,
@@ -4659,17 +5384,27 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         autoCompressedAfter: item.autoCompressedAfter,
         autoCompressedReason: item.autoCompressedReason || '',
         compressCalls: item.compressCalls,
+        outcome,
+        contentIssues,
+        ...(item.retained && typeof item.retained === 'object' ? { retained: item.retained } : {}),
+        ...(delta ? { delta } : {}),
+        ...(modelSource ? { modelSource } : {}),
         ...(questions !== null ? { questions } : {}),
         ...(assumptions !== null ? { assumptions } : {}),
         ...(fallback.present ? { fallbackHint: fallback.value } : {}),
+        ...(typeof item.requestId === 'string' && item.requestId ? { requestId: item.requestId } : {}),
+        ...(typeof item.sessionId === 'string' && item.sessionId ? { sessionId: item.sessionId } : {}),
+        ...(typeof item.draftVersionId === 'string' && item.draftVersionId ? { draftVersionId: item.draftVersionId } : {}),
+        ...(typeof item.baseDraftHash === 'string' && item.baseDraftHash ? { baseDraftHash: item.baseDraftHash } : {}),
         restored: true,
         restoredKind: origin,
       };
     }
 
-    /** 版本快照同步保存 questions / assumptions / fallback 元数据；旧快照缺字段保持缺字段。 */
-    function buildRewriteVersion(payload, sourceText, at) {
+    /** 版本快照同步保存 questions / assumptions / fallback / outcome 元数据；旧快照缺字段保持缺字段。 */
+    function buildRewriteVersion(payload, sourceText, at, context) {
       const version = {
+        versionClientId: nextRewriteVersionClientId(),
         at,
         text: typeof payload.text === 'string' ? payload.text : '',
         provider: payload.provider || '',
@@ -4682,6 +5417,24 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
       if (Array.isArray(payload.assumptions)) version.assumptions = payload.assumptions.slice();
       const fallback = restoredFallbackMeta(payload);
       if (fallback.present) version.fallbackHint = fallback.value;
+      if (typeof payload.requestId === 'string' && payload.requestId) version.requestId = payload.requestId;
+      if (typeof payload.sessionId === 'string' && payload.sessionId) version.sessionId = payload.sessionId;
+      if (typeof payload.draftVersionId === 'string' && payload.draftVersionId) version.draftVersionId = payload.draftVersionId;
+      if (typeof payload.baseDraftHash === 'string' && payload.baseDraftHash) version.baseDraftHash = payload.baseDraftHash;
+      if (isValidClientOutcome(payload.outcome)) version.outcome = payload.outcome;
+      const contentIssues = normalizeClientContentIssues(
+        payload.contentIssues !== undefined ? payload.contentIssues : payload.expandHardening && payload.expandHardening.issues,
+      );
+      if (contentIssues.length > 0) version.contentIssues = contentIssues;
+      if (payload.delta !== undefined) {
+        const delta = normalizeClientDelta(payload.delta, {
+          ...(context && typeof context === 'object' ? context : {}),
+          finalText: typeof payload.text === 'string' ? payload.text : undefined,
+        });
+        if (delta) version.delta = delta;
+      }
+      const modelSource = normalizeClientModelSource(payload.modelSource);
+      if (modelSource) version.modelSource = modelSource;
       return version;
     }
 
@@ -5024,6 +5777,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
     function normalizeRewriteVersionItems(items) {
       if (!Array.isArray(items)) return [];
       return items
+        .map((item) => sanitizeRewriteVersionItem(item))
         .filter((item) => item && typeof item.text === 'string' && item.text.length > 0)
         .slice(0, 5);
     }
@@ -5057,6 +5811,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
       const key = rewriteVersionKey(projectId);
       if (key.length === 0) return;
       try {
+        list = normalizeRewriteVersionItems(list);
         const clearedAt = readRewriteVersionsClearedAt() || 0;
         const savedAt = Math.max(Date.now(), clearedAt + 1);
         window.localStorage.setItem(key, JSON.stringify({ v: 2, savedAt, items: list.slice(0, 5) }));
@@ -5383,9 +6138,21 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
               windowTraceRef.current = false;
               WINDOW_TRACE.enabled = false;
               try {
+                if (abortRef.current) abortRef.current.abort();
+              } catch {
+                // 卸载阶段忽略中止失败
+              }
+              try {
                 setVersions([]);
               } catch {
                 // 卸载阶段忽略 React 状态更新
+              }
+              try {
+                constraintLedgerMemoryRef.current.clear();
+                activeConstraintLedgerRef.current = null;
+                setPendingConflict(null);
+              } catch {
+                // 卸载阶段忽略内存清理异常
               }
               const traceBody = { sessionId: WINDOW_SESSION_ID, trace: false };
               if (hostSessionIdRef.current) traceBody.hostSessionId = hostSessionIdRef.current;
@@ -5455,6 +6222,15 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         const abortRef = React.useRef(null);
         const cancelRequestedRef = React.useRef(false);
         const streamTextRef = React.useRef('');
+        // D05：当前草稿版本 id 与活跃请求三元组（sessionId/requestId/draftVersionId）
+        const draftVersionRef = React.useRef('');
+        const activeRewriteRequestRef = React.useRef(null);
+        const activeDraftTextRef = React.useRef('');
+        // D04：独立内存约束台账表（按版本唯一键关联）与当前活跃台账/待确认冲突；绝不挂到 versions 对象或 localStorage。
+        const constraintLedgerMemoryRef = React.useRef(new Map());
+        const activeConstraintLedgerRef = React.useRef(null);
+        const [constraintLedgerState, setConstraintLedgerState] = React.useState(null);
+        const [pendingConflict, setPendingConflict] = React.useState(null);
         // 用户手动上滚后不再自动跟随底部；滚回底部即恢复
         const streamFollowRef = React.useRef(true);
         const [width, setWidth] = React.useState(() => {
@@ -5531,6 +6307,45 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
 
         widthRef.current = width;
         sourceHeightRef.current = sourceHeight;
+        activeDraftTextRef.current =
+          typeof rewriteText === 'string' && rewriteText.length > 0
+            ? rewriteText
+            : rewrite && typeof rewrite.text === 'string'
+              ? rewrite.text
+              : text;
+
+        /** D05：best-effort 公告新草稿版本；不等 ACK、失败不回滚本地，也不写 localStorage。 */
+        const announceDraftVersion = (draftVersionId, draftHash) => {
+          try {
+            fetch(`${API}/draft/version`, {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify(makeDraftVersionAnnouncement(draftVersionId, draftHash)),
+              keepalive: true,
+            }).catch(() => {});
+          } catch {
+            // 公告失败不回滚本地版本：服务端进站还会按更高版本提升
+          }
+        };
+
+        /** D05：手改/恢复/取消/切会话时立即废弃在途请求并提升本地草稿版本序号。 */
+        const invalidateRewriteForDraftChange = (nextText) => {
+          const controller = abortRef.current;
+          abortRef.current = null;
+          if (controller) {
+            try {
+              controller.abort();
+            } catch {
+              // 已结束的请求忽略
+            }
+          }
+          activeRewriteRequestRef.current = null;
+          const draftVersionId = nextDraftVersionId();
+          draftVersionRef.current = draftVersionId;
+          const draftHash = clientContentHash(typeof nextText === 'string' ? nextText : '');
+          announceDraftVersion(draftVersionId, draftHash);
+          return { draftVersionId, draftHash };
+        };
 
         /** C3-fix-1 D1：trace 开启期间宿主 session 变化时单飞重绑；失败保持 trace 开启但不宣称已绑定。 */
         const runTraceRebind = React.useCallback((observedHost) => {
@@ -5616,11 +6431,25 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                 const rebindPlan = traceRebindPlan(value);
                 const observedHost =
                   typeof value.hostSessionId === 'string' && value.hostSessionId.trim() ? value.hostSessionId.trim() : '';
+                const prevHostSession = hostSessionIdRef.current;
+                const projectSwitched = nextProject.length > 0 && nextProject !== prevProject && prevProject.length > 0;
+                const hostSessionSwitched = Boolean(
+                  prevHostSession && observedHost && observedHost !== prevHostSession,
+                );
                 windowTraceRef.current = traceEnabled;
                 WINDOW_TRACE.enabled = traceEnabled;
                 setTraceOn(traceEnabled);
                 setTraceHostBound(Boolean(traceState && traceState.hostBound) && !rebindPlan.needed);
                 hostSessionIdRef.current = observedHost || null;
+                if (projectSwitched || hostSessionSwitched) {
+                  // D05：切换项目/会话时立即废弃在途请求并提升草稿版本序号（旧会话响应不得落到新会话）。
+                  invalidateRewriteForDraftChange(activeDraftTextRef.current);
+                  // D04：切换项目/会话清空独立内存约束台账（不推断、不补造）
+                  constraintLedgerMemoryRef.current.clear();
+                  activeConstraintLedgerRef.current = null;
+                  setConstraintLedgerState(null);
+                  setPendingConflict(null);
+                }
                 if (nextProject.length > 0 && nextProject !== prevProject) {
                   projectIdRef.current = nextProject;
                   setVersions(
@@ -6108,6 +6937,9 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           setRewriteAt(0);
           setRewriteError('');
           setRewriteDraft('');
+          setStreamCancel(null);
+          setStreamText('');
+          streamTextRef.current = '';
           setRefineDraft('');
           setRefineSource('');
           setEditingRewrite(false);
@@ -6139,6 +6971,9 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           setEditing(null);
           setEditingRewrite(false);
           setRewriteDraft('');
+          setStreamCancel(null);
+          setStreamText('');
+          streamTextRef.current = '';
           setLeaveGuard(null);
           setRestoreCandidate(null);
           const trigger = dockRef.current && dockRef.current.querySelector('.pe-dock-main');
@@ -6224,6 +7059,8 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           }
           const next = rewriteDraft;
           const changed = next !== activeRewriteText;
+          // D05：手改立即 abort 在途请求 → 提升本地 draftVersionId → best-effort 公告 /draft/version。
+          invalidateRewriteForDraftChange(next);
           if (changed) setRewriteText(next);
           setEdited(Boolean(edited || changed));
           setEditingRewrite(false);
@@ -6235,6 +7072,12 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         function undoRestore() {
           const snapshot = versionUndo;
           if (!snapshot) return;
+          invalidateRewriteForDraftChange(typeof snapshot.rewriteText === 'string' ? snapshot.rewriteText : '');
+          // D04：撤销恢复时同步恢复独立内存台账快照（仅本地状态，不重新调用模型、不重写 results）
+          const restoredLedger = cloneConstraintLedgerSafe(snapshot.constraintLedger);
+          activeConstraintLedgerRef.current = restoredLedger;
+          setConstraintLedgerState(restoredLedger ? cloneConstraintLedgerSafe(restoredLedger) : null);
+          setPendingConflict(null);
           clearVersionUndo();
           setTab(snapshot.tab || 'full');
           setOverlay(null);
@@ -6328,8 +7171,19 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
 
         /** 第二段：显式扩写；基线必须是第一段的 composedText */
         /** 流式：open 之后的每个事件都落到当前面板；done 才把 payload 交回调用方 */
-        async function runStreamRewrite(controller, requestBody) {
+        async function runStreamRewrite(controller, requestBody, operationState) {
+          const requestStillActive = () => {
+            const active = activeRewriteRequestRef.current;
+            return Boolean(
+              active &&
+                active.sessionId === WINDOW_SESSION_ID &&
+                active.requestId === requestBody.requestId &&
+                active.draftVersionId === requestBody.draftVersionId,
+            );
+          };
+          const staleResultError = () => Object.assign(new Error('stale_result'), { name: 'StaleResult' });
           let response;
+          if (operationState) markOperationGenerationSent(operationState);
           try {
             response = await fetch(`${API}/rewrite/stream`, {
               method: 'POST',
@@ -6339,19 +7193,36 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
             });
           } catch (cause) {
             if (cause && cause.name === 'AbortError') throw cause;
-            throw Object.assign(new Error('stream_unreachable'), { name: 'StreamUnavailable' });
+            throw Object.assign(new Error('stream_unreachable'), {
+              name: 'StreamConnectionError',
+              generationSent: true,
+            });
           }
           if (!response.ok || !response.body || typeof response.body.getReader !== 'function') {
-            throw Object.assign(new Error('stream_unavailable'), { name: 'StreamUnavailable' });
+            throw Object.assign(new Error('stream_unavailable'), {
+              name: 'StreamUnavailable',
+              generationSent: true,
+            });
           }
           const reader = createNdjsonReader(response);
           let first;
           try {
-            // 500ms 心跳：拿到 open 才算可用；拿不到就整版回退，不发布半成品
+            // D06：500ms 心跳只用于等待 open；超时不 abort、不取消读取、不直接回退普通生成。
             first = await reader.next(500);
           } catch (cause) {
+            if (cause && cause.name === 'StreamProbeTimeout') {
+              throw Object.assign(new Error('stream_probe_timeout'), {
+                name: 'StreamProbeTimeout',
+                generationSent: true,
+                operationId: requestBody.requestId,
+              });
+            }
             reader.cancel();
-            throw cause;
+            if (cause && cause.name === 'AbortError') throw cause;
+            throw Object.assign(new Error('stream_unreachable'), {
+              name: 'StreamConnectionError',
+              generationSent: true,
+            });
           }
           if (!first || first.type !== 'open') {
             // C01：流式拒绝（先 error 再 end）不得回退普通入口重试，直接按拒绝展示
@@ -6362,13 +7233,58 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
               denied.reason = first.reason;
               throw denied;
             }
+            if (!first) {
+              // 未收到 open 即断流：同样不自动重发，交由上层先查询操作状态。
+              throw Object.assign(new Error('stream_closed_before_open'), {
+                name: 'StreamProbeTimeout',
+                generationSent: true,
+                operationId: requestBody.requestId,
+              });
+            }
             reader.cancel();
-            throw Object.assign(new Error('stream_unavailable'), { name: 'StreamUnavailable' });
+            const streamErr = new Error(
+              (first.failure && first.failure.hint) || first.message || t('failed'),
+            );
+            streamErr.name = first.type === 'error' ? 'StreamEventError' : 'StreamUnavailable';
+            throw streamErr;
+          }
+          if (!requestStillActive()) {
+            reader.cancel();
+            throw staleResultError();
           }
           setStreamPhase('thinking');
+          let sawDelta = false;
           while (true) {
-            const event = await reader.next(0);
-            if (!event) throw new Error(t('failed'));
+            let event;
+            try {
+              event = await reader.next(0);
+            } catch (cause) {
+              if (cause && cause.name === 'AbortError') throw cause;
+              if (sawDelta && streamTextRef.current.length > 0) {
+                reader.cancel();
+                throw Object.assign(new Error('stream_interrupted'), {
+                  name: 'StreamConnectionError',
+                  generationSent: true,
+                  partialReceived: true,
+                });
+              }
+              throw cause;
+            }
+            if (!event) {
+              if (sawDelta && streamTextRef.current.length > 0) {
+                reader.cancel();
+                throw Object.assign(new Error('stream_interrupted'), {
+                  name: 'StreamConnectionError',
+                  generationSent: true,
+                  partialReceived: true,
+                });
+              }
+              throw new Error(t('failed'));
+            }
+            if (!requestStillActive()) {
+              reader.cancel();
+              throw staleResultError();
+            }
             if (event.type === 'phase') {
               if (event.phase === 'retry_wait') {
                 setStreamPhase('retry_wait');
@@ -6385,36 +7301,155 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
             } else if (event.type === 'delta') {
               const piece = typeof event.text === 'string' ? event.text : '';
               if (piece.length > 0) {
+                sawDelta = true;
                 streamTextRef.current += piece;
                 setStreamText(streamTextRef.current);
               }
             } else if (event.type === 'done') {
-              return event.payload;
+              if (event.payload && event.payload.stale === true) return normalizeRewritePayload(event.payload);
+              if (!rewriteResponseMatches(activeRewriteRequestRef.current, event.payload)) throw staleResultError();
+              return normalizeRewritePayload(event.payload);
             } else if (event.type === 'error') {
               throw new Error((event.failure && event.failure.hint) || event.message || t('failed'));
             }
           }
         }
 
-        /** 非流式回退：/rewrite 的契约未变，探不到心跳时走这条路，界面不报错 */
-        async function runPlainRewrite(controller, requestBody) {
-          const response = await fetch(`${API}/rewrite`, {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify(requestBody),
-            signal: controller.signal,
-          });
-          const payload = await response.json();
+        /** D06：POST /rewrite 超时/断线先抛出连接错误，由上层查询操作状态，禁止自动重发。 */
+        async function runPlainRewrite(controller, requestBody, operationState) {
+          let response;
+          if (operationState) markOperationGenerationSent(operationState);
+          try {
+            response = await fetch(`${API}/rewrite`, {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify(requestBody),
+              signal: controller.signal,
+            });
+          } catch (cause) {
+            if (cause && cause.name === 'AbortError') throw cause;
+            throw Object.assign(new Error('plain_unreachable'), {
+              name: 'PlainConnectionError',
+              generationSent: true,
+            });
+          }
+          let payload;
+          try {
+            payload = await response.json();
+          } catch {
+            throw Object.assign(new Error('plain_response_lost'), {
+              name: 'PlainConnectionError',
+              generationSent: true,
+            });
+          }
           if (payload && payload.error === 'access_denied') {
             const denied = new Error(policyDenyMessage(payload.reason));
             denied.name = 'AccessDenied';
             denied.reason = payload.reason;
             throw denied;
           }
+          if (payload && payload.stale === true) return normalizeRewritePayload(payload);
           if (!payload || (payload.ok === false && payload.provider !== 'none')) {
             throw new Error((payload && payload.error) || t('failed'));
           }
-          return payload;
+          return normalizeRewritePayload(payload);
+        }
+
+        /** D06：能力预查（只在生成前调用，0 模型；失败/关闭时返回 null，直接走普通 /rewrite）。 */
+        async function fetchRewriteCapabilities() {
+          try {
+            const response = await fetch(`${API}/rewrite/capabilities`, {
+              headers: { accept: 'application/json' },
+            });
+            if (!response || !response.ok) return null;
+            const value = await response.json().catch(() => null);
+            return value && typeof value === 'object' ? value : null;
+          } catch {
+            return null;
+          }
+        }
+
+        /** D06：查询同一 operationId 的进程内状态元数据（无正文，0 模型/0 写入）。 */
+        async function fetchRewriteOperationStatus(operationId, sessionId) {
+          try {
+            const response = await fetch(
+              `${API}/rewrite/operation?operationId=${encodeURIComponent(operationId)}&sessionId=${encodeURIComponent(sessionId)}`,
+              { headers: { accept: 'application/json' } },
+            );
+            if (!response || !response.ok) return { status: 'unknown', queryFailed: true };
+            const value = await response.json().catch(() => null);
+            if (!value || typeof value !== 'object') return { status: 'unknown', queryFailed: true };
+            const status = typeof value.status === 'string' ? value.status : 'unknown';
+            return {
+              status,
+              queryFailed: false,
+              found: value.found !== false && status !== 'not_found',
+              resultAvailable: value.resultAvailable === true,
+              resultId: typeof value.resultId === 'string' ? value.resultId : '',
+              modelCalls: Number.isFinite(Number(value.modelCalls)) ? Number(value.modelCalls) : 0,
+            };
+          } catch {
+            return { status: 'unknown', queryFailed: true };
+          }
+        }
+
+        /** D06：流式无 open / 普通请求断线后的唯一处置入口：先查状态，按分支复用或明确报状态不明。 */
+        async function resolveUncertainOperation(
+          controller,
+          requestBody,
+          operationState,
+          connectionUndelivered,
+        ) {
+          const operationId = operationState.operationId;
+          let last = await fetchRewriteOperationStatus(operationId, WINDOW_SESSION_ID);
+          let decision = resolveOperationFollowup(
+            last.status,
+            operationState.generationSent,
+            connectionUndelivered === true,
+          );
+          for (let polls = 0; decision === 'poll' && polls < 4; polls += 1) {
+            await new Promise((resolve) => setTimeout(resolve, 50));
+            last = await fetchRewriteOperationStatus(operationId, WINDOW_SESSION_ID);
+            decision = resolveOperationFollowup(
+              last.status,
+              operationState.generationSent,
+              connectionUndelivered === true,
+            );
+          }
+          if (decision === 'poll') return { payload: null, errorKey: 'operationStillRunning' };
+          if (decision === 'reuse_done') {
+            if (
+              last.resultAvailable === true &&
+              persistenceAllowedRef.current !== false &&
+              !windowTraceRef.current
+            ) {
+              // 同一 operationId 走既有幂等结果复用（persistAllowed 下 0 额外模型调用）
+              try {
+                const payload = await runPlainRewrite(controller, requestBody, operationState);
+                return { payload };
+              } catch (cause) {
+                if (cause && (cause.name === 'StaleResult' || cause.name === 'AccessDenied')) throw cause;
+                if (cause && cause.name === 'AbortError') throw cause;
+                return { payload: null, errorKey: 'operationStatusUnknown' };
+              }
+            }
+            return { payload: null, errorKey: 'operationDoneNotRetained' };
+          }
+          if (decision === 'retry_plain_once') {
+            if (operationState.generationSent === true && connectionUndelivered !== true) {
+              return { payload: null, errorKey: 'operationStatusUnknown' };
+            }
+            try {
+              const payload = await runPlainRewrite(controller, requestBody, operationState);
+              return { payload };
+            } catch (cause) {
+              if (cause && (cause.name === 'StaleResult' || cause.name === 'AccessDenied')) throw cause;
+              if (cause && cause.name === 'AbortError') throw cause;
+              return { payload: null, errorKey: 'operationStatusUnknown' };
+            }
+          }
+          if (decision === 'failed_no_retry') return { payload: null, errorKey: 'operationFailedNoRetry' };
+          return { payload: null, errorKey: 'operationStatusUnknown' };
         }
 
         /** 0.35：结果卡里的一句补充要求 → 以当前规格为新基线重生成；空输入不提交 */
@@ -6457,6 +7492,30 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           }
           const sourceText = refine ? resolvedSource : typeof notice.sourceText === 'string' ? notice.sourceText : text;
           const constraintText = refine ? refineCurrent : typeof notice.constraintText === 'string' ? notice.constraintText : '';
+          // D04：确认请求携带上轮待确认台账 + conflictResolutions；普通请求只带本轮增量入账，旧稿基线不整段入账。
+          const incomingResolutions =
+            options && Array.isArray(options.conflictResolutions) ? options.conflictResolutions.slice() : [];
+          const isConflictResolution = incomingResolutions.length > 0;
+          const ledgerBase =
+            isConflictResolution && options && options.ledgerOverride
+              ? cloneConstraintLedgerSafe(options.ledgerOverride)
+              : cloneConstraintLedgerSafe(activeConstraintLedgerRef.current) ||
+                createEmptyConstraintLedger(WINDOW_SESSION_ID);
+          // D05：发起新请求前先 abort 旧请求，记录本次活跃请求三元组并带 requestId/draftVersionId/baseDraftHash。
+          if (abortRef.current) {
+            const previous = abortRef.current;
+            abortRef.current = null;
+            try {
+              previous.abort();
+            } catch {
+              // 旧请求可能已结束
+            }
+          }
+          activeRewriteRequestRef.current = null;
+          const requestId = nextClientRequestId();
+          const draftVersionId = nextDraftVersionId();
+          draftVersionRef.current = draftVersionId;
+          const baseDraftHash = clientContentHash(base);
           const requestBody = {
             ...(projectIdRef.current ? { projectId: projectIdRef.current } : {}),
             text: refine ? requirement : base,
@@ -6465,8 +7524,23 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
             sourceText,
             constraintText,
             tier: OUTPUT_TIER,
+            constraintLedgerVersion: 1,
+            constraintLedger: ledgerBase,
+            constraintIncrement: isConflictResolution ? '' : refine ? requirement : '',
+            turnId: nextConstraintTurnId(),
+            ...(isConflictResolution ? { conflictResolutions: incomingResolutions } : {}),
+            requestId,
+            draftVersionId,
+            baseDraftHash,
             sessionId: WINDOW_SESSION_ID,
           };
+          activeRewriteRequestRef.current = {
+            sessionId: WINDOW_SESSION_ID,
+            requestId,
+            draftVersionId,
+            baseDraftHash,
+          };
+          const operationState = createRewriteOperationState(requestId);
           let controller = new AbortController();
           abortRef.current = controller;
           cancelRequestedRef.current = false;
@@ -6489,6 +7563,56 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           setEditingRewrite(false);
 
           const acceptPayload = (payload) => {
+            // D05：只有回显的 sessionId/draftVersionId/requestId 与当前活跃请求完全一致才接受；
+            // 否则整包丢弃，不改当前稿、版本历史、delta 状态或用户编辑。
+            if (!rewriteResponseMatches(activeRewriteRequestRef.current, payload) || (payload && payload.stale === true)) {
+              const currentActive = activeRewriteRequestRef.current;
+              const supersededByNewer = Boolean(
+                currentActive &&
+                  (currentActive.requestId !== requestId ||
+                    currentActive.draftVersionId !== draftVersionId ||
+                    currentActive.sessionId !== WINDOW_SESSION_ID),
+              );
+              if (!supersededByNewer) {
+                setRewriteCancel(null);
+                setStreamCancel(null);
+                setStreamText('');
+                streamTextRef.current = '';
+                setStreamPhase('');
+                setRewriteError(t('outcomeStaleResult'));
+              }
+              return false;
+            }
+            payload = normalizeRewritePayload(payload, refine ? { currentDraftText: constraintText } : undefined);
+            if (
+              payload &&
+              payload.requiresConfirmation === true &&
+              Array.isArray(payload.conflicts) &&
+              payload.conflicts.length > 0
+            ) {
+              // D04：冲突并列展示，等用户明确选择 keep_old / use_new；不自动超时、不自动选边。
+              const conflictLedger = cloneConstraintLedgerSafe(payload.constraintLedger) || ledgerBase;
+              activeConstraintLedgerRef.current = cloneConstraintLedgerSafe(conflictLedger);
+              setConstraintLedgerState(cloneConstraintLedgerSafe(conflictLedger));
+              setPendingConflict({
+                ledger: conflictLedger,
+                conflicts: payload.conflicts.slice(),
+                options: { stage: refine ? 'refine' : 'expand', requirement },
+              });
+              setRewriteCancel(null);
+              setStreamCancel(null);
+              setStreamText('');
+              streamTextRef.current = '';
+              setStreamPhase('');
+              setRewriteError(t('conflictNeedsConfirm'));
+              return true;
+            }
+            setPendingConflict(null);
+            const responseLedger = cloneConstraintLedgerSafe(payload && payload.constraintLedger);
+            if (responseLedger) {
+              activeConstraintLedgerRef.current = responseLedger;
+              setConstraintLedgerState(cloneConstraintLedgerSafe(responseLedger));
+            }
             setRewriteCancel(null);
             setStreamCancel(null);
             setStreamText('');
@@ -6519,6 +7643,13 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
             setOtherFor('');
             setFocusQuestion('');
             const version = buildRewriteVersion(payload, sourceText, Date.now());
+            if (responseLedger && version.text.length > 0) {
+              // D04：台账快照按版本唯一键存独立内存表，绝不写入版本对象/localStorage。
+              constraintLedgerMemoryRef.current.set(
+                rewriteVersionLedgerKey(version),
+                cloneConstraintLedgerSafe(responseLedger),
+              );
+            }
             // C07/C09：trace、关闭持久化或无项目作用域时不写版本；按 projectId 命名空间存储
             if (version.text.length > 0 && !windowTraceRef.current && persistenceAllowedRef.current !== false && projectIdRef.current) {
               setVersions((previous) => {
@@ -6529,45 +7660,125 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
             } else if (windowTraceRef.current || persistenceAllowedRef.current === false) {
               setVersions([]);
             }
+            return true;
           };
 
+          const capabilities = await fetchRewriteCapabilities();
+          const useStreaming = canUseRewriteCapabilities(capabilities);
           try {
             let payload = null;
             try {
-              payload = await runStreamRewrite(controller, requestBody);
+              if (useStreaming) {
+                payload = await runStreamRewrite(controller, requestBody, operationState);
+              } else {
+                payload = await runPlainRewrite(controller, requestBody, operationState);
+              }
             } catch (cause) {
               const message = String((cause && cause.message) || cause);
+              if (cause && cause.name === 'StaleResult') throw cause;
               const aborted = (cause && cause.name === 'AbortError') || /abort/i.test(message);
-              const probeFailed =
-                Boolean(cause) && (cause.name === 'StreamUnavailable' || cause.name === 'StreamProbeTimeout');
               if (cancelRequestedRef.current && aborted) throw cause;
               if (cause && cause.name === 'AccessDenied') throw cause;
-              if (!cancelRequestedRef.current && probeFailed) {
-                try {
-                  controller.abort();
-                } catch {
-                  // 探测失败时上游已经没用了
-                }
-                controller = new AbortController();
-                abortRef.current = controller;
+              const uncertain =
+                Boolean(cause) &&
+                (cause.name === 'StreamProbeTimeout' ||
+                  cause.name === 'StreamUnavailable' ||
+                  cause.name === 'StreamConnectionError' ||
+                  cause.name === 'PlainConnectionError');
+              const partialInterrupted = Boolean(
+                useStreaming &&
+                  streamTextRef.current.length > 0 &&
+                  cause &&
+                  cause.name === 'StreamConnectionError' &&
+                  cause.partialReceived === true,
+              );
+              if (!cancelRequestedRef.current && uncertain && !partialInterrupted) {
+                // D06：不 abort、不自动回退/重发；先查同一 operationId 状态，再按分支复用或报状态不明。
                 setStreamPhase('');
-                payload = await runPlainRewrite(controller, requestBody);
+                const resolved = await resolveUncertainOperation(
+                  controller,
+                  requestBody,
+                  operationState,
+                  cause.connectionUndelivered === true,
+                );
+                if (resolved.payload) {
+                  payload = resolved.payload;
+                } else {
+                  throw Object.assign(new Error(t(resolved.errorKey || 'operationStatusUnknown')), {
+                    name: 'OperationUncertain',
+                    errorKey: resolved.errorKey,
+                  });
+                }
               } else {
                 throw cause;
               }
             }
-            acceptPayload(payload);
+            if (!acceptPayload(payload)) return;
           } catch (cause) {
             const message = String((cause && cause.message) || cause);
+            if (cause && cause.name === 'StaleResult') {
+              const currentActive = activeRewriteRequestRef.current;
+              const supersededByNewer = Boolean(
+                currentActive &&
+                  (currentActive.requestId !== requestId ||
+                    currentActive.draftVersionId !== draftVersionId ||
+                    currentActive.sessionId !== WINDOW_SESSION_ID),
+              );
+              if (!supersededByNewer) {
+                setRewriteCancel(null);
+                setStreamCancel(null);
+                setStreamText('');
+                streamTextRef.current = '';
+                setStreamPhase('');
+                setRewriteError(t('outcomeStaleResult'));
+              }
+              return;
+            }
+            // D09：流式已收到至少一个 delta 后连接中断：半成品只能留在当前窗口内存区，按未完成草稿处理。
+            const partialInterrupted = Boolean(
+              useStreaming &&
+                streamTextRef.current.length > 0 &&
+                cause &&
+                cause.name === 'StreamConnectionError' &&
+                cause.partialReceived === true,
+            );
+            if (partialInterrupted) {
+              const partial = streamTextRef.current;
+              const durationMs = Math.max(0, Date.now() - startedAt);
+              setRewriteCancel(null);
+              setStreamCancel(
+                buildIncompleteDraft({
+                  at: Date.now(),
+                  durationMs,
+                  text: partial,
+                  requestId,
+                  draftVersionId,
+                  reason: 'connection_lost',
+                }),
+              );
+              setRewriteError('');
+              return;
+            }
             // 主动取消不是错误：保留已出的增量文本，不弹红字；不落盘由 host 保证。
             if ((cause && cause.name === 'AbortError') || /abort/i.test(message)) {
               if (cancelRequestedRef.current) {
                 const partial = streamTextRef.current;
                 const durationMs = Math.max(0, Date.now() - startedAt);
-                if (partial.length > 0) {
-                  setStreamCancel({ at: Date.now(), durationMs, text: partial });
+                if (useStreaming && partial.length > 0) {
+                  // D09：仅流式收到过 delta 时保留半成品；独立内存区，不写 versions/localStorage/results/history。
+                  setStreamCancel(
+                    buildIncompleteDraft({
+                      at: Date.now(),
+                      durationMs,
+                      text: partial,
+                      requestId,
+                      draftVersionId,
+                      reason: 'user_cancel',
+                    }),
+                  );
                   setRewriteCancel(null);
                 } else {
+                  // 非流式取消或首段前取消：保留上一份完整稿，不伪造半成品草稿。
                   setRewriteCancel({ at: Date.now(), durationMs });
                 }
               }
@@ -6580,19 +7791,63 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
             streamTextRef.current = '';
             setRewriteError(message);
           } finally {
-            setRewriting(false);
-            setStreamPhase('');
-            setStreamRetry(null);
-            setStreamText('');
+            const active = activeRewriteRequestRef.current;
+            const isActiveRequest = Boolean(
+              active && active.requestId === requestId && active.draftVersionId === draftVersionId,
+            );
+            const ownsUi = abortRef.current === controller || abortRef.current === null;
+            if (ownsUi) {
+              setRewriting(false);
+              setStreamPhase('');
+              setStreamRetry(null);
+              setStreamText('');
+            }
             if (abortRef.current === controller) abortRef.current = null;
-            cancelRequestedRef.current = false;
+            if (isActiveRequest) activeRewriteRequestRef.current = null;
+            if (ownsUi || isActiveRequest) cancelRequestedRef.current = false;
           }
         }
 
+        /** D04：并列冲突的用户明确选择；带 conflictResolutions + 原台账发起确认请求（最多 1 次模型调用）。 */
+        async function resolveConstraintConflict(conflictId, choice) {
+          const pending = pendingConflict;
+          if (!pending || !conflictId) return;
+          if (choice !== 'keep_old' && choice !== 'use_new') return;
+          const ledger = cloneConstraintLedgerSafe(pending.ledger);
+          if (!ledger) return;
+          const resume = pending.options && typeof pending.options === 'object' ? pending.options : { stage: 'expand' };
+          setRewriteError('');
+          const nextOptions =
+            resume.stage === 'refine'
+              ? {
+                  stage: 'refine',
+                  requirement: typeof resume.requirement === 'string' ? resume.requirement : '',
+                  conflictResolutions: [{ conflictId, choice }],
+                  ledgerOverride: ledger,
+                }
+              : {
+                  stage: 'expand',
+                  conflictResolutions: [{ conflictId, choice }],
+                  ledgerOverride: ledger,
+                };
+          await requestRewrite(nextOptions);
+        }
+
         function cancelRewrite() {
-          if (!abortRef.current) return;
+          const controller = abortRef.current;
+          if (!controller) return;
           cancelRequestedRef.current = true;
-          abortRef.current.abort();
+          abortRef.current = null;
+          activeRewriteRequestRef.current = null;
+          try {
+            controller.abort();
+          } catch {
+            // 已结束的请求忽略
+          }
+          // D05：取消后提升本地草稿版本并 best-effort 公告，旧响应即使到达也因三元组不匹配被丢弃。
+          const draftVersionId = nextDraftVersionId();
+          draftVersionRef.current = draftVersionId;
+          announceDraftVersion(draftVersionId, clientContentHash(activeDraftTextRef.current || ''));
         }
 
         /** partial=true：取消时已经流出正文，主文案要区别于「什么都没留下」 */
@@ -7196,7 +8451,9 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           return new Date(parsed).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
         }
 
-        function modelFallbackText(fallback) {
+        function modelFallbackText(fallback, modelSource) {
+          const sourceText = modelSourceFallbackBannerText(fallback, modelSource, t);
+          if (sourceText) return sourceText;
           const index = Number.isFinite(Number(fallback && fallback.index)) ? Number(fallback.index) : 2;
           const key = fallback && fallback.reason === 'quota' ? 'modelFallbackBanner' : 'modelFallbackUnavailable';
           const target =
@@ -7465,6 +8722,10 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
             if (clientOutcome.status === 'cleared') {
               setVersions([]);
               clearVersionUndo();
+              constraintLedgerMemoryRef.current.clear();
+              activeConstraintLedgerRef.current = null;
+              setConstraintLedgerState(null);
+              setPendingConflict(null);
             }
             if (merged.ok === true && merged.partial !== true) {
               setVersions([]);
@@ -7516,6 +8777,13 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         /** 恢复某个历史改写版本：只换面板内容，不重新请求，也不写聊天框 */
         function useRewriteVersion(item) {
           if (!item || typeof item.text !== 'string') return;
+          // D05：恢复/切换历史版本立即废弃在途请求并公告更高草稿版本。
+          invalidateRewriteForDraftChange(item.text);
+          // D04：从独立内存表按版本唯一键恢复对应台账快照；缺失则空/未验证，绝不推断不补造。
+          const previousLedger = cloneConstraintLedgerSafe(activeConstraintLedgerRef.current);
+          const restoredLedger = cloneConstraintLedgerSafe(
+            constraintLedgerMemoryRef.current.get(rewriteVersionLedgerKey(item)),
+          );
           const at = timestampValue(item.at);
           const origin = item.origin === 'result' ? 'result' : 'version';
           setVersionUndo({
@@ -7526,14 +8794,20 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
             edited,
             restoredAt,
             restoredKind,
+            constraintLedger: previousLedger,
           });
+          activeConstraintLedgerRef.current = restoredLedger;
+          setConstraintLedgerState(restoredLedger ? cloneConstraintLedgerSafe(restoredLedger) : null);
+          setPendingConflict(null);
           setOverlay(null);
           setResultDetail(null);
           setTab('full');
           setSource('deep');
           setLeaveGuard(null);
           setRestoreCandidate(null);
-          setRewrite(buildRestoredRewrite(item, origin));
+          const restoredRewrite = buildRestoredRewrite(item, origin);
+          if (restoredLedger) restoredRewrite.constraintLedger = cloneConstraintLedgerSafe(restoredLedger);
+          setRewrite(restoredRewrite);
           setRewriteAt(at);
           setRestoredAt(at);
           setRestoredKind(origin);
@@ -8070,6 +9344,24 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           const time = formatDuration(rewrite.durationMs);
           return `${provider}${model}${time ? ` · ${time}` : ''}`;
         })();
+        const rewriteModelSourceView = rewrite ? resolveModelSourceView(rewrite.modelSource, t) : null;
+        const rewriteContentIssues = rewrite
+          ? normalizeClientContentIssues(
+              rewrite.contentIssues !== undefined ? rewrite.contentIssues : rewrite.expandHardening && rewrite.expandHardening.issues,
+            )
+          : [];
+        const rewriteOutcomeView = rewrite
+          ? outcomeStatusView(resolveClientOutcome(rewrite.outcome, rewrite), t, rewriteContentIssues)
+          : null;
+        const rewriteDraftEdited = Boolean(
+          rewrite && ((typeof rewrite.text === 'string' && typeof rewriteText === 'string' && rewrite.text.length > 0 && rewriteText !== rewrite.text) || edited),
+        );
+        const rewriteDeltaView = rewrite
+          ? deltaStatusView(rewrite.delta, t, {
+              finalText: typeof rewriteText === 'string' && rewriteText.length > 0 ? rewriteText : rewrite.text,
+              edited: rewriteDraftEdited,
+            })
+          : null;
         const fallbackView = resolveFallbackView(rewrite, t);
         const fallbackCandidates = profiles.filter((item) => item && item.hasApiKey === true && item.id !== activeProfileId);
         const fallbackCandidate =
@@ -8398,6 +9690,59 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                 : null,
             )
           : null;
+
+        // D04：冲突并列展示旧项/新项，由用户明确选择保留旧项或采用新项（不设自动超时/自动选择）
+        const conflictPanels =
+          pendingConflict && Array.isArray(pendingConflict.conflicts)
+            ? pendingConflict.conflicts.map((conflict) =>
+                h(
+                  'div',
+                  {
+                    className: 'pe-note',
+                    key: `conflict-${conflict.conflictId}`,
+                    'data-pe-conflict': conflict.conflictId,
+                    role: 'status',
+                  },
+                  h('div', { className: 'pe-hint' }, t('conflictNeedsConfirm')),
+                  h('div', { className: 'pe-hint' }, `${t('conflictOldLabel')}：${conflict.oldText || ''}`),
+                  h('div', { className: 'pe-hint' }, `${t('conflictNewLabel')}：${conflict.newText || ''}`),
+                  h(
+                    'div',
+                    { className: 'pe-hrow' },
+                    h(
+                      'button',
+                      {
+                        type: 'button',
+                        className: 'pe-btn pe-btn-secondary pe-btn-sm',
+                        'data-pe-conflict-choice': 'keep_old',
+                        disabled: rewriting,
+                        onClick: () => resolveConstraintConflict(conflict.conflictId, 'keep_old'),
+                      },
+                      t('conflictKeepOld'),
+                    ),
+                    h(
+                      'button',
+                      {
+                        type: 'button',
+                        className: 'pe-btn pe-btn-primary pe-btn-sm',
+                        'data-pe-conflict-choice': 'use_new',
+                        disabled: rewriting,
+                        onClick: () => resolveConstraintConflict(conflict.conflictId, 'use_new'),
+                      },
+                      t('conflictUseNew'),
+                    ),
+                  ),
+                ),
+              )
+            : [];
+        const conflictBar =
+          conflictPanels.length > 0
+            ? h(
+                'div',
+                { className: 'pe-conflict-bar', 'data-pe-conflict-panel': 'true' },
+                ...conflictPanels,
+              )
+            : null;
 
         function inlineError(key, message) {
           return h(
@@ -9182,6 +10527,14 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
             const detailTitle = detailIntentLabel ? `${detailStageLabel} · ${detailIntentLabel}` : detailStageLabel;
             const detailTime = formatHistoryTimestamp(resultDetail.at);
             const detailText = String(resultDetail.text || '').trim() || '—';
+            const detailContentIssues = normalizeClientContentIssues(
+              resultDetail.contentIssues !== undefined
+                ? resultDetail.contentIssues
+                : resultDetail.expandHardening && resultDetail.expandHardening.issues,
+            );
+            const detailOutcomeView = outcomeStatusView(resolveClientOutcome(resultDetail.outcome, resultDetail), t, detailContentIssues);
+            const detailModelSourceView = resolveModelSourceView(resultDetail.modelSource, t);
+            const detailDeltaView = deltaStatusView(resultDetail.delta, t, { finalText: String(resultDetail.text || '') });
             body.push(
               h(
                 'div',
@@ -9267,10 +10620,78 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                     h('span', null, resultDetail.model || t('modelUnknown')),
                     h('span', null, `${resultDetail.chars} ${t('chars')}`),
                     h('span', null, resultDetail.applied ? t('resultWritten') : t('resultUnwritten')),
+                    h(
+                      'span',
+                      {
+                        className: `pe-outcome-tag${detailOutcomeView.unverified ? ' pe-outcome-unverified' : ''}${detailOutcomeView.contentFailed ? ' pe-outcome-fail' : ''}`,
+                        title: detailOutcomeView.detail,
+                        ...outcomeDataAttributes(detailOutcomeView.outcome),
+                        'data-pe-content-issues': detailContentIssues.map((issue) => issue.code).join(','),
+                        'data-pe-outcome-fail': String(detailOutcomeView.contentFailed === true),
+                      },
+                      detailOutcomeView.label,
+                    ),
+                    h(
+                      'span',
+                      {
+                        className: `pe-delta-tag${detailDeltaView.stale ? ' pe-delta-stale' : detailDeltaView.present ? '' : ' pe-delta-unverified'}`,
+                        title: detailDeltaView.detail,
+                        ...detailDeltaView.data,
+                      },
+                      detailDeltaView.label,
+                    ),
                   ),
+                ),
+                h(
+                  'div',
+                  {
+                    className: `pe-model-source${detailModelSourceView.verified ? '' : ' pe-model-source-unverified'}`,
+                    key: 'detail-model-source',
+                    'data-pe-model-source': detailModelSourceView.verified ? 'verified' : 'unverified',
+                    'data-pe-model-source-requested': detailModelSourceView.requestedModel,
+                    'data-pe-model-source-actual': detailModelSourceView.actualModel,
+                    'data-pe-model-source-source': detailModelSourceView.source,
+                    'data-pe-model-source-reason': detailModelSourceView.fallbackReason || '',
+                  },
+                  ...(detailModelSourceView.verified
+                    ? detailModelSourceView.fields.map((part, index) =>
+                        h('span', { className: 'pe-model-source-item', key: `detail-ms-${index}` }, part),
+                      )
+                    : [h('span', { className: 'pe-model-source-item', key: 'detail-ms-unverified' }, detailModelSourceView.text)]),
                 ),
                 resultDetail.truncated
                   ? h('div', { className: 'pe-result-warning' }, t('resultTruncated'))
+                  : null,
+                detailOutcomeView.contentFailed
+                  ? h(
+                      'div',
+                      {
+                        className: 'pe-result-warning pe-content-fail',
+                        'data-pe-content-fail': 'true',
+                        role: 'alert',
+                      },
+                      t('outcomeFailureSavedWarn'),
+                      ...detailContentIssues.map((issue, index) =>
+                        h(
+                          'div',
+                          { className: 'pe-content-issue', key: `detail-issue-${index}` },
+                          `${t(`contentIssue_${issue.code}`)}${issue.details && issue.details.missing && issue.details.missing.length ? `: ${issue.details.missing.slice(0, 6).join(', ')}` : ''}`,
+                        ),
+                      ),
+                    )
+                  : null,
+                detailContentIssues.length > 0 && !detailOutcomeView.contentFailed
+                  ? h(
+                      'div',
+                      { className: 'pe-result-warning pe-content-warning', 'data-pe-content-warning': 'true' },
+                      ...detailContentIssues.map((issue, index) =>
+                        h(
+                          'div',
+                          { className: 'pe-content-issue', key: `detail-warn-${index}` },
+                          t(`contentIssue_${issue.code}`),
+                        ),
+                      ),
+                    )
                   : null,
                 resultDetailView === 'raw'
                   ? h(
@@ -9427,6 +10848,16 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                     ...group.items.map((item) => {
                       const stageLabel = item.stage === 'constraint' ? t('tabNotice') : t('tabFull');
                       const intentLabel = item.intent ? intentName(t, item.intent) : '';
+                      const itemContentIssues = normalizeClientContentIssues(
+                        item.contentIssues !== undefined
+                          ? item.contentIssues
+                          : item.expandHardening && item.expandHardening.issues,
+                      );
+                      const itemOutcomeView = outcomeStatusView(resolveClientOutcome(item.outcome, item), t, itemContentIssues);
+                      const itemModelSourceView = resolveModelSourceView(item.modelSource, t);
+                      const itemDeltaView = item.delta !== undefined
+                        ? deltaStatusView(item.delta, t, { finalText: typeof item.text === 'string' ? item.text : '' })
+                        : null;
                       return h(
                         'button',
                         {
@@ -9444,8 +10875,44 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                           h('span', null, formatHistoryTimestamp(item.at)),
                           h('span', null, resultProviderLabel(item.provider)),
                           h('span', null, item.model || t('modelUnknown')),
+                          h(
+                            'span',
+                            {
+                              className: `pe-model-source-inline${itemModelSourceView.verified ? '' : ' pe-model-source-unverified'}`,
+                              'data-pe-model-source': itemModelSourceView.verified ? 'verified' : 'unverified',
+                              'data-pe-model-source-requested': itemModelSourceView.requestedModel,
+                              'data-pe-model-source-actual': itemModelSourceView.actualModel,
+                              'data-pe-model-source-source': itemModelSourceView.source,
+                              'data-pe-model-source-reason': itemModelSourceView.fallbackReason || '',
+                            },
+                            itemModelSourceView.text,
+                          ),
                           h('span', null, `${item.chars} ${t('chars')}`),
                           h('span', null, item.applied ? t('resultWritten') : t('resultUnwritten')),
+                          itemOutcomeView.unverified || itemOutcomeView.contentFailed || itemContentIssues.length > 0
+                            ? h(
+                                'span',
+                                {
+                                  className: `pe-outcome-tag${itemOutcomeView.unverified ? ' pe-outcome-unverified' : ''}${itemOutcomeView.contentFailed ? ' pe-outcome-fail' : ''}`,
+                                  title: itemOutcomeView.detail,
+                                  ...outcomeDataAttributes(itemOutcomeView.outcome),
+                                  'data-pe-content-issues': itemContentIssues.map((issue) => issue.code).join(','),
+                                  'data-pe-outcome-fail': String(itemOutcomeView.contentFailed === true),
+                                },
+                                itemOutcomeView.label,
+                              )
+                            : null,
+                          itemDeltaView && (itemDeltaView.stale || itemDeltaView.present)
+                            ? h(
+                                'span',
+                                {
+                                  className: `pe-delta-tag${itemDeltaView.stale ? ' pe-delta-stale' : ''}`,
+                                  title: itemDeltaView.detail,
+                                  ...itemDeltaView.data,
+                                },
+                                itemDeltaView.label,
+                              )
+                            : null,
                         ),
                         h('div', { className: 'pe-hist-text' }, resultExcerpt(item.preview)),
                       );
@@ -10119,6 +11586,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           }
 
           if (tab === 'notice' && errorBar) body.push(errorBar);
+          if (tab === 'notice' && conflictBar) body.push(conflictBar);
 
           if (busy && current === null) {
             body.push(
@@ -10500,19 +11968,68 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                   );
                 }
               } else if (streamCancel) {
-                // 取消时已有增量：残稿留在当前面板，但不写记录、不产生 error 条
-                body.push(cancelNotice(true));
+                // 取消/断流时已有增量：半成品只留在当前窗口内存，不写记录、不产生 error 条。
+                const partialInterruptedUi = streamCancel.reason === 'connection_lost';
+                if (partialInterruptedUi) {
+                  body.push(
+                    h(
+                      'div',
+                      {
+                        className: 'pe-note is-cancelled is-incomplete',
+                        key: 'rewrite-incomplete-notice',
+                        'data-pe-incomplete-notice': 'true',
+                        role: 'status',
+                        'aria-live': 'polite',
+                      },
+                      h(
+                        'div',
+                        { className: 'pe-hrow' },
+                        h('span', null, t('connectionInterrupted')),
+                        h('span', { className: 'pe-spacer' }),
+                        h('span', { className: 'pe-hint' }, t('incompleteDraftConnection')),
+                      ),
+                    ),
+                  );
+                } else {
+                  body.push(cancelNotice(true));
+                }
                 body.push(
                   h(
                     'div',
-                    { className: 'pe-card pe-partial', key: 'rewrite-partial', 'data-pe-partial': 'true' },
+                    {
+                      className: 'pe-card pe-partial',
+                      key: 'rewrite-partial',
+                      'data-pe-partial': 'true',
+                      'data-pe-incomplete': 'true',
+                      'data-pe-incomplete-reason': partialInterruptedUi ? 'connection_lost' : 'user_cancel',
+                    },
                     h(
                       'div',
                       { className: 'pe-card-head' },
-                      h('span', { className: 'pe-card-title' }, t('resultTitle')),
-                      h('span', { className: 'pe-lasttag' }, t('cancelledPartial')),
+                      h('span', { className: 'pe-card-title' }, t('incompleteDraft')),
+                      h(
+                        'span',
+                        { className: 'pe-lasttag', 'data-pe-incomplete-tag': 'true' },
+                        partialInterruptedUi ? t('connectionInterrupted') : t('cancelledPartial'),
+                      ),
+                      h('span', { className: 'pe-spacer' }),
+                      h(
+                        'button',
+                        {
+                          type: 'button',
+                          className: 'pe-btn pe-btn-ghost pe-btn-xs',
+                          'data-pe-action': 'discard-incomplete',
+                          onClick: () => {
+                            setStreamCancel(null);
+                            setStreamText('');
+                            streamTextRef.current = '';
+                            setRewriteError('');
+                          },
+                        },
+                        t('discardIncomplete'),
+                      ),
                     ),
-                    h('div', { className: 'pe-rich pe-stream-body' }, streamCancel.text),
+                    h('div', { className: 'pe-rich pe-stream-body', 'data-pe-incomplete-text': 'true' }, streamCancel.text),
                   ),
                 );
               } else if (rewrite) {
@@ -10641,11 +12158,19 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                         : rewrite.stage === 'constraint'
                           ? null
                           : h('div', { className: 'pe-hint' }, t('rewriteHint')),
-                    rewrite.modelFallback && rewrite.modelFallback.to
+                    (rewrite.modelFallback && rewrite.modelFallback.to) ||
+                    (rewriteModelSourceView && rewriteModelSourceView.verified && rewriteModelSourceView.fallbackReason)
                       ? h(
                           'div',
-                          { className: 'pe-model-fallback', 'data-pe-model-fallback': 'true' },
-                          modelFallbackText(rewrite.modelFallback),
+                          {
+                            className: 'pe-model-fallback',
+                            'data-pe-model-fallback': 'true',
+                            'data-pe-model-fallback-reason':
+                              (rewriteModelSourceView && rewriteModelSourceView.fallbackReason) ||
+                              (rewrite.modelFallback && rewrite.modelFallback.reason) ||
+                              '',
+                          },
+                          modelFallbackText(rewrite.modelFallback, rewrite.modelSource),
                         )
                       : null,
                     Array.isArray(rewrite.poolAttempts) && rewrite.poolAttempts.length > 0
@@ -10736,6 +12261,38 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                       h('span', null, t('fixedDetail')),
                       rewriteSourceLabel ? h('span', { className: 'pe-sep', 'aria-hidden': 'true' }, '·') : null,
                       rewriteSourceLabel ? h('span', { className: 'pe-result-source' }, rewriteSourceLabel) : null,
+                      rewriteOutcomeView
+                        ? [
+                            h('span', { className: 'pe-sep', key: 'outcome-sep', 'aria-hidden': 'true' }, '·'),
+                            h(
+                              'span',
+                              {
+                                className: `pe-outcome-tag${rewriteOutcomeView.unverified ? ' pe-outcome-unverified' : ''}${rewriteOutcomeView.contentFailed ? ' pe-outcome-fail' : ''}`,
+                                key: 'outcome-note',
+                                title: rewriteOutcomeView.detail,
+                                ...outcomeDataAttributes(rewriteOutcomeView.outcome),
+                                'data-pe-content-issues': rewriteContentIssues.map((issue) => issue.code).join(','),
+                                'data-pe-outcome-fail': String(rewriteOutcomeView.contentFailed === true),
+                              },
+                              rewriteOutcomeView.label,
+                            ),
+                          ]
+                        : null,
+                      rewriteDeltaView && (rewrite.stage === 'refine' || rewrite.delta !== undefined)
+                        ? [
+                            h('span', { className: 'pe-sep', key: 'delta-sep', 'aria-hidden': 'true' }, '·'),
+                            h(
+                              'span',
+                              {
+                                className: `pe-delta-tag${rewriteDeltaView.stale ? ' pe-delta-stale' : rewriteDeltaView.present ? '' : ' pe-delta-unverified'}`,
+                                key: 'delta-note',
+                                title: rewriteDeltaView.detail,
+                                ...rewriteDeltaView.data,
+                              },
+                              rewriteDeltaView.label,
+                            ),
+                          ]
+                        : null,
                       autoCompressLabel(t, rewrite)
                         ? [
                             h('span', { className: 'pe-sep', key: 'compress-sep', 'aria-hidden': 'true' }, '·'),
@@ -10762,6 +12319,60 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                           ]
                         : null,
                     ),
+                    rewriteModelSourceView
+                      ? h(
+                          'div',
+                          {
+                            className: `pe-model-source${rewriteModelSourceView.verified ? '' : ' pe-model-source-unverified'}`,
+                            key: 'rewrite-model-source',
+                            'data-pe-model-source': rewriteModelSourceView.verified ? 'verified' : 'unverified',
+                            'data-pe-model-source-requested': rewriteModelSourceView.requestedModel,
+                            'data-pe-model-source-actual': rewriteModelSourceView.actualModel,
+                            'data-pe-model-source-source': rewriteModelSourceView.source,
+                            'data-pe-model-source-reason': rewriteModelSourceView.fallbackReason || '',
+                          },
+                          ...(rewriteModelSourceView.verified
+                            ? rewriteModelSourceView.fields.map((part, index) =>
+                                h('span', { className: 'pe-model-source-item', key: `rewrite-ms-${index}` }, part),
+                              )
+                            : [h('span', { className: 'pe-model-source-item', key: 'rewrite-ms-unverified' }, rewriteModelSourceView.text)]),
+                        )
+                      : null,
+                    rewriteOutcomeView && (rewriteOutcomeView.contentFailed || rewriteContentIssues.length > 0)
+                      ? h(
+                          'div',
+                          {
+                            className: `pe-content-fail-banner${rewriteOutcomeView.contentFailed ? ' is-fail' : ' is-warn'}`,
+                            key: 'content-issues',
+                            'data-pe-content-fail': String(rewriteOutcomeView.contentFailed === true),
+                            role: 'alert',
+                          },
+                          rewriteOutcomeView.contentFailed
+                            ? h('div', { className: 'pe-content-fail-title' }, t('outcomeFailureSavedWarn'))
+                            : null,
+                          ...rewriteContentIssues.map((issue, index) =>
+                            h(
+                              'div',
+                              { className: 'pe-content-issue', key: `rewrite-issue-${index}` },
+                              `${t(`contentIssue_${issue.code}`)}${issue.details && issue.details.missing && issue.details.missing.length ? `: ${issue.details.missing.slice(0, 6).join(', ')}` : ''}`,
+                            ),
+                          ),
+                        )
+                      : null,
+                    rewriteDeltaView &&
+                    (rewrite.stage === 'refine' || rewrite.delta !== undefined) &&
+                    rewriteDeltaView.stale
+                      ? h(
+                          'div',
+                          {
+                            className: 'pe-delta-banner pe-delta-stale',
+                            key: 'delta-stale-banner',
+                            ...rewriteDeltaView.data,
+                            role: 'alert',
+                          },
+                          rewriteDeltaView.detail,
+                        )
+                      : null,
                     deliveryState.status !== 'pass' && !editingRewrite
                       ? h(
                           'div',
@@ -11097,7 +12708,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         } else if (viewState === 'busy') {
           footNote = streamPhase === 'thinking' ? t('thinking') : t('footBusy');
         } else if (streamCancel) {
-          footNote = t('cancelPartialKept');
+          footNote = streamCancel.reason === 'connection_lost' ? t('incompleteDraftConnection') : t('cancelPartialKept');
         } else if (rewriteCancel && stageTwoPending) {
           footNote = t('cancelKeptLast');
         } else if (rewriteCancel) {
@@ -11210,7 +12821,10 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                 ),
               );
 
-        const errorShelf = tab === 'full' && errorBar ? h('div', { className: 'pe-error-shelf' }, errorBar) : null;
+        const errorShelf =
+          tab === 'full' && (conflictBar || errorBar)
+            ? h('div', { className: 'pe-error-shelf' }, conflictBar, errorBar)
+            : null;
 
         // 0.19：确认条独立于页脚，历史 overlay 和编辑态都能看到
         let guardTitle = '';
@@ -11624,9 +13238,39 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         traceToggleOutcome,
         readRewriteVersions,
         writeRewriteVersions,
+        normalizeRewriteVersionItems,
+        sanitizeRewriteVersionItem,
+        rewriteVersionLedgerKey,
+        createEmptyConstraintLedger,
+        cloneConstraintLedgerSafe,
+        nextConstraintTurnId,
+        canUseRewriteCapabilities,
+        resolveOperationFollowup,
+        createRewriteOperationState,
+        markOperationGenerationSent,
         clearClientRewriteVersions,
         mergeClientCleanupReceipt,
         cleanupLayerLabel,
+        normalizeRewritePayload,
+        resolveClientOutcome,
+        normalizeClientModelSource,
+        resolveModelSourceView,
+        modelSourceFallbackBannerText,
+        buildIncompleteDraft,
+        isValidClientOutcome,
+        legacyClientOutcome,
+        outcomeStatusView,
+        outcomeDataAttributes,
+        clientContentHash,
+        nextDraftVersionId,
+        nextClientRequestId,
+        draftVersionSeqOf,
+        rewriteResponseMatches,
+        makeDraftVersionAnnouncement,
+        normalizeClientContentIssues,
+        normalizeClientDelta,
+        applyClientDeltaStaleness,
+        deltaStatusView,
       },
       apply(ctx) {
         ctx.effect(() => {

@@ -9,7 +9,14 @@
  * - `local-template`：拿不到宿主模型时的兜底，按场景套标准清单 + 【待补充】占位。
  *   它不是“假装生成”——所有未知项都留占位符，不编造业务规则。
  */
-import type { IntentKind, Language } from '../types.js';
+import type {
+  IntentKind,
+  Language,
+  RefineDelta,
+  RefineDeltaItem,
+  RefineDeltaKind,
+  RefineDeltaStatus,
+} from '../types.js';
 import { decideTask, type TaskDecision, type TaskKnownFields, type TaskScene } from './classify.js';
 import { detectSpecForm, schemaForScene, specFormLabel, specFormRule } from './spec-schema.js';
 import { explicitSectionList, specHeadingTitles } from './outline.js';
@@ -1470,4 +1477,754 @@ export function buildRewriteMessages(
     ].join('\n'), addRule, deleteRule, templateRule, templateStructure, formCapRule, refinePreserveRule),
     user,
   };
+}
+
+/* -------------------------------------------------------------------------- */
+/* D03：再次修改的确定性本地格式变换、增量条目与 delta 证据                    */
+/* -------------------------------------------------------------------------- */
+
+/** 服务端/客户端一致的确定性内容 hash：UTF-8 字节上的 FNV-1a 64-bit（16 位小写 hex）。 */
+export function contentHash(text: string): string {
+  const bytes = Buffer.from(String(text ?? ''), 'utf8');
+  let hash = 0xcbf29ce484222325n;
+  const prime = 0x100000001b3n;
+  const mask = 0xffffffffffffffffn;
+  for (const byte of bytes) {
+    hash ^= BigInt(byte);
+    hash = (hash * prime) & mask;
+  }
+  return hash.toString(16).padStart(16, '0');
+}
+
+const DELTA_BYTE_LIMIT = 2048;
+
+function utf8Bytes(text: string): number {
+  return Buffer.byteLength(text, 'utf8');
+}
+
+export function clipUtf8(text: string, limit: number): string {
+  const raw = String(text ?? '');
+  if (limit <= 0) return '';
+  if (utf8Bytes(raw) <= limit) return raw;
+  let out = '';
+  for (const ch of raw) {
+    if (utf8Bytes(out + ch) > limit) break;
+    out += ch;
+  }
+  return out;
+}
+
+function safeDeltaCode(value: unknown, fallback: string): string {
+  const text = typeof value === 'string' ? value.trim() : '';
+  if (/^[a-z][a-z0-9_]{1,47}$/.test(text)) return text;
+  return fallback;
+}
+
+function firstQuotedText(text: string): string {
+  for (const pattern of [/“([^”]{1,120})”/u, /「([^」]{1,120})」/u, /『([^』]{1,120})』/u, /"([^"]{1,120})"/u, /'([^']{1,120})'/u]) {
+    const match = pattern.exec(text);
+    if (match && match[1].trim().length > 0) return match[1].trim();
+  }
+  return '';
+}
+
+function codeFenceMask(lines: string[]): boolean[] {
+  const mask: boolean[] = [];
+  let inFence = false;
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (/^(```|~~~)/.test(trimmed)) {
+      mask.push(true);
+      inFence = !inFence;
+      continue;
+    }
+    mask.push(inFence);
+  }
+  return mask;
+}
+
+function firstOutsideFence(text: string, needle: string): { ok: boolean; count: number; crossCode: boolean } {
+  if (!needle) return { ok: false, count: 0, crossCode: false };
+  const lines = String(text ?? '').split(/\r?\n/);
+  const mask = codeFenceMask(lines);
+  let count = 0;
+  let outside = 0;
+  let crossCode = false;
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    let from = 0;
+    while (true) {
+      const at = line.indexOf(needle, from);
+      if (at < 0) break;
+      count += 1;
+      if (mask[i]) crossCode = true;
+      else outside += 1;
+      from = at + needle.length;
+    }
+  }
+  return { ok: outside > 0, count, crossCode };
+}
+
+function replaceFirstOutsideFence(text: string, needle: string, replacement: string): string {
+  const lines = String(text ?? '').split(/\r?\n/);
+  const mask = codeFenceMask(lines);
+  for (let i = 0; i < lines.length; i += 1) {
+    if (mask[i]) continue;
+    const at = lines[i].indexOf(needle);
+    if (at >= 0) {
+      lines[i] = lines[i].slice(0, at) + replacement + lines[i].slice(at + needle.length);
+      return lines.join('\n');
+    }
+  }
+  return text;
+}
+
+/** 只在代码块/URL/版本号/数字之外应用标点与空格变换。 */
+function transformOutsideProtected(text: string, fn: (chunk: string) => string): string {
+  const lines = String(text ?? '').split(/\r?\n/);
+  const mask = codeFenceMask(lines);
+  const out: string[] = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    if (mask[i]) {
+      out.push(lines[i]);
+      continue;
+    }
+    const line = lines[i];
+    if (/^\s*(```|~~~)/.test(line)) {
+      out.push(line);
+      continue;
+    }
+    const tokens: Array<{ kind: 'text' | 'protected'; value: string }> = [];
+    let i2 = 0;
+    let buf = '';
+    while (i2 < line.length) {
+      const rest = line.slice(i2);
+      const protectedMatch =
+        /^(https?:\/\/\S+|www\.\S+|`[^`]+`|\b\d+(?:\.\d+){1,}\b|\b\d+(?:[.,:]\d+)?%?\b)/.exec(rest);
+      if (protectedMatch) {
+        if (buf) tokens.push({ kind: 'text', value: buf });
+        buf = '';
+        tokens.push({ kind: 'protected', value: protectedMatch[0] });
+        i2 += protectedMatch[0].length;
+      } else {
+        buf += line[i2];
+        i2 += 1;
+      }
+    }
+    if (buf) tokens.push({ kind: 'text', value: buf });
+    out.push(tokens.map((token) => (token.kind === 'protected' ? token.value : fn(token.value))).join(''));
+  }
+  return out.join('\n');
+}
+
+interface RefineWorkItem extends RefineDeltaItem {
+  internal?: {
+    formatKind?:
+      | 'heading_level'
+      | 'list_renumber'
+      | 'list_unordered'
+      | 'bold_add'
+      | 'bold_remove'
+      | 'punct_cn_en'
+      | 'punct_en_cn'
+      | 'remove_cn_space'
+      | 'merge_blank_lines';
+    title?: string;
+    level?: number;
+    target?: string;
+    op?: 'add' | 'remove' | 'replace';
+    newTerm?: string;
+    listItems?: string[];
+  };
+}
+
+export interface RefinePlan {
+  items: RefineDeltaItem[];
+  workingDraft: string;
+  allLocalApplied: boolean;
+  formatOnly: boolean;
+  localAppliedCount: number;
+  supplement?: string;
+  sourceText: string;
+  baseDraftText: string;
+  incrementText: string;
+  /** 内部逐条校验描述（不进入 JSON 输出） */
+  _workItems?: RefineWorkItem[];
+}
+
+function splitIncrementItems(incrementText: string): string[] {
+  const raw = String(incrementText ?? '').replace(/\r\n?/g, '\n').trim();
+  if (!raw) return [];
+  let parts = raw
+    .split(/\n+/)
+    .map((line) => line.replace(/^\s*(?:\d+[.)、]|[一二三四五六七八九十]+[、.)]|[-*•·+])\s*/u, '').trim())
+    .filter(Boolean);
+  if (parts.length <= 1) {
+    parts = raw
+      .split(/[。；;！？!?]+/)
+      .map((part) => part.trim())
+      .filter(Boolean);
+  }
+  if (parts.length <= 1) {
+    parts = raw
+      .split(/[，,、]+/)
+      .map((part) => part.trim())
+      .filter(Boolean);
+  }
+  if (parts.length === 0) parts = [raw];
+  if (parts.length > 12) {
+    const head = parts.slice(0, 11);
+    head.push(parts.slice(11).join('；'));
+    parts = head;
+  }
+  return parts.slice(0, 12);
+}
+
+function parseHeadingLevel(snippet: string): number | null {
+  const cn = /([一二三四五六])级标题/.exec(snippet);
+  if (cn) return Math.max(1, Math.min(6, '一二三四五六'.indexOf(cn[1]) + 1));
+  const hash = /(?:改为|加|用|标为|设为|改为)\s*(#{1,6})(?:\s|$|标题)/.exec(snippet) ?? /(#{1,6})\s*标题/.exec(snippet);
+  if (hash) return Math.max(1, Math.min(6, hash[1].length));
+  const h = /\bH([1-6])\b/i.exec(snippet);
+  if (h) return Number(h[1]);
+  const num = /([1-6])级标题/.exec(snippet);
+  return num ? Number(num[1]) : null;
+}
+
+function classifyIncrement(snippet: string): RefineWorkItem {
+  const id = 'pending';
+  if (/标题|#{1,6}|[一二三四五六]级标题|H[1-6]/i.test(snippet) && /(改为|改成|设为|加|去掉|去除|转|标为|层级|级标题)/.test(snippet)) {
+    const level = parseHeadingLevel(snippet);
+    if (level !== null) {
+      let title = firstQuotedText(snippet);
+      if (!title) {
+        const m = /标题\s*[“「『"']?([^”」』"'，,。；;]{1,20})/.exec(snippet);
+        if (m && m[1].trim() !== '改为' && m[1].trim() !== '改成') title = m[1].trim();
+      }
+      return {
+        id,
+        kind: 'format',
+        snippet,
+        status: 'not_applied',
+        internal: { formatKind: 'heading_level', title: title || undefined, level },
+      };
+    }
+  }
+  if (/(重新编号|连续编号|改为无序列表|改成无序列表|转成无序列表|转为无序列表)/.test(snippet)) {
+    return {
+      id,
+      kind: 'format',
+      snippet,
+      status: 'not_applied',
+      internal: {
+        formatKind: /无序列表/.test(snippet) ? 'list_unordered' : 'list_renumber',
+      },
+    };
+  }
+  if (/(加粗|加\s*\*\*|去掉加粗|去除加粗|取消加粗)/.test(snippet)) {
+    let target = firstQuotedText(snippet);
+    if (!target) {
+      const add = /(?:把|将)(.{1,40}?)加粗/.exec(snippet);
+      if (add) target = add[1].trim();
+      const rem = /(?:去掉|去除|取消)(.{1,40}?)的?加粗/.exec(snippet);
+      if (rem) target = rem[1].trim();
+    }
+    const remove = /(去掉|去除|取消)/.test(snippet);
+    return {
+      id,
+      kind: 'format',
+      snippet,
+      status: 'not_applied',
+      internal: {
+        formatKind: remove ? 'bold_remove' : 'bold_add',
+        target: target || undefined,
+      },
+    };
+  }
+  if (/(中英文?标点|中文标点.*英文标点|英文标点.*中文标点|标点.*互转)/.test(snippet)) {
+    const toEnglish = /(?:中文|中文标点).*?(?:英文|改成英文|转为英文)/.test(snippet);
+    const toChinese = /(?:英文|英文标点).*?(?:中文|改成中文|转为中文)/.test(snippet);
+    const formatKind = toEnglish ? 'punct_cn_en' : toChinese ? 'punct_en_cn' : 'punct_cn_en';
+    return { id, kind: 'format', snippet, status: 'not_applied', internal: { formatKind } };
+  }
+  if (/(去(?:掉|除)?中文(?:之间|间|字间|文字间)?的?空格|删除中文(?:之间|间|字间|文字间)?的?空格)/.test(snippet)) {
+    return { id, kind: 'format', snippet, status: 'not_applied', internal: { formatKind: 'remove_cn_space' } };
+  }
+  if (/(合并(?:多余|连续)?空行|压缩空行|去掉多余空行)/.test(snippet)) {
+    return { id, kind: 'format', snippet, status: 'not_applied', internal: { formatKind: 'merge_blank_lines' } };
+  }
+
+  // 非格式：带明确引号/数字/标识符的可核验内容要求；否则标 unverifiable。
+  const quoted = firstQuotedText(snippet);
+  if (quoted) {
+    const op: 'add' | 'remove' | 'replace' = /(删除|删掉|去掉|移除|移除)/.test(snippet)
+      ? 'remove'
+      : /(替换为|改成|改为)/.test(snippet)
+        ? 'replace'
+        : 'add';
+    let newTerm: string | undefined;
+    if (op === 'replace') {
+      const all = [...snippet.matchAll(/[“「『"']([^”」』"']{1,120})[”」』"']/gu)].map((m) => m[1].trim());
+      if (all.length >= 2) newTerm = all[all.length - 1];
+    }
+    return {
+      id,
+      kind: 'content',
+      snippet,
+      status: 'not_applied',
+      internal: { target: quoted, op, newTerm },
+    };
+  }
+  const concrete = /(增加|补充|加入|添加|删除|去掉|替换|改为)/.test(snippet);
+  if (!concrete) {
+    return { id, kind: 'unverifiable', snippet, status: 'unverifiable', reasonCode: 'unverifiable_requirement' };
+  }
+  return { id, kind: 'content', snippet, status: 'not_applied', internal: { op: 'add', target: '' } };
+}
+
+function transformHeading(draft: string, item: RefineWorkItem): { text: string; ok: boolean; reasonCode?: string } {
+  const level = item.internal?.level ?? 2;
+  const lines = draft.split(/\r?\n/);
+  const mask = codeFenceMask(lines);
+  let title = item.internal?.title ?? '';
+  if (!title) {
+    const headings = specHeadingTitles(draft);
+    if (headings.length === 1) title = headings[0];
+    else return { text: draft, ok: false, reasonCode: 'ambiguous_target' };
+  }
+  const targetNorm = normalizeHeadingValue(title);
+  let hit = -1;
+  let hits = 0;
+  for (let i = 0; i < lines.length; i += 1) {
+    if (mask[i]) continue;
+    const trimmed = lines[i].trim().replace(/^#{1,6}\s*/, '').replace(/^[-*•]\s+/, '').replace(/[：:]\s*$/, '');
+    if (normalizeHeadingValue(trimmed) === targetNorm) {
+      hits += 1;
+      hit = i;
+    }
+  }
+  if (hits === 0) return { text: draft, ok: false, reasonCode: 'target_not_found' };
+  if (hits > 1) return { text: draft, ok: false, reasonCode: 'ambiguous_target' };
+  const raw = lines[hit];
+  const indent = /^\s*/.exec(raw)?.[0] ?? '';
+  const body = raw.trim().replace(/^#{1,6}\s*/, '');
+  lines[hit] = `${indent}${'#'.repeat(level)} ${body}`;
+  return { text: lines.join('\n'), ok: true };
+}
+
+function normalizeHeadingValue(value: string): string {
+  return value.replace(/^#{1,6}\s*/, '').replace(/\*\*/g, '').replace(/[：:]\s*$/, '').trim();
+}
+
+function transformList(draft: string, item: RefineWorkItem): { text: string; ok: boolean; reasonCode?: string; listItems?: string[] } {
+  const kind = item.internal?.formatKind;
+  const lines = draft.split(/\r?\n/);
+  const mask = codeFenceMask(lines);
+  const ordered = /^(\s*)(\d+)([.)、])\s+(.*)$/;
+  const unordered = /^(\s*)[-*•+]\s+(.*)$/;
+  if (kind === 'list_renumber') {
+    let index = 0;
+    const listItems: string[] = [];
+    for (let i = 0; i < lines.length; i += 1) {
+      if (mask[i]) continue;
+      const m = ordered.exec(lines[i]);
+      if (!m) continue;
+      index += 1;
+      lines[i] = `${m[1]}${index}${m[3]} ${m[4]}`;
+      listItems.push(m[4]);
+    }
+    if (index === 0) return { text: draft, ok: false, reasonCode: 'target_not_found' };
+    return { text: lines.join('\n'), ok: true, listItems };
+  }
+  let converted = 0;
+  const listItems: string[] = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    if (mask[i]) continue;
+    const m = ordered.exec(lines[i]);
+    if (!m) continue;
+    lines[i] = `${m[1]}- ${m[4]}`;
+    converted += 1;
+    listItems.push(m[4]);
+  }
+  if (converted === 0) {
+    // 已经是无序列表也视为落实（无需要改）。
+    const existing = lines.some((line, i) => !mask[i] && unordered.test(line));
+    if (existing) return { text: draft, ok: true };
+    return { text: draft, ok: false, reasonCode: 'target_not_found' };
+  }
+  return { text: lines.join('\n'), ok: true, listItems };
+}
+
+function transformBold(draft: string, item: RefineWorkItem): { text: string; ok: boolean; reasonCode?: string } {
+  const target = item.internal?.target;
+  if (!target) return { text: draft, ok: false, reasonCode: 'target_missing' };
+  const probe = firstOutsideFence(draft, target);
+  if (probe.count === 0) return { text: draft, ok: false, reasonCode: 'target_not_found' };
+  if (probe.count > 1) return { text: draft, ok: false, reasonCode: 'ambiguous_target' };
+  if (probe.crossCode) return { text: draft, ok: false, reasonCode: 'cross_code_block' };
+  if (item.internal?.formatKind === 'bold_add') {
+    const wrapped = firstOutsideFence(draft, `**${target}**`);
+    if (wrapped.count >= 1) return { text: draft, ok: true };
+    return { text: replaceFirstOutsideFence(draft, target, `**${target}**`), ok: true };
+  }
+  const wrapped = firstOutsideFence(draft, `**${target}**`);
+  if (wrapped.count === 0) return { text: draft, ok: false, reasonCode: 'target_not_bolded' };
+  return { text: replaceFirstOutsideFence(draft, `**${target}**`, target), ok: true };
+}
+
+function transformPunctuation(draft: string, item: RefineWorkItem): { text: string; ok: boolean; reasonCode?: string } {
+  const kind = item.internal?.formatKind;
+  if (kind === 'punct_cn_en') {
+    const text = transformOutsideProtected(draft, (chunk) =>
+      chunk
+        .replace(/，/g, ',')
+        .replace(/。/g, '.')
+        .replace(/！/g, '!')
+        .replace(/？/g, '?')
+        .replace(/；/g, ';')
+        .replace(/：/g, ':')
+        .replace(/（/g, '(')
+        .replace(/）/g, ')')
+        .replace(/、/g, ','),
+    );
+    return { text, ok: true };
+  }
+  if (kind === 'punct_en_cn') {
+    const text = transformOutsideProtected(draft, (chunk) =>
+      chunk
+        .replace(/,/g, '，')
+        .replace(/\./g, '。')
+        .replace(/!/g, '！')
+        .replace(/\?/g, '？')
+        .replace(/;/g, '；')
+        .replace(/:/g, '：')
+        .replace(/\(/g, '（')
+        .replace(/\)/g, '）'),
+    );
+    return { text, ok: true };
+  }
+  if (kind === 'remove_cn_space') {
+    const text = transformOutsideProtected(draft, (chunk) =>
+      chunk.replace(/([\u3400-\u9fff])[ \t]+(?=[\u3400-\u9fff])/gu, '$1'),
+    );
+    return { text, ok: true };
+  }
+  if (kind === 'merge_blank_lines') {
+    const lines = draft.split(/\r?\n/);
+    const mask = codeFenceMask(lines);
+    const out: string[] = [];
+    let blank = 0;
+    for (let i = 0; i < lines.length; i += 1) {
+      if (!mask[i] && lines[i].trim() === '') {
+        blank += 1;
+        if (blank <= 1) out.push('');
+      } else {
+        blank = 0;
+        out.push(lines[i]);
+      }
+    }
+    return { text: out.join('\n'), ok: true };
+  }
+  return { text: draft, ok: false, reasonCode: 'unsupported_format' };
+}
+
+function applyWorkItem(draft: string, item: RefineWorkItem): { text: string; ok: boolean; reasonCode?: string; internal?: RefineWorkItem['internal'] } {
+  const kind = item.internal?.formatKind;
+  if (!kind) return { text: draft, ok: false, reasonCode: 'unsupported_format' };
+  if (kind === 'heading_level') return transformHeading(draft, item);
+  if (kind === 'list_renumber' || kind === 'list_unordered') {
+    const res = transformList(draft, item);
+    return { ...res, internal: res.listItems ? { ...item.internal, listItems: res.listItems } : item.internal };
+  }
+  if (kind === 'bold_add' || kind === 'bold_remove') return transformBold(draft, item);
+  return transformPunctuation(draft, item);
+}
+
+function verifyFormatWorkItem(finalText: string, item: RefineWorkItem): boolean {
+  const kind = item.internal?.formatKind;
+  if (!kind) return false;
+  if (kind === 'heading_level') {
+    const level = item.internal?.level ?? 2;
+    const lines = finalText.split(/\r?\n/);
+    const mask = codeFenceMask(lines);
+    const title = item.internal?.title;
+    if (!title) {
+      return lines.some((line, i) => !mask[i] && new RegExp(`^#{${level}}\\s+\\S`).test(line.trim()));
+    }
+    const norm = normalizeHeadingValue(title);
+    return lines.some((line, i) => {
+      if (mask[i]) return false;
+      const m = /^(#{1,6})\s+(.*)$/.exec(line.trim());
+      return Boolean(m && m[1].length === level && normalizeHeadingValue(m[2]) === norm);
+    });
+  }
+  if (kind === 'list_renumber') {
+    const lines = finalText.split(/\r?\n/);
+    const mask = codeFenceMask(lines);
+    const nums = lines
+      .filter((_, i) => !mask[i])
+      .map((line) => /^\s*(\d+)[.)、]\s+/.exec(line))
+      .filter((m): m is RegExpExecArray => Boolean(m))
+      .map((m) => Number(m[1]));
+    if (nums.length === 0) return false;
+    return nums.every((n, idx) => n === idx + 1);
+  }
+  if (kind === 'list_unordered') {
+    const lines = finalText.split(/\r?\n/);
+    const mask = codeFenceMask(lines);
+    const stored = item.internal?.listItems ?? [];
+    if (stored.length > 0) {
+      return stored.every((entry) =>
+        lines.some((line, i) => !mask[i] && new RegExp(`^\\s*[-*•+]\\s+${escapeRegExp(entry)}\\s*$`).test(line)),
+      );
+    }
+    return lines.some((line, i) => !mask[i] && /^\s*[-*•+]\s+\S/.test(line));
+  }
+  if (kind === 'bold_add') {
+    const target = item.internal?.target ?? '';
+    return target.length > 0 && firstOutsideFence(finalText, `**${target}**`).ok;
+  }
+  if (kind === 'bold_remove') {
+    const target = item.internal?.target ?? '';
+    return target.length > 0 && firstOutsideFence(finalText, target).ok && !firstOutsideFence(finalText, `**${target}**`).ok;
+  }
+  if (kind === 'punct_cn_en') {
+    return !/[，。！？；：]/.test(transformOutsideProtected(finalText, (s) => s));
+  }
+  if (kind === 'punct_en_cn') {
+    return /[，。！？；：]/.test(transformOutsideProtected(finalText, (s) => s));
+  }
+  if (kind === 'remove_cn_space') {
+    return !/[\u3400-\u9fff][ \t]+[\u3400-\u9fff]/u.test(transformOutsideProtected(finalText, (s) => s));
+  }
+  if (kind === 'merge_blank_lines') {
+    const lines = finalText.split(/\r?\n/);
+    const mask = codeFenceMask(lines);
+    let blanks = 0;
+    for (let i = 0; i < lines.length; i += 1) {
+      if (!mask[i] && lines[i].trim() === '') {
+        blanks += 1;
+        if (blanks > 1) return false;
+      } else blanks = 0;
+    }
+    return true;
+  }
+  return false;
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function verifyContentWorkItem(finalText: string, baseDraft: string, item: RefineWorkItem): RefineDeltaStatus {
+  const target = item.internal?.target ?? '';
+  if (!target) return 'unverifiable';
+  const inFinal = finalText.includes(target);
+  if (item.internal?.op === 'remove') {
+    return !inFinal && baseDraft.includes(target) ? 'applied' : 'not_applied';
+  }
+  if (item.internal?.op === 'replace') {
+    const next = item.internal?.newTerm ?? '';
+    return next.length > 0 && finalText.includes(next) ? 'applied' : 'not_applied';
+  }
+  return inFinal ? 'applied' : 'not_applied';
+}
+
+function baselineFacts(text: string): string[] {
+  const facts = new Set<string>();
+  for (const m of text.matchAll(/\b\d+(?:\.\d+)?%?/g)) {
+    if (m[0].length >= 2 || m[0].includes('%')) facts.add(m[0]);
+  }
+  for (const m of text.matchAll(/\b[A-Za-z][A-Za-z0-9_.-]{2,}\b/g)) {
+    facts.add(m[0]);
+  }
+  for (const pattern of [/“([^”]{1,40})”/gu, /「([^」]{1,40})」/gu]) {
+    for (const m of text.matchAll(pattern)) if (m[1].trim()) facts.add(m[1].trim());
+  }
+  return [...facts];
+}
+
+/** 拆分增量要求并规划本地可确定的格式变换（不修改原稿，只生成工作稿）。 */
+export function buildRefinePlan(sourceText: string, baseDraftText: string, incrementText: string): RefinePlan {
+  const snippets = splitIncrementItems(incrementText);
+  const items: RefineWorkItem[] = snippets.map((snippet, index) => {
+    const item = classifyIncrement(snippet);
+    return { ...item, id: `delta-${index + 1}`, snippet: clipUtf8(snippet, 256) };
+  });
+  let working = String(baseDraftText ?? '');
+  let localAppliedCount = 0;
+  const formatOnly = items.length > 0 && items.every((item) => item.kind === 'format');
+  for (const item of items) {
+    if (item.kind !== 'format') continue;
+    const applied = applyWorkItem(working, item);
+    if (applied.ok) {
+      working = applied.text;
+      item.status = 'applied';
+      item.internal = { ...item.internal, ...(applied.internal ?? {}) };
+      localAppliedCount += 1;
+    } else {
+      item.status = 'not_applied';
+      item.reasonCode = safeDeltaCode(applied.reasonCode, 'local_format_failed');
+    }
+  }
+  const allLocalApplied = formatOnly && items.length > 0 && items.every((item) => item.status === 'applied');
+  const unapplied = items.filter((item) => item.status !== 'applied');
+  if (unapplied.length > 0) {
+    for (const item of unapplied) {
+      if (!item.reasonCode) item.reasonCode = item.kind === 'unverifiable' ? 'unverifiable_requirement' : 'pending_model';
+    }
+  }
+  return {
+    items: items.map(({ internal: _internal, ...rest }) => rest),
+    workingDraft: working,
+    allLocalApplied,
+    formatOnly,
+    localAppliedCount,
+    supplement: unapplied.map((item) => item.snippet).join('；'),
+    sourceText,
+    baseDraftText,
+    incrementText,
+    _workItems: items,
+  };
+}
+
+/** 模型返回/本地完成后，对全部增量条目逐条复验，并生成 delta（含确定性 hash）。 */
+export function finalizeRefinePlan(
+  plan: RefinePlan,
+  finalText: string,
+  options: { modelPath?: boolean } = {},
+): { delta: RefineDelta; items: RefineDeltaItem[]; supplement?: string } {
+  const workItems = (plan._workItems ?? []).map((item) => ({ ...item }));
+  const baseFacts = baselineFacts(plan.baseDraftText);
+  const lostFacts = baseFacts.filter((fact) => !finalText.includes(fact));
+  let unapplied = false;
+  for (const item of workItems) {
+    if (item.kind === 'format') {
+      const ok = item.status === 'applied' ? verifyFormatWorkItem(finalText, item) : false;
+      if (ok && !(options.modelPath && lostFacts.length > 0)) {
+        item.status = 'applied';
+        delete item.reasonCode;
+      } else if (ok && options.modelPath && lostFacts.length > 0) {
+        item.status = 'unverifiable';
+        item.reasonCode = 'unproven_preservation';
+      } else if (item.status === 'applied') {
+        item.status = 'not_applied';
+        item.reasonCode = 'not_in_final';
+      } else if (!item.reasonCode) {
+        item.status = item.status === 'unverifiable' ? 'unverifiable' : 'not_applied';
+        item.reasonCode = item.status === 'unverifiable' ? 'unverifiable_requirement' : 'unsupported_format';
+      }
+    } else if (item.kind === 'content') {
+      let status = verifyContentWorkItem(finalText, plan.baseDraftText, item);
+      if (status === 'applied' && options.modelPath && lostFacts.length > 0) {
+        status = 'unverifiable';
+        item.reasonCode = 'unproven_preservation';
+      } else if (status === 'not_applied') {
+        item.reasonCode = item.reasonCode ?? 'not_in_final';
+      } else if (status === 'unverifiable') {
+        item.reasonCode = 'unverifiable_requirement';
+      }
+      item.status = status;
+    } else {
+      item.status = 'unverifiable';
+      item.reasonCode = 'unverifiable_requirement';
+    }
+    if (item.status !== 'applied') unapplied = true;
+  }
+  let supplement = unapplied
+    ? workItems.filter((item) => item.status !== 'applied').map((item) => item.snippet).join('；')
+    : undefined;
+  const items: RefineDeltaItem[] = workItems.map(({ internal: _internal, ...rest }) => ({
+    id: rest.id,
+    kind: rest.kind as RefineDeltaKind,
+    snippet: clipUtf8(rest.snippet, 256),
+    status: rest.status as RefineDeltaStatus,
+    ...(rest.reasonCode ? { reasonCode: safeDeltaCode(rest.reasonCode, 'unverified') } : {}),
+  }));
+  // snippet + supplement 合计 ≤ 2KiB（UTF-8）
+  let used = items.reduce((sum, item) => sum + utf8Bytes(item.snippet), 0);
+  if (supplement) {
+    const remain = Math.max(0, DELTA_BYTE_LIMIT - used);
+    supplement = clipUtf8(supplement, remain);
+    if (!supplement) supplement = undefined;
+  }
+  const delta: RefineDelta = {
+    schemaVersion: 1,
+    sourceHash: contentHash(plan.sourceText),
+    baseDraftHash: contentHash(plan.baseDraftText),
+    incrementHash: contentHash(plan.incrementText),
+    finalHash: contentHash(finalText),
+    items,
+    ...(supplement ? { supplement } : {}),
+  };
+  return { delta, items, ...(supplement ? { supplement } : {}) };
+}
+
+/** 读取/恢复时校验 delta：finalHash 不匹配或已编辑则标 stale（只标记，不声称 applied）。 */
+export function applyDeltaStaleness(
+  delta: RefineDelta | undefined,
+  context: { finalText?: string; currentDraftText?: string; edited?: boolean } = {},
+): RefineDelta | undefined {
+  if (!delta) return undefined;
+  let stale = delta.stale === true || context.edited === true;
+  if (typeof context.finalText === 'string' && contentHash(context.finalText) !== delta.finalHash) stale = true;
+  if (typeof context.currentDraftText === 'string' && contentHash(context.currentDraftText) !== delta.baseDraftHash) stale = true;
+  if (stale) return delta.stale === true ? delta : { ...delta, stale: true };
+  if (delta.stale === undefined) return delta;
+  const { stale: _stale, ...rest } = delta;
+  return rest;
+}
+
+/** 校验/规范化 delta（用于结果记录读取与客户端同口径拒绝非法值）。 */
+export function normalizeRefineDelta(value: unknown, finalText?: string): RefineDelta | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const raw = value as Record<string, unknown>;
+  if (raw.schemaVersion !== 1) return undefined;
+  const hashField = (key: string): string | null => {
+    const val = raw[key];
+    return typeof val === 'string' && /^[0-9a-f]{16}$/.test(val) ? val : null;
+  };
+  const sourceHash = hashField('sourceHash');
+  const baseDraftHash = hashField('baseDraftHash');
+  const incrementHash = hashField('incrementHash');
+  const finalHash = hashField('finalHash');
+  if (!sourceHash || !baseDraftHash || !incrementHash || !finalHash) return undefined;
+  if (!Array.isArray(raw.items) || raw.items.length > 12) return undefined;
+  const items: RefineDeltaItem[] = [];
+  let used = 0;
+  for (const entry of raw.items) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return undefined;
+    const item = entry as Record<string, unknown>;
+    if (typeof item.id !== 'string' || item.id.length === 0 || item.id.length > 32) return undefined;
+    if (item.kind !== 'format' && item.kind !== 'content' && item.kind !== 'unverifiable') return undefined;
+    if (item.status !== 'applied' && item.status !== 'not_applied' && item.status !== 'unverifiable') return undefined;
+    if (typeof item.snippet !== 'string') return undefined;
+    const snippet = clipUtf8(item.snippet, Math.max(0, DELTA_BYTE_LIMIT - used));
+    used += utf8Bytes(snippet);
+    const out: RefineDeltaItem = {
+      id: item.id,
+      kind: item.kind as RefineDeltaKind,
+      snippet,
+      status: item.status as RefineDeltaStatus,
+    };
+    if (item.reasonCode !== undefined) out.reasonCode = safeDeltaCode(item.reasonCode, 'unverified');
+    items.push(out);
+  }
+  let supplement: string | undefined;
+  if (raw.supplement !== undefined) {
+    if (typeof raw.supplement !== 'string') return undefined;
+    const remain = Math.max(0, DELTA_BYTE_LIMIT - used);
+    supplement = clipUtf8(raw.supplement, remain) || undefined;
+  }
+  const delta: RefineDelta = {
+    schemaVersion: 1,
+    sourceHash,
+    baseDraftHash,
+    incrementHash,
+    finalHash,
+    items,
+    ...(raw.stale === true ? { stale: true } : {}),
+    ...(supplement ? { supplement } : {}),
+  };
+  return applyDeltaStaleness(delta, { finalText });
 }

@@ -1946,6 +1946,12 @@ function withoutVolatile(payload: Record<string, unknown>): Record<string, unkno
   const copy = JSON.parse(JSON.stringify(payload)) as Record<string, unknown>;
   delete copy.id;
   delete copy.durationMs;
+  if (copy.modelSource && typeof copy.modelSource === 'object') {
+    const ms = copy.modelSource as Record<string, unknown>;
+    delete ms.durationMs;
+    delete ms.generationMs;
+    delete ms.fallbackMs;
+  }
   return copy;
 }
 
