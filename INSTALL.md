@@ -1,4 +1,4 @@
-# 安装说明（dsh-prompt-enhancer 0.54.0）
+# 安装说明（dsh-prompt-enhancer 0.55.0）
 
 本文与 `README.md` 的「三步安装」段一致；细节以此文为准，两处命令如无同步修改即视为 bug。
 
@@ -14,11 +14,11 @@
 
 ## 1. 安装
 
-从 [Releases](https://github.com/Guo-CongCong/dsh-prompt-enhancer/releases) 下载 `dsh-prompt-enhancer-0.54.0.tgz`，解包后运行安装脚本（脚本随包分发在 `scripts/`）：
+从 [Releases](https://github.com/Guo-CongCong/dsh-prompt-enhancer/releases) 下载 `dsh-prompt-enhancer-0.55.0.tgz`，解包后运行安装脚本（脚本随包分发在 `scripts/`）：
 
 ```bash
-tar -xzf dsh-prompt-enhancer-0.54.0.tgz
-node package/scripts/install-desktop.mjs dsh-prompt-enhancer-0.54.0.tgz
+tar -xzf dsh-prompt-enhancer-0.55.0.tgz
+node package/scripts/install-desktop.mjs dsh-prompt-enhancer-0.55.0.tgz
 ```
 
 脚本做三件事：
@@ -44,7 +44,7 @@ node package/scripts/install-desktop.mjs dsh-prompt-enhancer-0.54.0.tgz
   curl http://127.0.0.1:<port>/prompt-enhancer/state
   ```
 
-  期望 `buildVersion` 为 `0.54.0+<构建 sha>`；`provider` 在未配 BYOK 时为本地模板，配置后为 `profile`。
+  期望 `buildVersion` 为 `0.55.0+<构建 sha>`；`provider` 在未配 BYOK 时为本地模板，配置后为 `profile`。
 - 再核一次安装态：
 
   ```bash
@@ -52,7 +52,7 @@ node package/scripts/install-desktop.mjs dsh-prompt-enhancer-0.54.0.tgz
   cat ~/.dsh/profiles/desktop/node_modules/dsh-prompt-enhancer/package.json
   ```
 
-  版本应为 `0.54.0`，`build-info.json` 的 `version`/`buildVersion`/`gitSha`/`dirty` 应与 Release 说明一致。
+  版本应为 `0.55.0`，`build-info.json` 的 `version`/`buildVersion`/`gitSha`/`dirty` 应与 Release 说明一致。
 
 ## 4. BYOK（可选）
 
@@ -93,3 +93,9 @@ npm pack
 - **清理与失败回执**：“清除全部插件文本”经范围预览与严格确认后清理插件正文层，**保留服务配置（`providers.json`、密钥与配置层）和宿主历史**；原“清空记录”仍只删除 `results.jsonl`。逐层回执含 `cleared/failed/skipped`，失败项可重试；部分失败不虚报全部清空，`cleanup.json` 单调 epoch 阻止迟到请求与旧版本复活。
 - **跨项目与缓存隔离**：缓存键包含项目、会话、规则、语言、模型、来源与授权快照，先鉴权后读缓存；权限撤销、提供方/策略变更、会话关闭与项目切换即失效；结果、历史与客户端版本按项目隔离，客户端缺项目标识时 fail-closed。
 - **旧配置 schema v2 内存迁移与反例**：旧配置自动内存迁移、不回写磁盘；旧平面键与未知键不生效且诊断脱敏；`cloud.enabled:true` 不自动扩权；managed 冲突覆盖并记录锁定，managed 未来或非法版本全入口 fail-closed。
+
+## 9. 阶段 D 能力与兼容说明
+
+- **D01–D10 质量与契约**：统一响应/质量/保存 `outcome` 五段结构；细分内容失败并落实再次修改；维护多轮约束台账与冲突确认；防止迟到结果覆盖新稿；流式能力查询与操作编号；取消与半成品草稿；统一截止时间；失败分类与限次重试；`modelSource` 标注请求/实际模型、来源、回退原因与耗时。
+- **旧记录与降级显示**：`local-template`/`none` 实际模型为空串；旧记录不合成 `modelSource`，界面显示“未验证”；结果卡、历史卡与状态页透传统一口径。
+- **验证边界**：离线测试 704/704，0 真实模型调用、0 真实外连、0 真实等待；`engines.dsh` 保持 `>=0.2.0 <0.3.0` 不放宽。
