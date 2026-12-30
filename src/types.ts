@@ -14,6 +14,7 @@
 import type { EffectiveAccessPolicy } from './core/access-policy.js';
 import type { AdReview, AdReviewTemplate } from './core/ad-review.js';
 import type { ListingFactCheck, ListingFactCheckTemplate } from './core/listing-fact-check.js';
+import type { BuyerReplyBoundary, BuyerReplyBoundaryTemplate } from './core/buyer-reply-boundary.js';
 import type { RewriteOutcome } from './core/outcome.js';
 
 /** 档位：轻改 / 标准 / 深度 */
@@ -175,8 +176,8 @@ export interface EnhanceRequest {
   persistenceAllowed?: boolean;
   /** C08：请求开始时捕获的 cleanupEpoch；写入前失配则跳过 */
   cleanupEpoch?: number;
-  /** E5a（E06）：试点广告复盘模板，仅主动传入 'ad_review' 时启用 */
-  template?: AdReviewTemplate | ListingFactCheckTemplate;
+  /** E5a/E5b/E5c：试点模板（三选一互斥），仅主动传入对应字符串时启用 */
+  template?: AdReviewTemplate | ListingFactCheckTemplate | BuyerReplyBoundaryTemplate;
 }
 
 /** D02：内容失败/裁剪报告（只放类型码、计数、章节标题与安全短码，不含正文） */
@@ -261,10 +262,12 @@ export interface EnhanceResult {
   persisted?: boolean;
   persistError?: string;
   /** E5a（E06）：仅 template:'ad_review' 成功响应附带的广告复盘元数据 */
-  template?: AdReviewTemplate | ListingFactCheckTemplate;
+  template?: AdReviewTemplate | ListingFactCheckTemplate | BuyerReplyBoundaryTemplate;
   adReview?: AdReview;
   /** E5b（E07）：仅 template:'listing_fact_check' 成功响应附带的 Listing 事实核对元数据 */
   listingFactCheck?: ListingFactCheck;
+  /** E5c（E08）：仅 template:'buyer_reply_boundary' 成功响应附带的买家回复边界元数据 */
+  buyerReplyBoundary?: BuyerReplyBoundary;
   /** C08：清理代际变化导致本次写入被跳过 */
   persistSkipped?: string;
   /**

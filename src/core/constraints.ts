@@ -12,6 +12,13 @@ import {
   type ListingFactCheck,
   type ListingFactCheckTemplate,
 } from './listing-fact-check.js';
+import {
+  buildBuyerReplyBoundary,
+  collectBuyerReplyInput,
+  renderBuyerReplyBoundaryTemplate,
+  type BuyerReplyBoundary,
+  type BuyerReplyBoundaryTemplate,
+} from './buyer-reply-boundary.js';
 import { preprocess, type HardRequirement, type LengthLimits } from './preprocess.js';
 import { renderConstraintOnly, renderMinimalConstraint } from './render.js';
 import type { TaskScene } from './rewrite.js';
@@ -109,8 +116,9 @@ export function buildConstraintPack(
   rawText: string,
   config: ResolvedConfig,
   opts?: {
-    template?: AdReviewTemplate | ListingFactCheckTemplate | null;
+    template?: AdReviewTemplate | ListingFactCheckTemplate | BuyerReplyBoundaryTemplate | null;
     listingFactCheck?: ListingFactCheck | null;
+    buyerReplyBoundary?: BuyerReplyBoundary | null;
   },
 ): ConstraintPack | null {
   const sourceText = rawText.trim();
@@ -326,6 +334,15 @@ export function buildConstraintPack(
     : `提示词增强：追加 ${items.length} 条边界与约束`;
 
   // E5a（E06）：只有显式 template:'ad_review' 才追加模板段；未启用时保持输出字节不变。
+  // E5c（E08）：只有显式 template:'buyer_reply_boundary' 才追加买家回复边界模板段；未启用/其他路径字节不变。
+  const buyerReplyBoundarySection =
+    opts && opts.template === 'buyer_reply_boundary'
+      ? renderBuyerReplyBoundaryTemplate(
+          opts.buyerReplyBoundary ??
+            buildBuyerReplyBoundary(collectBuyerReplyInput({ text: rawText })),
+          language,
+        )
+      : '';
   const adReviewSection =
     opts && opts.template === 'ad_review'
       ? renderAdReviewTemplate(buildAdReview(collectAdReviewInput({ text: rawText })), language)
@@ -338,7 +355,7 @@ export function buildConstraintPack(
           language,
         )
       : '';
-  const templateSection = adReviewSection || listingFactCheckSection;
+  const templateSection = adReviewSection || listingFactCheckSection || buyerReplyBoundarySection;
   const finalConstraintText = templateSection ? `${constraintText}\n\n${templateSection}` : constraintText;
   const baseNoticeText = [
     header,

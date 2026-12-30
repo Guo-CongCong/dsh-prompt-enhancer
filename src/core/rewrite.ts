@@ -35,11 +35,19 @@ import {
   type ListingFactCheck,
   type ListingFactCheckTemplate,
 } from './listing-fact-check.js';
+import {
+  buildBuyerReplyBoundary,
+  collectBuyerReplyInput,
+  renderBuyerReplyBoundaryTemplate,
+  type BuyerReplyBoundary,
+  type BuyerReplyBoundaryTemplate,
+} from './buyer-reply-boundary.js';
 
 export interface AdReviewPromptOptions {
-  template?: AdReviewTemplate | ListingFactCheckTemplate | null;
+  template?: AdReviewTemplate | ListingFactCheckTemplate | BuyerReplyBoundaryTemplate | null;
   adReview?: AdReview | null;
   listingFactCheck?: ListingFactCheck | null;
+  buyerReplyBoundary?: BuyerReplyBoundary | null;
 }
 
 export { formatLengthLimit, parseLengthLimits } from './preprocess.js';
@@ -1207,13 +1215,16 @@ export function buildRewriteMessages(
   adReviewOptions?:
     | AdReviewTemplate
     | ListingFactCheckTemplate
+    | BuyerReplyBoundaryTemplate
     | AdReview
     | ListingFactCheck
+    | BuyerReplyBoundary
     | AdReviewPromptOptions
     | null,
 ): { system: string; user: string } {
   let adReviewForPrompt: AdReview | null = null;
   let listingFactForPrompt: ListingFactCheck | null = null;
+  let buyerReplyForPrompt: BuyerReplyBoundary | null = null;
   if (adReviewOptions === 'ad_review') {
     adReviewForPrompt = buildAdReview(
       collectAdReviewInput({ sourceText, constraintText, baseText: rawText, text: rawText }),
@@ -1221,6 +1232,10 @@ export function buildRewriteMessages(
   } else if (adReviewOptions === 'listing_fact_check') {
     listingFactForPrompt = buildListingFactCheck(
       collectAdReviewInput({ sourceText, constraintText, baseText: rawText, text: rawText }),
+    );
+  } else if (adReviewOptions === 'buyer_reply_boundary') {
+    buyerReplyForPrompt = buildBuyerReplyBoundary(
+      collectBuyerReplyInput({ sourceText, constraintText, baseText: rawText, text: rawText }),
     );
   } else if (adReviewOptions && typeof adReviewOptions === 'object') {
     if ('schemaVersion' in adReviewOptions && 'fields' in adReviewOptions) {
@@ -1231,6 +1246,12 @@ export function buildRewriteMessages(
       'forbiddenExpressions' in adReviewOptions
     ) {
       listingFactForPrompt = adReviewOptions as ListingFactCheck;
+    } else if (
+      'schemaVersion' in adReviewOptions &&
+      'allowedOptions' in adReviewOptions &&
+      'forbiddenPromises' in adReviewOptions
+    ) {
+      buyerReplyForPrompt = adReviewOptions as BuyerReplyBoundary;
     } else {
       const promptOptions = adReviewOptions as AdReviewPromptOptions;
       adReviewForPrompt =
@@ -1245,6 +1266,13 @@ export function buildRewriteMessages(
               collectAdReviewInput({ sourceText, constraintText, baseText: rawText, text: rawText }),
             )
           : null);
+      buyerReplyForPrompt =
+        promptOptions.buyerReplyBoundary ??
+        (promptOptions.template === 'buyer_reply_boundary'
+          ? buildBuyerReplyBoundary(
+              collectBuyerReplyInput({ sourceText, constraintText, baseText: rawText, text: rawText }),
+            )
+          : null);
     }
   }
   const adReviewBlock =
@@ -1255,7 +1283,11 @@ export function buildRewriteMessages(
     listingFactForPrompt && listingFactForPrompt.template === 'listing_fact_check'
       ? `\n\n${renderListingFactCheckTemplate(listingFactForPrompt, language)}`
       : '';
-  const templateBlock = adReviewBlock || listingFactBlock;
+  const buyerReplyBlock =
+    buyerReplyForPrompt && buyerReplyForPrompt.template === 'buyer_reply_boundary'
+      ? `\n\n${renderBuyerReplyBoundaryTemplate(buyerReplyForPrompt, language)}`
+      : '';
+  const templateBlock = adReviewBlock || listingFactBlock || buyerReplyBlock;
   const resolvedScene = decision ? decision.scene : scene;
   const refine = stage === 'refine';
   const expand = stage === 'expand';

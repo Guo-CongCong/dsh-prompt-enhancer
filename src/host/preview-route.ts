@@ -36,6 +36,14 @@ import {
   type ListingFactCheck,
   type ListingFactCheckTemplate,
 } from '../core/listing-fact-check.js';
+import {
+  buildBuyerReplyBoundary,
+  collectBuyerReplyInput,
+  parseBuyerReplyTemplate,
+  withBuyerReplyCandidateCheck,
+  type BuyerReplyBoundary,
+  type BuyerReplyBoundaryTemplate,
+} from '../core/buyer-reply-boundary.js';
 import { buildFingerprint } from '../core/build-info.js';
 import { selectTier, type ClassifyResult, type TaskDecision } from '../core/classify.js';
 import {
@@ -324,7 +332,7 @@ interface PreviewBody {
   modelPool?: unknown;
   fallbackModel?: unknown;
   profileId?: unknown;
-  /** E5a（E06）：可选试点广告复盘模板；E5b（E07）：扩展为 listing_fact_check */
+  /** E5a/E5b/E5c：可选试点模板（三选一互斥） */
   template?: unknown;
 }
 
@@ -335,12 +343,14 @@ const INVALID_TEMPLATE_BODY = {
   field: 'template',
 } as const;
 
-type TemplateSelection = AdReviewTemplate | ListingFactCheckTemplate;
+type TemplateSelection = AdReviewTemplate | ListingFactCheckTemplate | BuyerReplyBoundaryTemplate;
 
-/** A-92：双值解析放在 preview-route；'ad_review' 仍走原 parseAdReviewTemplate，'listing_fact_check' 走新解析。 */
+/** A-92：三值解析放在 preview-route；各模板走各自解析，其他非空值一律非法。 */
 function parseRequestedTemplate(value: unknown): { ok: true; template?: TemplateSelection } | { ok: false } {
   if (value === undefined || value === null) return { ok: true };
   if (value === 'ad_review') return parseAdReviewTemplate(value);
+  if (value === 'listing_fact_check') return parseListingFactTemplate(value);
+  if (value === 'buyer_reply_boundary') return parseBuyerReplyTemplate(value);
   return parseListingFactTemplate(value);
 }
 
@@ -1985,6 +1995,9 @@ interface PreparedRewrite {
   /** E5b（E07）：显式 template:'listing_fact_check' 时的本次请求抽取与候选校验基准 */
   listingFactCheck?: ListingFactCheck;
   listingFactCheckInput?: string;
+  /** E5c（E08）：显式 template:'buyer_reply_boundary' 时的本次请求抽取与候选校验基准 */
+  buyerReplyBoundary?: BuyerReplyBoundary;
+  buyerReplyBoundaryInput?: string;
 }
 
 function prepareRewrite(body: PreviewBody, config: ResolvedConfig): PreparedRewrite {
@@ -2037,6 +2050,12 @@ function prepareRewrite(body: PreviewBody, config: ResolvedConfig): PreparedRewr
     template === 'listing_fact_check' && collected && collected.combined.length > 0
       ? buildListingFactCheck(requestFields)
       : undefined;
+  const buyerCollected =
+    template === 'buyer_reply_boundary' ? collectBuyerReplyInput(requestFields) : undefined;
+  const buyerReplyBoundary =
+    template === 'buyer_reply_boundary' && buyerCollected && buyerCollected.combined.length > 0
+      ? buildBuyerReplyBoundary(requestFields)
+      : undefined;
   const messages = buildRewriteMessages(
     text,
     classification.language,
@@ -2049,7 +2068,9 @@ function prepareRewrite(body: PreviewBody, config: ResolvedConfig): PreparedRewr
       ? { template, adReview }
       : listingFactCheck
         ? { template: 'listing_fact_check', listingFactCheck }
-        : undefined,
+        : buyerReplyBoundary
+          ? { template: 'buyer_reply_boundary', buyerReplyBoundary }
+          : undefined,
   );
   // cloud.model 的默认值是占位符 'default'，不能当真实模型名发给接口
   const raw = config.values.cloudModel || '';
@@ -2076,6 +2097,13 @@ function prepareRewrite(body: PreviewBody, config: ResolvedConfig): PreparedRewr
           template: 'listing_fact_check' as const,
           listingFactCheck,
           listingFactCheckInput: collected.combined,
+        }
+      : {}),
+    ...(buyerReplyBoundary && buyerCollected
+      ? {
+          template: 'buyer_reply_boundary' as const,
+          buyerReplyBoundary,
+          buyerReplyBoundaryInput: buyerCollected.combined,
         }
       : {}),
   };
@@ -3564,6 +3592,19 @@ function finalizeRewrite(args: {
     }
     finalListingFactCheck = checked;
   }
+  // E5c（E08）：buyer_reply_boundary 最终候选必须通过可讨论/禁承诺/事实/词数/语言校验；失败直接阻断，不落盘、不返回违规候选。
+  let finalBuyerReplyBoundary = prepared.buyerReplyBoundary;
+  if (finalBuyerReplyBoundary && prepared.buyerReplyBoundaryInput !== undefined) {
+    const checked = withBuyerReplyCandidateCheck(
+      finalBuyerReplyBoundary,
+      finalText,
+      prepared.buyerReplyBoundaryInput,
+    );
+    if (!checked.candidateCheck.passed) {
+      throw new Error('buyer_reply_unsupported');
+    }
+    finalBuyerReplyBoundary = checked;
+  }
   // B10：最终交付出口统一逐项比对约束；裁剪/流合并/回退/编辑后都在这里重算
   const deliveryCheckRaw =
     hardened?.deliveryCheck ??
@@ -3918,6 +3959,7 @@ function finalizeRewrite(args: {
     ok,
     ...(ok && finalAdReview ? { adReview: finalAdReview } : {}),
     ...(ok && finalListingFactCheck ? { listingFactCheck: finalListingFactCheck } : {}),
+    ...(ok && finalBuyerReplyBoundary ? { buyerReplyBoundary: finalBuyerReplyBoundary } : {}),
     ...(keyRequirements ? { keyRequirements } : {}),
     ...(taskBook ? { taskBook } : {}),
     ...(meaningfulDiff ? { meaningfulDiff } : {}),
@@ -4033,7 +4075,9 @@ function withUnderMinRetryConstraint(prepared: PreparedRewrite, minChars: number
         ? { template: 'ad_review', adReview: prepared.adReview }
         : prepared.listingFactCheck
           ? { template: 'listing_fact_check', listingFactCheck: prepared.listingFactCheck }
-          : undefined,
+          : prepared.buyerReplyBoundary
+            ? { template: 'buyer_reply_boundary', buyerReplyBoundary: prepared.buyerReplyBoundary }
+            : undefined,
     ),
   };
 }
@@ -5093,6 +5137,10 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
             templateCheck.template === 'listing_fact_check'
               ? buildListingFactCheck({ text })
               : undefined;
+          const buyerReplyBoundary =
+            templateCheck.template === 'buyer_reply_boundary'
+              ? buildBuyerReplyBoundary({ text })
+              : undefined;
           const id = `pv-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
           // C07/C09：无痕或关闭持久化时不写入进程内预览历史
           const traced = sessionId !== undefined && traceRegistry.isTraced(sessionId);
@@ -5122,6 +5170,7 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
             view,
             ...(adReview ? { adReview } : {}),
             ...(listingFactCheck ? { listingFactCheck } : {}),
+            ...(buyerReplyBoundary ? { buyerReplyBoundary } : {}),
             ...payload,
             ...(traced ? { trace: true } : {}),
             ...(cleanupStale
@@ -5176,6 +5225,10 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
             templateCheck.template === 'listing_fact_check'
               ? buildListingFactCheck({ text })
               : undefined;
+          const buyerReplyBoundary =
+            templateCheck.template === 'buyer_reply_boundary'
+              ? buildBuyerReplyBoundary({ text })
+              : undefined;
           const pack = buildConstraintPack(
             text,
             config,
@@ -5183,7 +5236,9 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
               ? { template: 'ad_review' }
               : templateCheck.template === 'listing_fact_check'
                 ? { template: 'listing_fact_check', listingFactCheck }
-                : undefined,
+                : templateCheck.template === 'buyer_reply_boundary'
+                  ? { template: 'buyer_reply_boundary', buyerReplyBoundary }
+                  : undefined,
           );
           if (pack === null) {
             json(res, 200, { ok: false, error: 'empty_text' });
@@ -5201,6 +5256,8 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
               : undefined;
           const listingFactCheckForResponse =
             templateCheck.template === 'listing_fact_check' ? listingFactCheck : undefined;
+          const buyerReplyBoundaryForResponse =
+            templateCheck.template === 'buyer_reply_boundary' ? buyerReplyBoundary : undefined;
           const id = `pc-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
           const at = new Date().toISOString();
           const projectId = resolveProjectId();
@@ -5287,6 +5344,7 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
             ok: true,
             ...(adReview ? { adReview } : {}),
             ...(listingFactCheckForResponse ? { listingFactCheck: listingFactCheckForResponse } : {}),
+            ...(buyerReplyBoundaryForResponse ? { buyerReplyBoundary: buyerReplyBoundaryForResponse } : {}),
             id,
             version: fingerprintVersion,
             schemaVersion: 2,

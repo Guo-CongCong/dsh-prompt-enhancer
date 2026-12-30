@@ -634,6 +634,27 @@ window.__ModuleLoader__.load({
       listingFactQuote: '原文',
       listingFactSourceField: '字段',
       listingFactReason: '理由',
+      buyerReplyToggle: '买家回复边界（试点）',
+      buyerReplyChangedHint: '买家回复边界选择已变更，重新生成后生效',
+      buyerReplyTitle: '买家回复边界',
+      buyerReplyRecipient: '收件对象',
+      buyerReplyFacts: '事实',
+      buyerReplyAllowedOptions: '允许方案',
+      buyerReplyAllowedOptionsNote: '可讨论、未执行',
+      buyerReplyForbiddenPromises: '禁止承诺',
+      buyerReplyLanguage: '目标语言',
+      buyerReplyWordLimit: '长度上限',
+      buyerReplyGaps: '数据缺口',
+      buyerReplyNoGaps: '本次输入未发现数据缺口',
+      buyerReplyMissing: '数据缺口 / 未提供',
+      buyerReplyQuote: '原文',
+      buyerReplySourceField: '字段',
+      buyerReplyGapCodeMissing: '缺失',
+      buyerReplyGapCodeAmbiguous: '歧义',
+      buyerReplyGapCodeConflict: '冲突',
+      buyerReplyWordUnitWord: '词',
+      buyerReplyWordUnitCharacter: '字符',
+      buyerReplyWordUnitHanzi: '汉字',
       resultReady: '扩写完成',
       composedTitle: '组合后提示词',
       copyComposed: '复制组合提示词',
@@ -1325,6 +1346,27 @@ window.__ModuleLoader__.load({
       listingFactQuote: 'Quote',
       listingFactSourceField: 'Field',
       listingFactReason: 'Reason',
+      buyerReplyToggle: 'Buyer reply boundary (pilot)',
+      buyerReplyChangedHint: 'Buyer reply boundary selection changed; regenerate to apply it',
+      buyerReplyTitle: 'Buyer reply boundary',
+      buyerReplyRecipient: 'Recipient',
+      buyerReplyFacts: 'Facts',
+      buyerReplyAllowedOptions: 'Allowed options',
+      buyerReplyAllowedOptionsNote: 'discussable, not executed',
+      buyerReplyForbiddenPromises: 'Forbidden promises',
+      buyerReplyLanguage: 'Target language',
+      buyerReplyWordLimit: 'Length limit',
+      buyerReplyGaps: 'Data gaps',
+      buyerReplyNoGaps: 'No data gaps found in this input',
+      buyerReplyMissing: 'Data gap / not provided',
+      buyerReplyQuote: 'Quote',
+      buyerReplySourceField: 'Field',
+      buyerReplyGapCodeMissing: 'Missing',
+      buyerReplyGapCodeAmbiguous: 'Ambiguous',
+      buyerReplyGapCodeConflict: 'Conflict',
+      buyerReplyWordUnitWord: 'words',
+      buyerReplyWordUnitCharacter: 'characters',
+      buyerReplyWordUnitHanzi: 'hanzi',
       resultReady: 'Expanded',
       composedTitle: 'Combined prompt',
       copyComposed: 'Copy combined prompt',
@@ -4667,6 +4709,15 @@ margin-left: auto
 .pe-listing-fact-row { display: flex; flex-wrap: wrap; gap: 4px 8px; min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 .pe-listing-fact-key { font-weight: 600; flex: 0 0 auto; max-width: 100%; }
 .pe-listing-fact-val { min-width: 0; max-width: 100%; overflow-wrap: anywhere; word-break: break-word; }
+.pe-buyer-reply-toggle { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; cursor: pointer; font-size: inherit; overflow-wrap: anywhere; }
+.pe-buyer-reply-toggle input { width: 16px; height: 16px; margin: 0; flex: 0 0 auto; }
+.pe-buyer-reply-toggle input:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.pe-buyer-reply-card { margin-top: 10px; min-width: 0; max-width: 100%; box-sizing: border-box; overflow-wrap: anywhere; }
+.pe-buyer-reply-section { margin-top: 8px; min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.pe-buyer-reply-list { margin: 4px 0 0; padding-left: 18px; min-width: 0; max-width: 100%; overflow-wrap: anywhere; word-break: break-word; }
+.pe-buyer-reply-row { display: flex; flex-wrap: wrap; gap: 4px 8px; min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.pe-buyer-reply-key { font-weight: 600; flex: 0 0 auto; max-width: 100%; }
+.pe-buyer-reply-val { min-width: 0; max-width: 100%; overflow-wrap: anywhere; word-break: break-word; }
 
 .pe-card {
 min-width: 0;
@@ -7452,6 +7503,8 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         const [adReviewEnabled, setAdReviewEnabled] = React.useState(false);
         // E5b（E07）：试点 Listing 事实核对，必须用户主动勾选；默认关闭，仅内存态，不读写 localStorage。
         const [listingFactEnabled, setListingFactEnabled] = React.useState(false);
+        // E5c（E08）：试点买家回复边界（主动选择，默认关闭，仅内存态，不读写 localStorage）。
+        const [buyerReplyEnabled, setBuyerReplyEnabled] = React.useState(false);
         const [error, setError] = React.useState('');
         const [errorDetailOpen, setErrorDetailOpen] = React.useState(false);
         const [noticeAt, setNoticeAt] = React.useState(0);
@@ -7914,6 +7967,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                   // D05：切换项目/会话时立即废弃在途请求并提升草稿版本序号（旧会话响应不得落到新会话）。
                   invalidateRewriteForDraftChange(activeDraftTextRef.current);
                   setListingFactEnabled(false);
+                  setBuyerReplyEnabled(false);
                   // D04：切换项目/会话清空独立内存约束台账（不推断、不补造）
                   constraintLedgerMemoryRef.current.clear();
                   activeConstraintLedgerRef.current = null;
@@ -8628,6 +8682,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
               sessionId: WINDOW_SESSION_ID,
               ...(adReviewEnabled ? { template: 'ad_review' } : {}),
               ...(listingFactEnabled ? { template: 'listing_fact_check' } : {}),
+              ...(buyerReplyEnabled ? { template: 'buyer_reply_boundary' } : {}),
               ...(projectIdRef.current ? { projectId: projectIdRef.current } : {}),
             }),
           });
@@ -8654,7 +8709,13 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           setRewriteStale(Boolean(rewrite));
           try {
             const constraintsUrl = `${API}/constraints${projectIdRef.current ? `?projectId=${encodeURIComponent(projectIdRef.current)}` : ''}`;
-            const constraintsInit = listingFactEnabled
+            const constraintsInit = buyerReplyEnabled
+              ? {
+                  method: 'POST',
+                  headers: { 'content-type': 'application/json' },
+                  body: JSON.stringify({ text: value, sessionId: WINDOW_SESSION_ID, template: 'buyer_reply_boundary' }),
+                }
+              : listingFactEnabled
               ? {
                   method: 'POST',
                   headers: { 'content-type': 'application/json' },
@@ -8705,6 +8766,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           preOpenFocusRef.current = safeActiveElement();
           setAdReviewEnabled(false);
           setListingFactEnabled(false);
+          setBuyerReplyEnabled(false);
           lastInternalFocusRef.current = null;
           pendingFocusIntentRef.current = '';
           lastLiveRef.current = { key: '', message: '' };
@@ -8778,6 +8840,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           setEditingRewrite(false);
           setRewriteDraft('');
           setStreamCancel(null);
+          setBuyerReplyEnabled(false);
           setStreamText('');
           streamTextRef.current = '';
           cancelWriteGuard(true);
@@ -9233,7 +9296,9 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
             response = await fetch(`${API}/rewrite/stream`, {
               method: 'POST',
               headers: { 'content-type': 'application/json', accept: 'application/x-ndjson' },
-              body: JSON.stringify(requestBody),
+              body: buyerReplyEnabled
+                ? JSON.stringify({ ...requestBody, template: 'buyer_reply_boundary' })
+                : JSON.stringify(requestBody),
               signal: controller.signal,
             });
           } catch (cause) {
@@ -9579,6 +9644,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
             baseDraftHash,
             ...(adReviewEnabled ? { template: 'ad_review' } : {}),
             ...(listingFactEnabled ? { template: 'listing_fact_check' } : {}),
+            ...(buyerReplyEnabled ? { template: 'buyer_reply_boundary' } : {}),
             sessionId: WINDOW_SESSION_ID,
           };
           activeRewriteRequestRef.current = {
@@ -11771,6 +11837,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           setTab('notice');
           setAdReviewEnabled(false);
           setListingFactEnabled(false);
+          setBuyerReplyEnabled(false);
           setText(item.text || '');
           setNotice(null);
           setFull(null);
@@ -12503,6 +12570,210 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
               : null,
           );
         };
+        const buyerReplyFieldLabel = (field) => {
+          const map = {
+            recipient: 'buyerReplyRecipient',
+            facts: 'buyerReplyFacts',
+            allowedOptions: 'buyerReplyAllowedOptions',
+            forbiddenPromises: 'buyerReplyForbiddenPromises',
+            language: 'buyerReplyLanguage',
+            wordLimit: 'buyerReplyWordLimit',
+          };
+          return map[field] ? t(map[field]) : String(field || '');
+        };
+        const buyerReplyGapCodeLabel = (code) => {
+          if (code === 'ambiguous') return t('buyerReplyGapCodeAmbiguous');
+          if (code === 'conflict') return t('buyerReplyGapCodeConflict');
+          return t('buyerReplyGapCodeMissing');
+        };
+        const buyerReplyWordUnitLabel = (unit) => {
+          if (unit === 'word') return t('buyerReplyWordUnitWord');
+          if (unit === 'character') return t('buyerReplyWordUnitCharacter');
+          return t('buyerReplyWordUnitHanzi');
+        };
+        const buyerReplyTrace = (quote, sourceField) =>
+          `${t('buyerReplyQuote')}：${typeof quote === 'string' ? quote : ''}｜${t('buyerReplySourceField')}：${typeof sourceField === 'string' ? sourceField : ''}`;
+        const buyerReplyMissingValue = (field) =>
+          h('span', { className: 'pe-buyer-reply-val', 'data-pe-buyer-reply-missing': field }, t('buyerReplyMissing'));
+        const renderBuyerReplyCard = (boundary) => {
+          if (!boundary || typeof boundary !== 'object') return null;
+          const recipient =
+            boundary.recipient && typeof boundary.recipient === 'object' ? boundary.recipient : null;
+          const facts = Array.isArray(boundary.facts) ? boundary.facts : [];
+          const allowedOptions = Array.isArray(boundary.allowedOptions) ? boundary.allowedOptions : [];
+          const forbiddenPromises = Array.isArray(boundary.forbiddenPromises) ? boundary.forbiddenPromises : [];
+          const language = boundary.language && typeof boundary.language === 'object' ? boundary.language : null;
+          const wordLimit = boundary.wordLimit && typeof boundary.wordLimit === 'object' ? boundary.wordLimit : null;
+          const gaps = Array.isArray(boundary.gaps) ? boundary.gaps : [];
+          const listOrMissing = (field, items, renderItem) =>
+            items.length > 0
+              ? h(
+                  'ul',
+                  { className: 'pe-buyer-reply-list', key: `buyer-reply-${field}-list` },
+                  ...items.map((item, index) => renderItem(item, index)),
+                )
+              : buyerReplyMissingValue(field);
+          const section = (field, key, label, content) =>
+            h(
+              'div',
+              {
+                className: 'pe-buyer-reply-section',
+                key: `buyer-reply-section-${key}`,
+                'data-pe-buyer-reply-section': key,
+              },
+              h('div', { className: 'pe-buyer-reply-key' }, label),
+              content,
+            );
+          return h(
+            'div',
+            {
+              className: 'pe-card pe-buyer-reply-card',
+              key: 'buyer-reply-card',
+              'data-pe-buyer-reply': 'true',
+            },
+            h(
+              'div',
+              { className: 'pe-card-head', key: 'buyer-reply-head' },
+              h('span', { className: 'pe-card-title' }, t('buyerReplyTitle')),
+            ),
+            section(
+              'recipient',
+              'recipient',
+              `${buyerReplyFieldLabel('recipient')}：`,
+              recipient && typeof recipient.value === 'string' && recipient.value.length > 0
+                ? h(
+                    'div',
+                    { className: 'pe-buyer-reply-row', key: 'buyer-reply-recipient-row', 'data-pe-buyer-reply-item': 'recipient' },
+                    h(
+                      'span',
+                      { className: 'pe-buyer-reply-val' },
+                      `${recipient.value}｜${buyerReplyTrace(recipient.quote, recipient.sourceField)}`,
+                    ),
+                  )
+                : buyerReplyMissingValue('recipient'),
+            ),
+            section(
+              'facts',
+              'facts',
+              `${buyerReplyFieldLabel('facts')}：`,
+              listOrMissing('facts', facts, (item, index) =>
+                h(
+                  'li',
+                  {
+                    key: `buyer-reply-fact-${index}`,
+                    className: 'pe-buyer-reply-row',
+                    'data-pe-buyer-reply-item': 'facts',
+                  },
+                  h(
+                    'span',
+                    { className: 'pe-buyer-reply-val' },
+                    `${item.text}｜${buyerReplyTrace(item.quote, item.sourceField)}`,
+                  ),
+                ),
+              ),
+            ),
+            section(
+              'allowedOptions',
+              'allowedOptions',
+              `${buyerReplyFieldLabel('allowedOptions')}（${t('buyerReplyAllowedOptionsNote')}）：`,
+              listOrMissing('allowedOptions', allowedOptions, (item, index) =>
+                h(
+                  'li',
+                  {
+                    key: `buyer-reply-option-${index}`,
+                    className: 'pe-buyer-reply-row',
+                    'data-pe-buyer-reply-item': 'allowedOptions',
+                    'data-pe-buyer-reply-semantics': 'discussable_unexecuted',
+                  },
+                  h(
+                    'span',
+                    { className: 'pe-buyer-reply-val' },
+                    `${item.text}（${t('buyerReplyAllowedOptionsNote')}）｜${buyerReplyTrace(item.quote, item.sourceField)}`,
+                  ),
+                ),
+              ),
+            ),
+            section(
+              'forbiddenPromises',
+              'forbiddenPromises',
+              `${buyerReplyFieldLabel('forbiddenPromises')}：`,
+              listOrMissing('forbiddenPromises', forbiddenPromises, (item, index) =>
+                h(
+                  'li',
+                  {
+                    key: `buyer-reply-forbidden-${index}`,
+                    className: 'pe-buyer-reply-row',
+                    'data-pe-buyer-reply-item': 'forbiddenPromises',
+                  },
+                  h(
+                    'span',
+                    { className: 'pe-buyer-reply-val' },
+                    `${item.text}｜${buyerReplyTrace(item.quote, item.sourceField)}`,
+                  ),
+                ),
+              ),
+            ),
+            section(
+              'language',
+              'language',
+              `${buyerReplyFieldLabel('language')}：`,
+              language && typeof language.value === 'string' && language.value.length > 0
+                ? h(
+                    'div',
+                    { className: 'pe-buyer-reply-row', key: 'buyer-reply-language-row', 'data-pe-buyer-reply-item': 'language' },
+                    h(
+                      'span',
+                      { className: 'pe-buyer-reply-val' },
+                      `${language.value}｜${buyerReplyTrace(language.quote, language.sourceField)}`,
+                    ),
+                  )
+                : buyerReplyMissingValue('language'),
+            ),
+            section(
+              'wordLimit',
+              'wordLimit',
+              `${buyerReplyFieldLabel('wordLimit')}：`,
+              wordLimit && Number.isFinite(Number(wordLimit.value))
+                ? h(
+                    'div',
+                    { className: 'pe-buyer-reply-row', key: 'buyer-reply-wordlimit-row', 'data-pe-buyer-reply-item': 'wordLimit' },
+                    h(
+                      'span',
+                      { className: 'pe-buyer-reply-val' },
+                      `${wordLimit.value} ${buyerReplyWordUnitLabel(wordLimit.unit)}｜${wordLimit.raw}｜${buyerReplyTrace(wordLimit.quote, wordLimit.sourceField)}`,
+                    ),
+                  )
+                : buyerReplyMissingValue('wordLimit'),
+            ),
+            section(
+              'gaps',
+              'gaps',
+              `${t('buyerReplyGaps')}：`,
+              gaps.length > 0
+                ? h(
+                    'ul',
+                    { className: 'pe-buyer-reply-list', key: 'buyer-reply-gaps-list' },
+                    ...gaps.map((gap, index) =>
+                      h(
+                        'li',
+                        {
+                          key: `buyer-reply-gap-${index}`,
+                          className: 'pe-buyer-reply-row',
+                          'data-pe-buyer-reply-gap': gap.field,
+                          'data-pe-buyer-reply-gap-code': gap.code,
+                        },
+                        h(
+                          'span',
+                          { className: 'pe-buyer-reply-val' },
+                          `${buyerReplyFieldLabel(gap.field)}：${buyerReplyGapCodeLabel(gap.code)}${gap.message ? ` · ${gap.message}` : ''}`,
+                        ),
+                      ),
+                    ),
+                  )
+                : h('span', { className: 'pe-buyer-reply-val', key: 'buyer-reply-no-gaps' }, t('buyerReplyNoGaps')),
+            ),
+          );
+        };
         const templateChoiceChanged = Boolean(
           (notice && Boolean(notice.adReview) !== adReviewEnabled) ||
             (rewrite && Boolean(rewrite.adReview) !== adReviewEnabled) ||
@@ -12512,6 +12783,11 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           (notice && Boolean(notice.listingFactCheck) !== listingFactEnabled) ||
             (rewrite && Boolean(rewrite.listingFactCheck) !== listingFactEnabled) ||
             (full && Boolean(full.listingFactCheck) !== listingFactEnabled),
+        );
+        const buyerReplyChoiceChanged = Boolean(
+          (notice && Boolean(notice.buyerReplyBoundary) !== buyerReplyEnabled) ||
+            (rewrite && Boolean(rewrite.buyerReplyBoundary) !== buyerReplyEnabled) ||
+            (full && Boolean(full.buyerReplyBoundary) !== buyerReplyEnabled),
         );
         body.push(
           h(
@@ -12529,6 +12805,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                   const checked = Boolean(event && event.target && event.target.checked);
                   setAdReviewEnabled(checked);
                   if (checked) setListingFactEnabled(false);
+                  if (checked) setBuyerReplyEnabled(false);
                 },
               }),
               h('span', null, t('adReviewToggle')),
@@ -12557,6 +12834,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                   const checked = Boolean(event && event.target && event.target.checked);
                   setListingFactEnabled(checked);
                   if (checked) setAdReviewEnabled(false);
+                  if (checked) setBuyerReplyEnabled(false);
                 },
               }),
               h('span', null, t('listingFactToggle')),
@@ -12571,6 +12849,35 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                     role: 'status',
                   },
                   t('listingFactChangedHint'),
+                )
+              : null,
+            h(
+              'label',
+              { className: 'pe-buyer-reply-toggle' },
+              h('input', {
+                type: 'checkbox',
+                'data-pe-action': 'buyer-reply-toggle',
+                checked: buyerReplyEnabled,
+                'aria-label': t('buyerReplyToggle'),
+                onChange: (event) => {
+                  const checked = Boolean(event && event.target && event.target.checked);
+                  setBuyerReplyEnabled(checked);
+                  if (checked) setAdReviewEnabled(false);
+                  if (checked) setListingFactEnabled(false);
+                },
+              }),
+              h('span', null, t('buyerReplyToggle')),
+            ),
+            buyerReplyChoiceChanged
+              ? h(
+                  'span',
+                  {
+                    className: 'pe-hint pe-buyer-reply-hint',
+                    key: 'buyer-reply-hint',
+                    'data-pe-buyer-reply-hint': 'true',
+                    role: 'status',
+                  },
+                  t('buyerReplyChangedHint'),
                 )
               : null,
           ),
@@ -15728,6 +16035,8 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         if (activeAdReview) body.push(renderAdReviewCard(activeAdReview));
         const activeListingFact = tab === 'full' ? rewrite && rewrite.listingFactCheck : notice && notice.listingFactCheck;
         if (activeListingFact) body.push(renderListingFactCard(activeListingFact));
+        const activeBuyerReply = tab === 'full' ? rewrite && rewrite.buyerReplyBoundary : notice && notice.buyerReplyBoundary;
+        if (activeBuyerReply) body.push(renderBuyerReplyCard(activeBuyerReply));
 
         // 页脚状态机：一句状态说明 + ≤1 个实心 primary + 撤销
         const stageOnePending =
