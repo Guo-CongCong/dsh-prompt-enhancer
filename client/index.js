@@ -108,6 +108,216 @@ window.__ModuleLoader__.load({
       const text = typeof item.text === 'string' ? item.text : '';
       return `${Number.isFinite(at) ? at : 0}|${clientContentHash(text)}`;
     }
+    // E04：输入快照、选区规范化与写回门禁（纯客户端内存态，0 模型/0 网络）。
+    const CLIENT_INPUT_VERSION_KEYS = ['draftVersionId', 'versionId', 'draftVersion', 'version', 'inputVersionId', 'inputVersion', 'revision', 'rev'];
+    function normalizeClientDraftVersionId(snapshot) {
+      if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) return null;
+      for (const key of CLIENT_INPUT_VERSION_KEYS) {
+        const value = snapshot[key];
+        if (typeof value === 'string' && value.trim().length > 0) return value;
+        if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+      }
+      return null;
+    }
+    function normalizeClientInputSelection(snapshot, draftOverride) {
+      const draft =
+        typeof draftOverride === 'string'
+          ? draftOverride
+          : snapshot && typeof snapshot === 'object' && typeof snapshot.draft === 'string'
+            ? snapshot.draft
+            : '';
+      let rawStart;
+      let rawEnd;
+      if (snapshot && typeof snapshot === 'object' && !Array.isArray(snapshot)) {
+        if (snapshot.selection && typeof snapshot.selection === 'object' && !Array.isArray(snapshot.selection)) {
+          rawStart = snapshot.selection.start;
+          rawEnd = snapshot.selection.end;
+        } else if ('selectionStart' in snapshot || 'selectionEnd' in snapshot) {
+          rawStart = snapshot.selectionStart;
+          rawEnd = snapshot.selectionEnd;
+        } else if (snapshot.range && typeof snapshot.range === 'object' && !Array.isArray(snapshot.range)) {
+          rawStart = snapshot.range.start;
+          rawEnd = snapshot.range.end;
+        }
+      }
+      if (
+        typeof rawStart !== 'number' ||
+        typeof rawEnd !== 'number' ||
+        !Number.isFinite(rawStart) ||
+        !Number.isFinite(rawEnd)
+      ) {
+        return { selection: null, selectionVerified: false };
+      }
+      let start = Math.trunc(rawStart);
+      let end = Math.trunc(rawEnd);
+      if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end)) {
+        return { selection: null, selectionVerified: false };
+      }
+      if (start > end) {
+        const swap = start;
+        start = end;
+        end = swap;
+      }
+      const max = draft.length;
+      start = Math.min(max, Math.max(0, start));
+      end = Math.min(max, Math.max(0, end));
+      if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start > end) {
+        return { selection: null, selectionVerified: false };
+      }
+      return { selection: { start, end }, selectionVerified: true };
+    }
+    function normalizeClientInputSnapshot(snapshot) {
+      const draft =
+        snapshot && typeof snapshot === 'object' && typeof snapshot.draft === 'string' ? snapshot.draft : '';
+      const selectionInfo = normalizeClientInputSelection(snapshot, draft);
+      return {
+        draft,
+        draftVersionId: normalizeClientDraftVersionId(snapshot),
+        draftHash: clientContentHash(draft),
+        selection: selectionInfo.selection,
+        selectionVerified: selectionInfo.selectionVerified,
+      };
+    }
+    function selectClientInputDraft(snapshot) {
+      return snapshot && typeof snapshot === 'object' && typeof snapshot.draft === 'string' ? snapshot.draft : '';
+    }
+    function selectClientInputVersionToken(snapshot) {
+      return normalizeClientDraftVersionId(snapshot) || '';
+    }
+    function selectClientInputSelectionToken(snapshot) {
+      const selectionInfo = normalizeClientInputSelection(snapshot, selectClientInputDraft(snapshot));
+      if (!selectionInfo.selectionVerified) return 'unavailable';
+      return `verified:${selectionInfo.selection.start}:${selectionInfo.selection.end}`;
+    }
+    function parseClientInputSelectionToken(token) {
+      const match = /^verified:(\d+):(\d+)$/.exec(typeof token === 'string' ? token : '');
+      if (!match) return { selection: null, selectionVerified: false };
+      const start = Number(match[1]);
+      const end = Number(match[2]);
+      if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end < start) {
+        return { selection: null, selectionVerified: false };
+      }
+      return { selection: { start, end }, selectionVerified: true };
+    }
+    function sameClientInputSelection(a, b) {
+      if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return !a && !b;
+      return a.start === b.start && a.end === b.end;
+    }
+    function clientInputSnapshotsEqual(a, b) {
+      if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+      return (
+        a.draft === b.draft &&
+        (a.draftVersionId || null) === (b.draftVersionId || null) &&
+        a.draftHash === b.draftHash &&
+        Boolean(a.selectionVerified) === Boolean(b.selectionVerified) &&
+        sameClientInputSelection(a.selection, b.selection)
+      );
+    }
+    function compareClientInputToBaseline(baseline, current) {
+      if (!baseline || typeof baseline !== 'object') return { direct: false, reason: 'baseline_missing' };
+      if (!current || typeof current !== 'object' || typeof current.draft !== 'string') {
+        return { direct: false, reason: 'snapshot_changed' };
+      }
+      const baseText = typeof baseline.baseDraftText === 'string' ? baseline.baseDraftText : null;
+      if (baseText === null) return { direct: false, reason: 'baseline_missing' };
+      const baseHashOk =
+        typeof baseline.baseDraftHash === 'string' && baseline.baseDraftHash === clientContentHash(baseText);
+      const currentHashOk =
+        typeof current.draftHash === 'string' && current.draftHash === clientContentHash(current.draft);
+      if (current.draft !== baseText || !baseHashOk || !currentHashOk) {
+        return { direct: false, reason: 'draft_changed' };
+      }
+      const baseVersion =
+        typeof baseline.baseDraftVersionId === 'string' && baseline.baseDraftVersionId.length > 0
+          ? baseline.baseDraftVersionId
+          : null;
+      const currentVersion =
+        typeof current.draftVersionId === 'string' && current.draftVersionId.length > 0
+          ? current.draftVersionId
+          : null;
+      if (!baseVersion || !currentVersion || baseVersion !== currentVersion) {
+        return { direct: false, reason: 'version_changed' };
+      }
+      const baseSelOk =
+        baseline.selectionVerified === true &&
+        baseline.baseSelection &&
+        typeof baseline.baseSelection === 'object' &&
+        Number.isSafeInteger(baseline.baseSelection.start) &&
+        Number.isSafeInteger(baseline.baseSelection.end) &&
+        baseline.baseSelection.start >= 0 &&
+        baseline.baseSelection.end >= baseline.baseSelection.start &&
+        baseline.baseSelection.end <= baseText.length;
+      const curSelOk =
+        current.selectionVerified === true &&
+        current.selection &&
+        typeof current.selection === 'object' &&
+        Number.isSafeInteger(current.selection.start) &&
+        Number.isSafeInteger(current.selection.end) &&
+        current.selection.start >= 0 &&
+        current.selection.end >= current.selection.start &&
+        current.selection.end <= current.draft.length;
+      if (!baseSelOk || !curSelOk) return { direct: false, reason: 'selection_unavailable' };
+      if (!sameClientInputSelection(baseline.baseSelection, current.selection)) {
+        return { direct: false, reason: 'selection_changed' };
+      }
+      return { direct: true, reason: 'match' };
+    }
+    function createClientInputBaseline(kind, recordId, snapshot) {
+      const normalized = snapshot && typeof snapshot === 'object' ? snapshot : normalizeClientInputSnapshot(null);
+      const rid = typeof recordId === 'string' && recordId.length > 0 ? recordId : '';
+      return {
+        kind: typeof kind === 'string' && kind.length > 0 ? kind : 'rewrite',
+        ...(rid ? { recordId: rid } : {}),
+        baseDraftVersionId: normalized.draftVersionId || null,
+        baseDraftHash: normalized.draftHash,
+        baseDraftText: normalized.draft,
+        baseSelection:
+          normalized.selection && normalized.selectionVerified ? { ...normalized.selection } : null,
+        selectionVerified: Boolean(normalized.selectionVerified),
+      };
+    }
+    function buildClientUndoSnapshot(value, recordId, currentSnapshot, previousUndo, activeLedger, fallbackVersionId) {
+      const beforeText = currentSnapshot && typeof currentSnapshot.draft === 'string' ? currentSnapshot.draft : '';
+      const continuing = Boolean(previousUndo && previousUndo.value === beforeText);
+      const prevSelection = continuing
+        ? previousUndo.previousSelection && typeof previousUndo.previousSelection === 'object'
+          ? { start: previousUndo.previousSelection.start, end: previousUndo.previousSelection.end }
+          : null
+        : currentSnapshot && currentSnapshot.selection && currentSnapshot.selectionVerified
+          ? { start: currentSnapshot.selection.start, end: currentSnapshot.selection.end }
+          : null;
+      const prevSelectionVerified = continuing
+        ? previousUndo.selectionVerified === true
+        : Boolean(currentSnapshot && currentSnapshot.selectionVerified);
+      const prevVersion = continuing
+        ? previousUndo.previousDraftVersionId
+        : (currentSnapshot && currentSnapshot.draftVersionId) ||
+          (typeof fallbackVersionId === 'string' && fallbackVersionId ? fallbackVersionId : null);
+      const prevHash = continuing
+        ? previousUndo.previousHash
+        : currentSnapshot
+          ? currentSnapshot.draftHash
+          : clientContentHash('');
+      const prevLedger = continuing
+        ? cloneConstraintLedgerSafe(previousUndo.previousLedgerSnapshot)
+        : cloneConstraintLedgerSafe(activeLedger);
+      const rid =
+        typeof recordId === 'string' && recordId.length > 0
+          ? recordId
+          : continuing && typeof previousUndo.recordId === 'string'
+            ? previousUndo.recordId
+            : '';
+      return {
+        text: continuing ? previousUndo.text : beforeText,
+        value,
+        recordId: rid,
+        previousDraftVersionId: prevVersion || null,
+        previousHash: prevHash,
+        previousSelection: prevSelection,
+        selectionVerified: prevSelectionVerified,
+        previousLedgerSnapshot: prevLedger,
+      };
+    }
     // D06：能力预查与操作状态分支（纯函数，便于本地 stub 验证）。
     function canUseRewriteCapabilities(value) {
       return Boolean(
@@ -433,6 +643,31 @@ window.__ModuleLoader__.load({
       rawTitle: '实际插入内容（边界声明）',
       tokensEstimate: '≈ {n} tokens',
       applyHint: '替换输入框当前内容，写入后可撤销',
+      writeGuardTitle: '写回前确认',
+      writeGuardCompareTitle: '写回比较',
+      writeGuardReasonLabel: '原因',
+      writeGuardReasonBaselineMissing: '缺少写回基线',
+      writeGuardReasonDraftChanged: '当前草案已变化',
+      writeGuardReasonVersionChanged: '草稿版本已变化',
+      writeGuardReasonSelectionChanged: '光标范围已变化',
+      writeGuardReasonSelectionUnavailable: '选区未提供或未验证',
+      writeGuardReasonSnapshotChanged: '输入快照已变化',
+      writeGuardReasonMatch: '一致',
+      writeGuardTarget: '待写回文本',
+      writeGuardBaseDraft: '原草案',
+      writeGuardCurrentDraft: '当前草案',
+      writeGuardBaseSelection: '原光标范围',
+      writeGuardCurrentSelection: '当前光标范围',
+      writeGuardBaseVersion: '原草稿版本',
+      writeGuardCurrentVersion: '当前草稿版本',
+      writeGuardBaseHash: '原草稿哈希',
+      writeGuardCurrentHash: '当前草稿哈希',
+      writeGuardUnavailable: '未提供/未验证',
+      writeGuardConfirm: '确认写回',
+      writeGuardCancel: '取消',
+      writeGuardChanged: '输入已变化，请重新确认',
+      selectionNotRestored: '选区未恢复',
+      undoUnavailable: '输入已变化，撤销已失效',
       editResult: '编辑结果',
       saveEdit: '保存',
       cancelEdit: '取消',
@@ -1046,6 +1281,31 @@ window.__ModuleLoader__.load({
       rawTitle: 'Actual inserted content (guardrail)',
       tokensEstimate: '≈ {n} tokens',
       applyHint: 'Replaces the composer content; undo is available after writing',
+      writeGuardTitle: 'Confirm before writing',
+      writeGuardCompareTitle: 'Write comparison',
+      writeGuardReasonLabel: 'Reason',
+      writeGuardReasonBaselineMissing: 'Write baseline missing',
+      writeGuardReasonDraftChanged: 'Current draft changed',
+      writeGuardReasonVersionChanged: 'Draft version changed',
+      writeGuardReasonSelectionChanged: 'Selection changed',
+      writeGuardReasonSelectionUnavailable: 'Selection not provided or unverified',
+      writeGuardReasonSnapshotChanged: 'Input snapshot changed',
+      writeGuardReasonMatch: 'Matched',
+      writeGuardTarget: 'Text to write',
+      writeGuardBaseDraft: 'Original draft',
+      writeGuardCurrentDraft: 'Current draft',
+      writeGuardBaseSelection: 'Original selection',
+      writeGuardCurrentSelection: 'Current selection',
+      writeGuardBaseVersion: 'Original draft version',
+      writeGuardCurrentVersion: 'Current draft version',
+      writeGuardBaseHash: 'Original draft hash',
+      writeGuardCurrentHash: 'Current draft hash',
+      writeGuardUnavailable: 'Not provided / unverified',
+      writeGuardConfirm: 'Confirm write',
+      writeGuardCancel: 'Cancel',
+      writeGuardChanged: 'Input changed; please confirm again',
+      selectionNotRestored: 'selection not restored',
+      undoUnavailable: 'Input changed; undo is no longer valid',
       editResult: 'Edit result',
       saveEdit: 'Save',
       cancelEdit: 'Cancel',
@@ -4774,6 +5034,85 @@ white-space: pre-wrap;
 overflow-wrap: anywhere
 }
 
+.pe-writeguard {
+display: flex;
+flex-direction: column;
+gap: var(--pe-space-2);
+margin: 0 var(--pe-space-3) var(--pe-space-2);
+padding: var(--pe-space-2);
+border: 1px solid var(--pe-border-1);
+border-radius: 8px;
+background: var(--pe-bg-2, var(--pe-surface-2, transparent));
+max-height: 46vh;
+overflow-y: auto
+}
+
+.pe-writeguard-head {
+display: flex;
+flex-wrap: wrap;
+align-items: baseline;
+gap: var(--pe-space-1);
+font-size: var(--pe-font-ui);
+font-weight: 600;
+color: var(--pe-text-1)
+}
+
+.pe-writeguard-reason,
+.pe-writeguard-message {
+font-size: var(--pe-font-sm);
+color: var(--pe-text-2)
+}
+
+.pe-writeguard-message {
+color: var(--pe-warn, var(--pe-text-1));
+font-weight: 600
+}
+
+.pe-write-compare {
+display: grid;
+grid-template-columns: repeat(2, minmax(0, 1fr));
+gap: 6px;
+max-height: 28vh;
+overflow-y: auto
+}
+
+.pe-write-compare-row {
+display: flex;
+flex-direction: column;
+gap: 2px;
+min-width: 0
+}
+
+.pe-write-compare-row.is-wide {
+grid-column: 1 / -1
+}
+
+.pe-write-compare-label {
+font-size: var(--pe-font-xs);
+color: var(--pe-text-2)
+}
+
+.pe-write-compare-value {
+margin: 0;
+padding: 4px 6px;
+border: 1px solid var(--pe-border-1);
+border-radius: 5px;
+background: transparent;
+color: var(--pe-text-1);
+font: inherit;
+font-size: var(--pe-font-sm);
+white-space: pre-wrap;
+word-break: break-word;
+max-height: 9em;
+overflow-y: auto
+}
+
+.pe-writeguard-acts {
+display: flex;
+justify-content: flex-end;
+gap: 6px
+}
+
 .pe-taskbook,
 .pe-meandiff {
 margin: 0 0 var(--pe-space-2);
@@ -6685,7 +7024,22 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
       const t = ctx.locale.bind(NS);
 
       return function EnhancerDock(props) {
-        const draft = props.useInput((snapshot) => (snapshot && typeof snapshot.draft === 'string' ? snapshot.draft : ''));
+        // E04：稳定 selector 只返回原始值并保存原快照 ref，避免在 selector 内新建对象引发重渲染。
+        const latestRawInputRef = React.useRef(null);
+        const latestDraftRef = React.useRef('');
+        const latestInputVersionTokenRef = React.useRef('');
+        const latestInputSelectionTokenRef = React.useRef('unavailable');
+        const captureInputDraft = React.useCallback((snapshot) => {
+          latestRawInputRef.current = snapshot && typeof snapshot === 'object' ? snapshot : null;
+          return selectClientInputDraft(snapshot);
+        }, []);
+        const draft = props.useInput(captureInputDraft);
+        const inputVersionToken = props.useInput(selectClientInputVersionToken);
+        const inputSelectionToken = props.useInput(selectClientInputSelectionToken);
+        latestDraftRef.current = typeof draft === 'string' ? draft : '';
+        latestInputVersionTokenRef.current = typeof inputVersionToken === 'string' ? inputVersionToken : '';
+        latestInputSelectionTokenRef.current =
+          typeof inputSelectionToken === 'string' ? inputSelectionToken : 'unavailable';
         const inputActions = props.inputActions;
         const narrow = useNarrow();
 
@@ -6708,6 +7062,16 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         const [rewriteAt, setRewriteAt] = React.useState(0);
         const [toast, setToast] = React.useState('');
         const [undo, setUndo] = React.useState(null);
+        const [writeGuard, setWriteGuard] = React.useState(null);
+        const [writeBusy, setWriteBusy] = React.useState(false);
+        const undoRef = React.useRef(null);
+        const writeGuardRef = React.useRef(null);
+        const writeLockRef = React.useRef(false);
+        const revertLockRef = React.useRef(false);
+        const inputBaselinesRef = React.useRef(new Map());
+        const writeCancelRef = React.useRef(null);
+        undoRef.current = undo;
+        writeGuardRef.current = writeGuard;
         const [stale, setStale] = React.useState(false);
         const [rewriteStale, setRewriteStale] = React.useState(false);
         const [tag, setTag] = React.useState('all');
@@ -7431,6 +7795,25 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           return () => clearTimeout(timer);
         }, [rewriteCancel]);
 
+        // E04：full 结果成为当前可写回候选时记录输入基线；无 full 时不动作。
+        React.useEffect(() => {
+          if (!full) return;
+          recordInputBaseline('full', typeof full.id === 'string' ? full.id : '');
+        }, [full]);
+
+        // E04：写回确认层打开/刷新时默认聚焦取消按钮（Esc 取消、Tab 可达、Enter 不自动确认）。
+        React.useEffect(() => {
+          if (!writeGuard) return;
+          const el = writeCancelRef.current;
+          if (el && typeof el.focus === 'function') {
+            try {
+              el.focus();
+            } catch {
+              // 测试环境无布局实现时忽略
+            }
+          }
+        }, [writeGuard]);
+
         function clearVersionUndo() {
           if (versionUndoTimer.current) {
             clearTimeout(versionUndoTimer.current);
@@ -7584,6 +7967,8 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
             }
             if (!payload || payload.ok === false) throw new Error((payload && payload.error) || t('failed'));
             setNotice(payload);
+            recordInputBaseline('notice', typeof payload.id === 'string' ? payload.id : '');
+            writeLockRef.current = false;
             setNoticeAt(Date.now());
             loadResults();
             noticeBasisRef.current = {
@@ -7601,6 +7986,9 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
 
         function openPanel(nextTab) {
           const target = nextTab || 'notice';
+          clearInputBaselines();
+          cancelWriteGuard();
+          writeLockRef.current = false;
           // 输入框仍是上一轮写入的结果时，保留撤销；否则清掉已经失配的旧快照。
           const stillApplied = Boolean(undo && undo.value === draft);
           setUndo(stillApplied ? undo : null);
@@ -7662,6 +8050,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           setStreamCancel(null);
           setStreamText('');
           streamTextRef.current = '';
+          cancelWriteGuard();
           setLeaveGuard(null);
           setRestoreCandidate(null);
           const trigger = dockRef.current && dockRef.current.querySelector('.pe-dock-main');
@@ -7772,6 +8161,11 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           setRewrite(snapshot.rewrite);
           setRewriteText(snapshot.rewriteText);
           setRewriteAt(snapshot.rewriteAt);
+          recordInputBaseline(
+            'history',
+            snapshot.rewrite && typeof snapshot.rewrite.id === 'string' ? snapshot.rewrite.id : '',
+          );
+          writeLockRef.current = false;
           setEdited(snapshot.edited);
           setRestoredAt(snapshot.restoredAt);
           setRestoredKind(snapshot.restoredKind || '');
@@ -7799,33 +8193,154 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           }
         }
 
-        /**
-         * 统一入口：写入聊天框。
-         * 撤销保存的是「本轮第一次写入前的原文」，不是上一段结果：
-         * 先写约束、再写扩写时，一次撤销应回到原始输入，而不是回到约束稿。
-         * 入口保持到撤销、抽屉重开或输入框被手动改写，不再用倒计时抢走后悔机会。
-         */
-        function applyText(value, recordId) {
-          if (typeof value !== 'string' || value.length === 0) {
-            setError(t('failed'));
-            return;
+        /** E04：读取最新输入快照并规范化；任何缺失字段不猜测。 */
+        function readCurrentInputSnapshot() {
+          const raw = latestRawInputRef.current;
+          let snapshot;
+          if (raw && typeof raw === 'object') {
+            snapshot = normalizeClientInputSnapshot(raw);
+          } else {
+            const fallbackDraft = typeof latestDraftRef.current === 'string' ? latestDraftRef.current : '';
+            snapshot = {
+              draft: fallbackDraft,
+              draftVersionId: null,
+              draftHash: clientContentHash(fallbackDraft),
+              selection: null,
+              selectionVerified: false,
+            };
           }
+          if (!snapshot.draftVersionId && latestInputVersionTokenRef.current) {
+            snapshot.draftVersionId = latestInputVersionTokenRef.current;
+          }
+          if (!snapshot.selectionVerified) {
+            const parsed = parseClientInputSelectionToken(latestInputSelectionTokenRef.current);
+            if (
+              parsed.selectionVerified &&
+              parsed.selection &&
+              parsed.selection.start >= 0 &&
+              parsed.selection.end >= parsed.selection.start &&
+              parsed.selection.end <= snapshot.draft.length
+            ) {
+              snapshot.selection = { ...parsed.selection };
+              snapshot.selectionVerified = true;
+            }
+          }
+          return snapshot;
+        }
+
+        /** E04：候选成为当前可写回对象时，只在内存记录输入快照基线。 */
+        function recordInputBaseline(kind, recordId) {
+          const raw = latestRawInputRef.current;
+          if (!raw || typeof raw !== 'object') return;
+          const normalizedKind = kind === 'history' ? 'rewrite' : kind;
+          const rid = typeof recordId === 'string' && recordId.length > 0 ? recordId : '';
+          const baseline = createClientInputBaseline(kind, rid, readCurrentInputSnapshot());
+          inputBaselinesRef.current.set(`${normalizedKind}:${rid}`, baseline);
+          if (rid) inputBaselinesRef.current.set(`record:${rid}`, baseline);
+        }
+
+        function findInputBaseline(kind, recordId) {
+          const normalizedKind = kind === 'history' ? 'rewrite' : kind;
+          const rid = typeof recordId === 'string' ? recordId : recordId != null ? String(recordId) : '';
+          const map = inputBaselinesRef.current;
+          const exact = map.get(`${normalizedKind}:${rid}`);
+          if (exact) return exact;
+          if (rid) {
+            const byRecord = map.get(`record:${rid}`);
+            if (byRecord) return byRecord;
+          }
+          return null;
+        }
+
+        function clearInputBaselines() {
+          inputBaselinesRef.current.clear();
+        }
+
+        function writeGuardReasonLabel(reason) {
+          const keyOf = {
+            baseline_missing: 'writeGuardReasonBaselineMissing',
+            draft_changed: 'writeGuardReasonDraftChanged',
+            version_changed: 'writeGuardReasonVersionChanged',
+            selection_changed: 'writeGuardReasonSelectionChanged',
+            selection_unavailable: 'writeGuardReasonSelectionUnavailable',
+            snapshot_changed: 'writeGuardReasonSnapshotChanged',
+            match: 'writeGuardReasonMatch',
+          };
+          return t(keyOf[reason] || 'writeGuardReasonSnapshotChanged');
+        }
+
+        function formatWriteGuardSelection(selection, verified) {
+          if (!verified || !selection || !Number.isSafeInteger(selection.start) || !Number.isSafeInteger(selection.end)) {
+            return t('writeGuardUnavailable');
+          }
+          return `[${selection.start}, ${selection.end}]`;
+        }
+
+        function openWriteGuard(value, recordId, candidateKind, baseline, currentSnapshot, reason, message) {
+          const next = {
+            value,
+            recordId: typeof recordId === 'string' ? recordId : '',
+            candidateKind,
+            reason: reason || 'snapshot_changed',
+            baseline: baseline
+              ? {
+                  ...baseline,
+                  baseSelection: baseline.baseSelection ? { ...baseline.baseSelection } : null,
+                }
+              : null,
+            shownSnapshot: {
+              ...currentSnapshot,
+              selection: currentSnapshot.selection ? { ...currentSnapshot.selection } : null,
+            },
+            message: typeof message === 'string' ? message : '',
+          };
+          writeGuardRef.current = next;
+          setWriteGuard(next);
+        }
+
+        function cancelWriteGuard() {
+          if (!writeGuardRef.current) return;
+          writeGuardRef.current = null;
+          setWriteGuard(null);
+          setWriteBusy(false);
+        }
+
+        /**
+         * 统一写入提交：仅由门禁命中或确认层二次复核一致后调用；只 setDraft(value) 一次。
+         * 撤销保存的是「本轮第一次写入前的原文」，不是上一段结果。
+         */
+        function commitWrite(value, recordId, currentSnapshot) {
           if (!inputActions || typeof inputActions.setDraft !== 'function') {
             setError(t('applyFailed'));
-            return;
+            return false;
           }
-          const previous = undo && undo.value === draft ? undo.text : draft;
-          inputActions.setDraft(value);
-          const appliedRecordId =
-            typeof recordId === 'string' && recordId.length > 0
-              ? recordId
-              : undo && typeof undo.recordId === 'string'
-                ? undo.recordId
-                : '';
-          setUndo({ text: previous, value, recordId: appliedRecordId });
+          const nextUndo = buildClientUndoSnapshot(
+            value,
+            recordId,
+            currentSnapshot,
+            undoRef.current,
+            activeConstraintLedgerRef.current,
+            draftVersionRef.current,
+          );
+          try {
+            inputActions.setDraft(value);
+          } catch (cause) {
+            setError(t('applyFailed'));
+            return false;
+          }
+          // D05：写回使旧在途请求失效并推进/公告草稿版本。
+          invalidateRewriteForDraftChange(value);
+          // D04：写回改变草稿，活动台账失效并清空（仅内存，不写 localStorage）。
+          activeConstraintLedgerRef.current = null;
+          setConstraintLedgerState(null);
+          setPendingConflict(null);
+          undoRef.current = nextUndo;
+          setUndo(nextUndo);
           setApplied(true);   // 替换成功后 primary 立即消失，避免重复点击
           flash(t('applied'));
+          const appliedRecordId = nextUndo.recordId || '';
           if (appliedRecordId.length > 0 && !windowTraceRef.current) {
+            if (persistenceAllowedRef.current === false) return true;
             fetch(
               `${API}/results/${encodeURIComponent(appliedRecordId)}/applied?viewerSessionId=${encodeURIComponent(WINDOW_SESSION_ID)}`,
               {
@@ -7847,6 +8362,85 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
               })
               .catch(() => {});
           }
+          return true;
+        }
+
+        /** A-89：确认点击时必须再次采集输入快照并与 shownSnapshot 逐项核对。 */
+        function confirmWriteGuard() {
+          const guard = writeGuardRef.current;
+          if (!guard || writeLockRef.current) return;
+          const current = readCurrentInputSnapshot();
+          if (!clientInputSnapshotsEqual(current, guard.shownSnapshot)) {
+            const decision = compareClientInputToBaseline(guard.baseline, current);
+            const next = {
+              ...guard,
+              reason: decision.direct ? 'snapshot_changed' : decision.reason,
+              shownSnapshot: {
+                ...current,
+                selection: current.selection ? { ...current.selection } : null,
+              },
+              message: t('writeGuardChanged'),
+            };
+            writeGuardRef.current = next;
+            setWriteGuard(next);
+            return;
+          }
+          writeLockRef.current = true;
+          setWriteBusy(true);
+          let ok = false;
+          try {
+            ok = commitWrite(guard.value, guard.recordId, current);
+          } catch {
+            setError(t('applyFailed'));
+            ok = false;
+          }
+          if (ok) {
+            writeGuardRef.current = null;
+            setWriteGuard(null);
+            setWriteBusy(false);
+          } else {
+            setWriteBusy(false);
+            writeLockRef.current = false;
+          }
+        }
+
+        /**
+         * 统一入口：写入聊天框。所有写回入口统一走门禁。
+         * 基线/当前快照完整一致（版本、hash、文本、选区）才可直接 setDraft；
+         * 任一不一致/缺失都先打开确认层，确认前不 setDraft。
+         */
+        function applyText(value, recordId, candidateKind) {
+          if (typeof value !== 'string' || value.length === 0) {
+            setError(t('failed'));
+            return;
+          }
+          if (!inputActions || typeof inputActions.setDraft !== 'function') {
+            setError(t('applyFailed'));
+            return;
+          }
+          if (writeLockRef.current) return;
+          const kind = candidateKind || (tab === 'full' ? 'rewrite' : 'notice');
+          const baseline = findInputBaseline(kind, recordId);
+          const current = readCurrentInputSnapshot();
+          const decision = compareClientInputToBaseline(baseline, current);
+          if (!decision.direct) {
+            openWriteGuard(value, recordId, kind, baseline, current, decision.reason, '');
+            return;
+          }
+          writeLockRef.current = true;
+          let ok = false;
+          try {
+            ok = commitWrite(value, recordId, current);
+          } catch {
+            setError(t('applyFailed'));
+            ok = false;
+          }
+          if (ok) {
+            writeGuardRef.current = null;
+            setWriteGuard(null);
+          } else {
+            writeLockRef.current = false;
+          }
         }
 
         function applyFull() {
@@ -7854,7 +8448,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
             setError(t('failed'));
             return;
           }
-          applyText(full.enhancedText);
+          applyText(full.enhancedText, typeof full.id === 'string' ? full.id : '', 'full');
         }
 
         /** 第二段：显式扩写；基线必须是第一段的 composedText */
@@ -8309,6 +8903,8 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
 
             setRewriteAt(Date.now());
             setRewriteText(typeof payload.text === 'string' ? payload.text : '');
+            recordInputBaseline('rewrite', typeof payload.id === 'string' ? payload.id : '');
+            writeLockRef.current = false;
             // C07：>16KiB 不截断、不保存，保留本次生成文本并明确提示
             if (payload && (payload.persistError === 'result_too_large' || payload.code === 'result_too_large')) {
               setRewriteError(t('resultTooLargeUnsaved'));
@@ -9246,6 +9842,10 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         function onDrawerKey(event) {
           if (event.key === 'Escape') {
             event.stopPropagation();
+            if (writeGuardRef.current) {
+              cancelWriteGuard();
+              return;
+            }
             if (restoreCandidate) {
               cancelRestore();
               return;
@@ -9437,6 +10037,8 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
               activeConstraintLedgerRef.current = null;
               setConstraintLedgerState(null);
               setPendingConflict(null);
+              clearInputBaselines();
+              cancelWriteGuard();
             }
             if (merged.ok === true && merged.partial !== true) {
               setVersions([]);
@@ -9523,6 +10125,8 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           setRestoredAt(at);
           setRestoredKind(origin);
           setRewriteText(item.text);
+          recordInputBaseline('history', typeof item.id === 'string' ? item.id : '');
+          writeLockRef.current = false;
           setRefineSource(typeof item.sourceText === 'string' ? item.sourceText : '');
           setRefineDraft('');
           setRewriteDraft('');
@@ -10268,35 +10872,77 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         }
 
         function revert() {
-          if (!undo || !inputActions || typeof inputActions.setDraft !== 'function') return;
-          const recordId = typeof undo.recordId === 'string' ? undo.recordId : '';
-          inputActions.setDraft(undo.text);
-          setUndo(null);
-          setApplied(false);
-          flash(t('undo'));
-          if (recordId.length > 0 && !windowTraceRef.current) {
-            // 撤销不只改本地按钮：把结果记录同步回“未写入”，否则记录页会继续显示旧徽标；trace 窗口不发写标记请求。
-            fetch(
-              `${API}/results/${encodeURIComponent(recordId)}/applied?viewerSessionId=${encodeURIComponent(WINDOW_SESSION_ID)}`,
-              {
-                method: 'POST',
-                headers: { 'content-type': 'application/json' },
-                body: JSON.stringify({ applied: false }),
-              },
-            )
-              .then((response) => response.json())
-              .then((payload) => {
-                if (payload && payload.ok) {
-                  setResults((items) =>
-                    items.map((item) => (item.id === recordId ? { ...item, applied: false } : item)),
-                  );
-                  setResultDetail((item) => (item && item.id === recordId ? { ...item, applied: false } : item));
-                }
-              })
-              .catch((cause) => {
-                // 撤销已经本地完成；网络失败只影响记录页徽标，不能让撤销回滚或卡住。
-                console.warn('[prompt-enhancer] 撤销写入同步失败', cause);
-              });
+          const snapshot = undoRef.current;
+          if (!snapshot || !inputActions || typeof inputActions.setDraft !== 'function') return;
+          if (revertLockRef.current) return;
+          const current = readCurrentInputSnapshot();
+          if (current.draft !== snapshot.value) {
+            // 撤销前手改/替换：拒绝覆盖当前输入，清理失效 undo；不改版本/ledger、不发请求。
+            undoRef.current = null;
+            setUndo(null);
+            setApplied(false);
+            flash(t('undoUnavailable'));
+            return;
+          }
+          revertLockRef.current = true;
+          try {
+            const recordId = typeof snapshot.recordId === 'string' ? snapshot.recordId : '';
+            inputActions.setDraft(snapshot.text);
+            let selectionRestored = false;
+            if (
+              snapshot.selectionVerified === true &&
+              snapshot.previousSelection &&
+              typeof inputActions.setSelection === 'function'
+            ) {
+              try {
+                inputActions.setSelection({
+                  start: snapshot.previousSelection.start,
+                  end: snapshot.previousSelection.end,
+                });
+                selectionRestored = true;
+              } catch {
+                selectionRestored = false;
+              }
+            }
+            // D05：撤销使旧在途请求失效并推进/公告草稿版本。
+            invalidateRewriteForDraftChange(snapshot.text);
+            // D04：恢复写回前保存的台账内存快照（若写回时清空过）；仅本地内存。
+            const restoredLedger = cloneConstraintLedgerSafe(snapshot.previousLedgerSnapshot);
+            activeConstraintLedgerRef.current = restoredLedger;
+            setConstraintLedgerState(restoredLedger ? cloneConstraintLedgerSafe(restoredLedger) : null);
+            setPendingConflict(null);
+            undoRef.current = null;
+            setUndo(null);
+            setApplied(false);
+            flash(selectionRestored ? t('undo') : `${t('undo')} · ${t('selectionNotRestored')}`);
+            writeLockRef.current = false;
+            if (recordId.length > 0 && !windowTraceRef.current) {
+              if (persistenceAllowedRef.current === false) return;
+              // 撤销不只改本地按钮：把结果记录同步回“未写入”，否则记录页会继续显示旧徽标；trace 窗口不发写标记请求。
+              fetch(
+                `${API}/results/${encodeURIComponent(recordId)}/applied?viewerSessionId=${encodeURIComponent(WINDOW_SESSION_ID)}`,
+                {
+                  method: 'POST',
+                  headers: { 'content-type': 'application/json' },
+                  body: JSON.stringify({ applied: false }),
+                },
+              )
+                .then((response) => response.json())
+                .then((payload) => {
+                  if (payload && payload.ok) {
+                    setResults((items) =>
+                      items.map((item) => (item.id === recordId ? { ...item, applied: false } : item)),
+                    );
+                    setResultDetail((item) => (item && item.id === recordId ? { ...item, applied: false } : item));
+                  }
+                })
+                .catch((cause) => {
+                  // 撤销已经本地完成；网络失败只影响记录页徽标，不能让撤销回滚或卡住。
+                  console.warn('[prompt-enhancer] 撤销写入同步失败', cause);
+                });
+            }
+          } finally {
+            revertLockRef.current = false;
           }
         }
 
@@ -10344,6 +10990,9 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           setNotice(null);
           setFull(null);
           setRewrite(null);
+          clearInputBaselines();
+          cancelWriteGuard();
+          writeLockRef.current = false;
           noticeBasisRef.current = { source: '', composed: '' };
           rewriteBaseRef.current = '';
           setStale(false);
@@ -13986,9 +14635,9 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           !(stageTwoPending && !stageTwoDelivery.canAutoAdopt) &&
           ((stageOnePending && !stale) || (stageTwoPending && !rewriteStale));
         const applyAction = stageOnePending
-          ? () => applyText(notice.composedText, notice.id)
+          ? () => applyText(notice.composedText, notice.id, 'notice')
           : stageTwoPending
-            ? () => applyText(resolveRewriteText(), rewrite.id)
+            ? () => applyText(resolveRewriteText(), rewrite.id, 'rewrite')
             : null;
         const copyAction = stageOnePending
           ? () => copy(notice.composedText, t('copied'))
@@ -14198,6 +14847,182 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
             ),
           ];
         }
+        const writeGuardBaseline = writeGuard ? writeGuard.baseline : null;
+        const writeGuardShown = writeGuard ? writeGuard.shownSnapshot : null;
+        const writeGuardUnavailable = t('writeGuardUnavailable');
+        const writeCompareRow = (key, label, value, attr, wide) =>
+          h(
+            'div',
+            { className: `pe-write-compare-row${wide ? ' is-wide' : ''}`, key },
+            h('span', { className: 'pe-write-compare-label' }, label),
+            h('pre', { className: 'pe-write-compare-value', [attr]: 'true' }, value),
+          );
+        const writeGuardNode = writeGuard
+          ? h(
+              'div',
+              {
+                className: 'pe-writeguard',
+                key: 'write-guard',
+                role: 'group',
+                'aria-label': t('writeGuardTitle'),
+                'aria-busy': writeBusy ? 'true' : 'false',
+                'data-pe-write-guard': 'true',
+                'data-pe-write-guard-reason': writeGuard.reason,
+                onKeyDown: (event) => {
+                  if (event.key === 'Escape') {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    cancelWriteGuard();
+                  }
+                },
+              },
+              h(
+                'div',
+                { className: 'pe-writeguard-head' },
+                h('span', null, t('writeGuardTitle')),
+                h(
+                  'span',
+                  { className: 'pe-writeguard-reason', 'data-pe-write-guard-reason-label': 'true' },
+                  `${t('writeGuardReasonLabel')}：${writeGuardReasonLabel(writeGuard.reason)}`,
+                ),
+              ),
+              writeGuard.message
+                ? h(
+                    'div',
+                    {
+                      className: 'pe-writeguard-message',
+                      'data-pe-write-guard-message': 'true',
+                      role: 'alert',
+                      'aria-live': 'assertive',
+                    },
+                    writeGuard.message,
+                  )
+                : null,
+              h(
+                'div',
+                { className: 'pe-write-compare', 'data-pe-write-compare': 'true' },
+                writeCompareRow(
+                  'target',
+                  t('writeGuardTarget'),
+                  writeGuard.value,
+                  'data-pe-write-compare-target',
+                  true,
+                ),
+                writeCompareRow(
+                  'base-draft',
+                  t('writeGuardBaseDraft'),
+                  writeGuardBaseline && typeof writeGuardBaseline.baseDraftText === 'string'
+                    ? writeGuardBaseline.baseDraftText
+                    : writeGuardUnavailable,
+                  'data-pe-write-compare-base-draft',
+                  true,
+                ),
+                writeCompareRow(
+                  'current-draft',
+                  t('writeGuardCurrentDraft'),
+                  writeGuardShown && typeof writeGuardShown.draft === 'string'
+                    ? writeGuardShown.draft
+                    : writeGuardUnavailable,
+                  'data-pe-write-compare-current-draft',
+                  true,
+                ),
+                writeCompareRow(
+                  'base-selection',
+                  t('writeGuardBaseSelection'),
+                  formatWriteGuardSelection(
+                    writeGuardBaseline && writeGuardBaseline.baseSelection,
+                    writeGuardBaseline && writeGuardBaseline.selectionVerified,
+                  ),
+                  'data-pe-write-compare-base-selection',
+                  false,
+                ),
+                writeCompareRow(
+                  'current-selection',
+                  t('writeGuardCurrentSelection'),
+                  formatWriteGuardSelection(
+                    writeGuardShown && writeGuardShown.selection,
+                    writeGuardShown && writeGuardShown.selectionVerified,
+                  ),
+                  'data-pe-write-compare-current-selection',
+                  false,
+                ),
+                writeCompareRow(
+                  'base-version',
+                  t('writeGuardBaseVersion'),
+                  writeGuardBaseline && writeGuardBaseline.baseDraftVersionId
+                    ? writeGuardBaseline.baseDraftVersionId
+                    : writeGuardUnavailable,
+                  'data-pe-write-compare-base-version',
+                  false,
+                ),
+                writeCompareRow(
+                  'current-version',
+                  t('writeGuardCurrentVersion'),
+                  writeGuardShown && writeGuardShown.draftVersionId
+                    ? writeGuardShown.draftVersionId
+                    : writeGuardUnavailable,
+                  'data-pe-write-compare-current-version',
+                  false,
+                ),
+                writeCompareRow(
+                  'base-hash',
+                  t('writeGuardBaseHash'),
+                  writeGuardBaseline && writeGuardBaseline.baseDraftHash
+                    ? writeGuardBaseline.baseDraftHash
+                    : writeGuardUnavailable,
+                  'data-pe-write-compare-base-hash',
+                  false,
+                ),
+                writeCompareRow(
+                  'current-hash',
+                  t('writeGuardCurrentHash'),
+                  writeGuardShown && writeGuardShown.draftHash
+                    ? writeGuardShown.draftHash
+                    : writeGuardUnavailable,
+                  'data-pe-write-compare-current-hash',
+                  false,
+                ),
+              ),
+              h(
+                'div',
+                { className: 'pe-writeguard-acts' },
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'pe-btn pe-btn-ghost pe-btn-xs',
+                    ref: writeCancelRef,
+                    autoFocus: true,
+                    'data-pe-action': 'write-cancel',
+                    onClick: cancelWriteGuard,
+                  },
+                  t('writeGuardCancel'),
+                ),
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'pe-btn pe-btn-primary pe-btn-xs',
+                    'data-pe-action': 'write-confirm',
+                    disabled: writeBusy,
+                    onClick: confirmWriteGuard,
+                    onKeyDown: (event) => {
+                      if (event.key === 'Enter') {
+                        event.preventDefault();
+                        event.stopPropagation();
+                      } else if (event.key === 'Escape') {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        cancelWriteGuard();
+                      }
+                    },
+                  },
+                  t('writeGuardConfirm'),
+                ),
+              ),
+            )
+          : null;
+
         const guardbar =
           guardKind === ''
             ? null
@@ -14459,6 +15284,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           ),
           detailFoot,
           errorShelf,
+          writeGuardNode,
           guardbar,
           foot,
           // 常驻 live region：结果/跳过原因变化时朗读，不打断当前操作
@@ -14580,6 +15406,18 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         normalizeClientDelta,
         applyClientDeltaStaleness,
         deltaStatusView,
+        normalizeClientDraftVersionId,
+        normalizeClientInputSelection,
+        normalizeClientInputSnapshot,
+        selectClientInputDraft,
+        selectClientInputVersionToken,
+        selectClientInputSelectionToken,
+        parseClientInputSelectionToken,
+        sameClientInputSelection,
+        clientInputSnapshotsEqual,
+        compareClientInputToBaseline,
+        createClientInputBaseline,
+        buildClientUndoSnapshot,
       },
       apply(ctx) {
         ctx.effect(() => {
