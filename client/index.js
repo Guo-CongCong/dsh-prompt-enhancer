@@ -668,6 +668,17 @@ window.__ModuleLoader__.load({
       writeGuardChanged: '输入已变化，请重新确认',
       selectionNotRestored: '选区未恢复',
       undoUnavailable: '输入已变化，撤销已失效',
+      liveGenerating: '开始生成',
+      liveGenerated: '生成完成',
+      liveGenerateFailed: '生成失败',
+      liveGenerateCancelled: '已取消生成',
+      liveConfirmOpened: '写回确认已打开',
+      liveConfirmRefreshed: '输入已变化，请重新确认',
+      liveWriteDone: '已写入聊天框',
+      liveUndoDone: '已撤销写入',
+      liveCopied: '复制成功',
+      moveModelUp: '上移模型',
+      moveModelDown: '下移模型',
       editResult: '编辑结果',
       saveEdit: '保存',
       cancelEdit: '取消',
@@ -1306,6 +1317,17 @@ window.__ModuleLoader__.load({
       writeGuardChanged: 'Input changed; please confirm again',
       selectionNotRestored: 'selection not restored',
       undoUnavailable: 'Input changed; undo is no longer valid',
+      liveGenerating: 'Generation started',
+      liveGenerated: 'Generation complete',
+      liveGenerateFailed: 'Generation failed',
+      liveGenerateCancelled: 'Generation cancelled',
+      liveConfirmOpened: 'Write confirmation opened',
+      liveConfirmRefreshed: 'Input changed; please confirm again',
+      liveWriteDone: 'Written to chat box',
+      liveUndoDone: 'Write reverted',
+      liveCopied: 'Copied',
+      moveModelUp: 'Move model up',
+      moveModelDown: 'Move model down',
       editResult: 'Edit result',
       saveEdit: 'Save',
       cancelEdit: 'Cancel',
@@ -2623,8 +2645,11 @@ color: var(--pe-warn-text)
 .pe-foot-acts {
 display: flex;
 align-items: center;
+flex-wrap: wrap;
 gap: var(--pe-space-2);
-flex: none
+flex: none;
+min-width: 0;
+max-width: 100%
 }
 
 .pe-kv-key {
@@ -3072,9 +3097,11 @@ z-index: 3;
 flex: none;
 display: flex;
 align-items: center;
+flex-wrap: wrap;
+min-width: 0;
 border-bottom: 1px solid var(--pe-border-1);
 background: var(--pe-surface-0);
-height: 44px;
+min-height: 44px;
 padding: 0 var(--pe-space-3) 0 var(--pe-space-4);
 gap: var(--pe-space-2);
 border-bottom-color: var(--pe-border-1)
@@ -3198,7 +3225,8 @@ letter-spacing: 0.01em
 .pe-textarea:focus-visible {
 border-color: var(--pe-accent);
 box-shadow: 0 0 0 3px var(--pe-accent-weak);
-outline: none
+outline: var(--pe-focus-ring-width) solid var(--pe-focus-ring);
+outline-offset: var(--pe-focus-ring-offset)
 }
 
 .pe-controls {
@@ -4332,7 +4360,8 @@ font-size: var(--pe-font-nano)
 
 .pe-q-input:focus-visible {
 border-color: var(--pe-accent);
-outline: none
+outline: var(--pe-focus-ring-width) solid var(--pe-focus-ring);
+outline-offset: var(--pe-focus-ring-offset)
 }
 
 .pe-q-fill {
@@ -4387,7 +4416,8 @@ padding-top: var(--pe-space-1)
 .pe-edit-area:focus-visible {
 border-color: var(--pe-accent);
 box-shadow: 0 0 0 3px var(--pe-accent-weak);
-outline: none
+outline: var(--pe-focus-ring-width) solid var(--pe-focus-ring);
+outline-offset: var(--pe-focus-ring-offset)
 }
 
 .pe-toast {
@@ -4450,10 +4480,11 @@ font-weight: var(--pe-fw-strong)
 flex: none;
 display: flex;
 align-items: center;
+flex-wrap: wrap;
 gap: var(--pe-space-3);
 background: var(--pe-surface-1);
 min-width: 0;
-height: 32px;
+min-height: 32px;
 padding: 0 var(--pe-space-4) var(--pe-space-2)
 }
 
@@ -4480,6 +4511,8 @@ z-index: 3;
 flex: none;
 display: flex;
 align-items: center;
+flex-wrap: wrap;
+min-width: 0;
 border-top: 1px solid var(--pe-border-1);
 background: var(--pe-surface-0);
 gap: var(--pe-space-2);
@@ -4905,7 +4938,11 @@ z-index: 9001;
 display: flex;
 flex-direction: column;
 width: var(--pe-drawer-default);
+max-width: 100vw;
 max-width: 100%;
+box-sizing: border-box;
+min-width: 0;
+overflow-x: hidden;
 background: var(--pe-surface-1);
 color: var(--pe-text-1);
 font-family: inherit;
@@ -4917,7 +4954,13 @@ box-shadow: var(--pe-shadow-3)
 }
 
 .pe-overlay {
-display: block
+display: block;
+max-width: 100vw;
+box-sizing: border-box
+}
+
+.pe-body > * {
+min-width: 0
 }
 
 .pe-result {
@@ -4932,6 +4975,7 @@ border-radius: 8px;
 background: var(--pe-surface-1);
 max-height: 360px;
 overflow-y: auto;
+overflow-x: hidden;
 min-width: 0
 }
 
@@ -5044,7 +5088,11 @@ border: 1px solid var(--pe-border-1);
 border-radius: 8px;
 background: var(--pe-bg-2, var(--pe-surface-2, transparent));
 max-height: 46vh;
-overflow-y: auto
+overflow-y: auto;
+overflow-x: hidden;
+min-width: 0;
+max-width: 100%;
+box-sizing: border-box
 }
 
 .pe-writeguard-head {
@@ -5073,7 +5121,9 @@ display: grid;
 grid-template-columns: repeat(2, minmax(0, 1fr));
 gap: 6px;
 max-height: 28vh;
-overflow-y: auto
+overflow-y: auto;
+overflow-x: hidden;
+min-width: 0
 }
 
 .pe-write-compare-row {
@@ -5103,14 +5153,19 @@ font: inherit;
 font-size: var(--pe-font-sm);
 white-space: pre-wrap;
 word-break: break-word;
+overflow-wrap: anywhere;
 max-height: 9em;
-overflow-y: auto
+overflow-y: auto;
+overflow-x: hidden;
+min-width: 0
 }
 
 .pe-writeguard-acts {
 display: flex;
+flex-wrap: wrap;
 justify-content: flex-end;
-gap: 6px
+gap: 6px;
+min-width: 0
 }
 
 .pe-taskbook,
@@ -5200,6 +5255,7 @@ overflow-wrap: anywhere
 .pe-meandiff-body {
 max-height: 320px;
 overflow-y: auto;
+overflow-x: hidden;
 min-width: 0
 }
 
@@ -5343,7 +5399,22 @@ box-shadow: none
 .pe-q-input:focus-visible {
 outline: var(--pe-focus-ring-width) solid var(--pe-focus-ring);
 outline-offset: var(--pe-focus-ring-offset);
-box-shadow: none
+box-shadow: 0 0 0 3px var(--pe-accent-weak)
+}
+
+@media (forced-colors: active) {
+.pe-root :focus-visible,
+.pe-drawer :focus-visible,
+.pe-body:focus-visible,
+.pe-textarea:focus-visible,
+.pe-input:focus-visible,
+.pe-edit-area:focus-visible,
+.pe-q-input:focus-visible,
+.pe-writeguard :focus-visible {
+outline: 2px solid Highlight !important;
+outline-offset: 2px !important;
+forced-color-adjust: auto
+}
 }
 
 @media (max-width: 520px) {
@@ -5352,6 +5423,8 @@ top: auto;
 left: 0;
 right: 0;
 width: 100% !important;
+max-width: 100vw;
+box-sizing: border-box;
 height: 72dvh;
 border-left: 0;
 border-top: 1px solid var(--pe-border-1);
@@ -5365,6 +5438,146 @@ display: none
 
 .pe-inline .pe-drawer {
 border-radius: var(--pe-radius-container)
+}
+
+.pe-head,
+.pe-head-row2,
+.pe-foot,
+.pe-refine,
+.pe-writeguard-acts,
+.pe-guardbar-acts,
+.pe-controls {
+flex-wrap: wrap;
+height: auto;
+min-width: 0
+}
+
+.pe-foot-note {
+flex: 1 1 100%
+}
+
+.pe-foot-acts {
+flex: 1 1 100%;
+justify-content: flex-end;
+min-width: 0
+}
+
+.pe-foot-acts .pe-btn,
+.pe-guardbar-acts .pe-btn,
+.pe-writeguard-acts .pe-btn {
+flex: 0 1 auto;
+min-width: 0;
+max-width: 100%;
+white-space: normal;
+overflow-wrap: anywhere;
+height: auto;
+min-height: var(--pe-control-md)
+}
+}
+
+@media (max-width: 480px) {
+.pe-drawer {
+max-width: 100vw;
+box-sizing: border-box;
+overflow-x: hidden
+}
+
+.pe-write-compare {
+grid-template-columns: minmax(0, 1fr)
+}
+
+.pe-write-compare-value,
+.pe-taskbook-text,
+.pe-meandiff-original,
+.pe-meandiff-item,
+.pe-meandiff-quote,
+.pe-keyreq-item-main,
+.pe-foot-note {
+overflow-wrap: anywhere;
+word-break: break-word
+}
+}
+
+@media (max-width: 360px) {
+.pe-drawer {
+max-width: 100vw;
+width: 100% !important;
+box-sizing: border-box;
+overflow-x: hidden
+}
+
+.pe-head,
+.pe-head-row2,
+.pe-foot {
+flex-wrap: wrap;
+min-width: 0;
+height: auto
+}
+
+.pe-title,
+.pe-status,
+.pe-subview-name {
+min-width: 0;
+white-space: normal;
+overflow-wrap: anywhere
+}
+
+.pe-foot-acts .pe-btn,
+.pe-writeguard-acts .pe-btn,
+.pe-refine .pe-btn {
+flex: 1 1 auto;
+max-width: 100%;
+white-space: normal;
+overflow-wrap: anywhere
+}
+}
+
+@media (max-width: 320px) {
+.pe-drawer {
+max-width: 100vw;
+box-sizing: border-box;
+overflow-x: hidden;
+min-width: 0
+}
+
+.pe-body {
+padding-left: var(--pe-space-3);
+padding-right: var(--pe-space-3)
+}
+
+.pe-write-compare {
+grid-template-columns: minmax(0, 1fr)
+}
+
+.pe-write-compare-value,
+.pe-taskbook-text,
+.pe-meandiff-original,
+.pe-meandiff-item,
+.pe-meandiff-quote,
+.pe-keyreq-item-main,
+.pe-writeguard-message,
+.pe-foot-note {
+overflow-wrap: anywhere;
+word-break: break-word
+}
+
+.pe-writeguard-acts,
+.pe-guardbar-acts,
+.pe-foot-acts {
+flex-wrap: wrap;
+min-width: 0
+}
+
+.pe-writeguard-acts .pe-btn,
+.pe-guardbar-acts .pe-btn,
+.pe-foot-acts .pe-btn {
+flex: 1 1 auto;
+min-width: 0;
+max-width: 100%;
+white-space: normal;
+overflow-wrap: anywhere;
+height: auto;
+min-height: var(--pe-control-md)
 }
 }
 
@@ -7020,6 +7233,81 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
       return narrow;
     }
 
+    /** E05：焦点/输入法纯辅助；任何宿主环境缺字段时安全退化为无操作。 */
+    function safeActiveElement() {
+      try {
+        if (typeof document !== 'undefined' && document) return document.activeElement || null;
+      } catch {
+        // 宿主不提供 document 时安全跳过
+      }
+      return null;
+    }
+
+    function isDocumentBodyElement(el) {
+      if (!el) return true;
+      try {
+        if (typeof document !== 'undefined' && document && (el === document.body || el === document.documentElement)) return true;
+      } catch {
+        // 忽略比较异常
+      }
+      return false;
+    }
+
+    function isVisibleFocusableElement(el) {
+      if (!el || typeof el !== 'object' || typeof el.focus !== 'function') return false;
+      if (el.isConnected === false) return false;
+      if (el.disabled === true || el.hidden === true) return false;
+      if (el.offsetParent === null) return false;
+      try {
+        if (typeof el.getAttribute === 'function') {
+          if (el.getAttribute('disabled') !== null) return false;
+          if (el.getAttribute('aria-hidden') === 'true') return false;
+        }
+      } catch {
+        // 忽略属性读取异常
+      }
+      return true;
+    }
+
+    function focusElementSafely(el) {
+      if (!el || typeof el.focus !== 'function') return false;
+      try {
+        el.focus();
+        return true;
+      } catch {
+        return false;
+      }
+    }
+
+    function isImeComposingEvent(event) {
+      if (!event) return false;
+      const native = event.nativeEvent;
+      return Boolean(
+        (native && native.isComposing === true) ||
+          event.isComposing === true ||
+          event.keyCode === 229 ||
+          (native && native.keyCode === 229),
+      );
+    }
+
+    function isNodeInsideElement(node, root) {
+      if (!node || !root) return false;
+      if (node === root) return true;
+      try {
+        if (typeof root.contains === 'function' && root.contains(node)) return true;
+      } catch {
+        // 忽略 contains 异常
+      }
+      let cur = node;
+      let depth = 0;
+      while (cur && depth < 60) {
+        if (cur === root) return true;
+        cur = cur.parent || null;
+        depth += 1;
+      }
+      return false;
+    }
+
     function createDock(ctx) {
       const t = ctx.locale.bind(NS);
 
@@ -7061,6 +7349,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         const [noticeAt, setNoticeAt] = React.useState(0);
         const [rewriteAt, setRewriteAt] = React.useState(0);
         const [toast, setToast] = React.useState('');
+        const [liveMessage, setLiveMessage] = React.useState('');
         const [undo, setUndo] = React.useState(null);
         const [writeGuard, setWriteGuard] = React.useState(null);
         const [writeBusy, setWriteBusy] = React.useState(false);
@@ -7070,6 +7359,24 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         const revertLockRef = React.useRef(false);
         const inputBaselinesRef = React.useRef(new Map());
         const writeCancelRef = React.useRef(null);
+        const writeConfirmRef = React.useRef(null);
+        const undoButtonRef = React.useRef(null);
+        const dockMainRef = React.useRef(null);
+        const drawerRef = React.useRef(null);
+        const preOpenFocusRef = React.useRef(null);
+        const lastInternalFocusRef = React.useRef(null);
+        const writeGuardTriggerRef = React.useRef(null);
+        const leaveTriggerRef = React.useRef(null);
+        const restoreTriggerRef = React.useRef(null);
+        const pendingFocusIntentRef = React.useRef('');
+        const openRef = React.useRef(false);
+        const lastLiveRef = React.useRef({ key: '', message: '' });
+        const writeGuardFocusLastRef = React.useRef('');
+        const writeGuardFocusRedirectRef = React.useRef(false);
+        const composingRef = React.useRef(false);
+        const compositionJustEndedRef = React.useRef(false);
+        const compositionEndTimerRef = React.useRef(null);
+        const resultDetailReturnIdRef = React.useRef('');
         undoRef.current = undo;
         writeGuardRef.current = writeGuard;
         const [stale, setStale] = React.useState(false);
@@ -7691,6 +7998,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           () => () => {
             if (toastTimer.current) clearTimeout(toastTimer.current);
             if (versionUndoTimer.current) clearTimeout(versionUndoTimer.current);
+            if (compositionEndTimerRef.current) clearTimeout(compositionEndTimerRef.current);
             if (gripCleanup.current) gripCleanup.current();
             if (sourceResizeCleanup.current) sourceResizeCleanup.current();
           },
@@ -7801,7 +8109,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           recordInputBaseline('full', typeof full.id === 'string' ? full.id : '');
         }, [full]);
 
-        // E04：写回确认层打开/刷新时默认聚焦取消按钮（Esc 取消、Tab 可达、Enter 不自动确认）。
+        // E04/E05：写回确认层打开/刷新时默认聚焦取消按钮（Esc 取消、Tab 不劫持、Enter 不自动确认）。
         React.useEffect(() => {
           if (!writeGuard) return;
           const el = writeCancelRef.current;
@@ -7812,6 +8120,8 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
               // 测试环境无布局实现时忽略
             }
           }
+          writeGuardFocusLastRef.current = 'cancel';
+          rememberInternalFocus(el);
         }, [writeGuard]);
 
         function clearVersionUndo() {
@@ -7842,6 +8152,281 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
             setVersionUndo(null);
           }, 5000);
         }
+
+        /** E05：仅播报离散状态；相同 key+文案不因父级重渲染重复触发。 */
+        function announceLive(key, message) {
+          if (typeof message !== 'string' || message.length === 0) return;
+          const last = lastLiveRef.current;
+          if (last && last.key === key && last.message === message) return;
+          lastLiveRef.current = { key: key || message, message };
+          setLiveMessage(message);
+        }
+
+        function rememberInternalFocus(node) {
+          if (!node || isDocumentBodyElement(node)) return;
+          if (node && typeof node === 'object') lastInternalFocusRef.current = node;
+        }
+
+        function captureTriggerTarget() {
+          const active = safeActiveElement();
+          if (active && !isDocumentBodyElement(active)) return active;
+          return lastInternalFocusRef.current || null;
+        }
+
+        function findDockMainTrigger() {
+          if (dockMainRef.current && typeof dockMainRef.current.focus === 'function') return dockMainRef.current;
+          try {
+            if (dockRef.current && typeof dockRef.current.querySelector === 'function') {
+              const found = dockRef.current.querySelector('.pe-dock-main');
+              if (found) return found;
+            }
+            if (typeof document !== 'undefined' && document && typeof document.querySelector === 'function') {
+              return document.querySelector('.pe-dock-main') || null;
+            }
+          } catch {
+            // 忽略查询异常
+          }
+          return null;
+        }
+
+        function findFocusableInDrawer(selector) {
+          const drawer = drawerRef.current;
+          if (!drawer || typeof drawer.querySelector !== 'function') return null;
+          try {
+            const node = selector ? drawer.querySelector(selector) : null;
+            if (node && isVisibleFocusableElement(node)) return node;
+          } catch {
+            // 忽略选择器异常
+          }
+          return null;
+        }
+
+        function focusBodyOrNextVisible() {
+          const body = bodyRef.current;
+          if (body && isVisibleFocusableElement(body)) {
+            focusElementSafely(body);
+            lastInternalFocusRef.current = body;
+            return true;
+          }
+          if (drawerRef.current && typeof drawerRef.current.querySelectorAll === 'function') {
+            try {
+              const candidates = Array.from(
+                drawerRef.current.querySelectorAll('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])') || [],
+              );
+              for (const candidate of candidates) {
+                if (isVisibleFocusableElement(candidate)) {
+                  focusElementSafely(candidate);
+                  lastInternalFocusRef.current = candidate;
+                  return true;
+                }
+              }
+            } catch {
+              // 忽略列表查询异常
+            }
+          }
+          return false;
+        }
+
+        function restoreLayerTrigger(el, fallbackPending) {
+          if (el && isVisibleFocusableElement(el)) {
+            focusElementSafely(el);
+            lastInternalFocusRef.current = el;
+            return true;
+          }
+          if (fallbackPending) {
+            pendingFocusIntentRef.current = fallbackPending;
+            return true;
+          }
+          focusBodyOrNextVisible();
+          return false;
+        }
+
+        function restorePanelFocus() {
+          const previous = preOpenFocusRef.current;
+          preOpenFocusRef.current = null;
+          if (previous && !isDocumentBodyElement(previous) && isVisibleFocusableElement(previous)) {
+            if (focusElementSafely(previous)) {
+              lastInternalFocusRef.current = previous;
+              return;
+            }
+          }
+          const trigger = findDockMainTrigger();
+          if (trigger && isVisibleFocusableElement(trigger)) {
+            if (focusElementSafely(trigger)) {
+              lastInternalFocusRef.current = trigger;
+              return;
+            }
+          }
+          const body = bodyRef.current;
+          if (body) focusElementSafely(body);
+        }
+
+        function compositionShortcutBlocked(event) {
+          if (!event) return false;
+          const key = event.key;
+          const composing = composingRef.current === true || isImeComposingEvent(event);
+          const postCompositionEnter = compositionJustEndedRef.current === true && key === 'Enter';
+          if (!composing && !postCompositionEnter) return false;
+          if (typeof event.stopPropagation === 'function') {
+            if (key === 'Escape' || key === 'Enter' || (event.altKey && key === 'ArrowLeft')) {
+              try {
+                event.stopPropagation();
+              } catch {
+                // 忽略事件异常
+              }
+            }
+          }
+          return true;
+        }
+
+        function handleCompositionStart() {
+          composingRef.current = true;
+          compositionJustEndedRef.current = false;
+          if (compositionEndTimerRef.current) {
+            clearTimeout(compositionEndTimerRef.current);
+            compositionEndTimerRef.current = null;
+          }
+        }
+
+        function handleCompositionEnd() {
+          composingRef.current = false;
+          compositionJustEndedRef.current = true;
+          if (compositionEndTimerRef.current) clearTimeout(compositionEndTimerRef.current);
+          compositionEndTimerRef.current = setTimeout(() => {
+            compositionJustEndedRef.current = false;
+            compositionEndTimerRef.current = null;
+          }, 0);
+        }
+
+        function handleDrawerFocus(event) {
+          rememberInternalFocus(event && event.target);
+        }
+
+        /** E05：控件卸载/禁用或窗口失焦后的焦点恢复。 */
+        React.useEffect(() => {
+          openRef.current = open;
+          if (!open) return;
+          const active = safeActiveElement();
+          const last = lastInternalFocusRef.current;
+          const activeInvalid = Boolean(
+            active &&
+              !isDocumentBodyElement(active) &&
+              (active.isConnected === false || active.disabled === true),
+          );
+          const lastInvalid = Boolean(last && (last.isConnected === false || last.disabled === true));
+          const activeMissing = !active || isDocumentBodyElement(active);
+          if (activeInvalid || (lastInvalid && activeMissing)) {
+            focusBodyOrNextVisible();
+          }
+        });
+
+        React.useEffect(() => {
+          const intent = pendingFocusIntentRef.current;
+          if (!intent) return;
+          pendingFocusIntentRef.current = '';
+          if (!open) return;
+          if (intent === 'undo-or-body') {
+            const undoBtn = undoButtonRef.current;
+            if (undoBtn && isVisibleFocusableElement(undoBtn)) {
+              focusElementSafely(undoBtn);
+              lastInternalFocusRef.current = undoBtn;
+              return;
+            }
+          } else if (intent === 'edit-start-or-body') {
+            const editStart = findFocusableInDrawer('[data-pe-action="edit-start"]');
+            if (editStart) {
+              focusElementSafely(editStart);
+              lastInternalFocusRef.current = editStart;
+              return;
+            }
+          } else if (intent === 'clear-results-or-body') {
+            const clearBtn = findFocusableInDrawer('[data-pe-action="clear-results"]');
+            if (clearBtn) {
+              focusElementSafely(clearBtn);
+              lastInternalFocusRef.current = clearBtn;
+              return;
+            }
+          } else if (intent === 'result-detail-or-body') {
+            const returnId = resultDetailReturnIdRef.current;
+            const sel = returnId ? `[data-pe-result-id="${String(returnId).replace(/"/g, '')}"]` : '';
+            const item = sel ? findFocusableInDrawer(sel) : null;
+            if (item) {
+              focusElementSafely(item);
+              lastInternalFocusRef.current = item;
+              return;
+            }
+          }
+          focusBodyOrNextVisible();
+        });
+
+        React.useEffect(() => {
+          if (!open) return undefined;
+          if (typeof window === 'undefined' || !window || typeof window.addEventListener !== 'function') return undefined;
+          const recoverWindowFocus = () => {
+            if (!openRef.current) return;
+            const active = safeActiveElement();
+            if (active && !isDocumentBodyElement(active)) return;
+            const last = lastInternalFocusRef.current;
+            if (last && isVisibleFocusableElement(last)) {
+              if (focusElementSafely(last)) return;
+            }
+            focusBodyOrNextVisible();
+          };
+          window.addEventListener('blur', recoverWindowFocus);
+          window.addEventListener('focus', recoverWindowFocus);
+          return () => {
+            window.removeEventListener('blur', recoverWindowFocus);
+            window.removeEventListener('focus', recoverWindowFocus);
+          };
+        }, [open]);
+
+        React.useEffect(() => {
+          if (!open) return undefined;
+          if (typeof document === 'undefined' || !document || typeof document.addEventListener !== 'function') return undefined;
+          const onFocusIn = (event) => {
+            const target = event && event.target;
+            if (target && isNodeInsideElement(target, drawerRef.current) && !isDocumentBodyElement(target)) {
+              rememberInternalFocus(target);
+            }
+          };
+          document.addEventListener('focusin', onFocusIn, true);
+          return () => document.removeEventListener('focusin', onFocusIn, true);
+        }, [open]);
+
+        React.useEffect(() => {
+          if (!writeGuard) return undefined;
+          if (typeof document === 'undefined' || !document || typeof document.addEventListener !== 'function') return undefined;
+          const onFocusIn = (event) => {
+            if (!writeGuardRef.current) return;
+            const target = event && event.target;
+            const cancelEl = writeCancelRef.current;
+            const confirmEl = writeConfirmRef.current;
+            if (target && target === cancelEl) {
+              writeGuardFocusLastRef.current = 'cancel';
+              return;
+            }
+            if (target && target === confirmEl) {
+              writeGuardFocusLastRef.current = 'confirm';
+              return;
+            }
+            if (writeGuardFocusRedirectRef.current) return;
+            let nextEl;
+            if (writeGuardFocusLastRef.current === 'cancel') nextEl = confirmEl;
+            else if (writeGuardFocusLastRef.current === 'confirm') nextEl = cancelEl;
+            else nextEl = cancelEl;
+            if (!nextEl || typeof nextEl.focus !== 'function') return;
+            writeGuardFocusRedirectRef.current = true;
+            try {
+              nextEl.focus();
+            } catch {
+              // 忽略聚焦异常
+            }
+            writeGuardFocusRedirectRef.current = false;
+            writeGuardFocusLastRef.current = nextEl === confirmEl ? 'confirm' : 'cancel';
+          };
+          document.addEventListener('focusin', onFocusIn, true);
+          return () => document.removeEventListener('focusin', onFocusIn, true);
+        }, [writeGuard]);
 
         /** C07：切换窗口 trace：先取 /state.hostSessionId，再登记 /session/trace；状态仅内存，不写 localStorage。 */
         async function toggleWindowTrace(next) {
@@ -7947,6 +8532,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
             setError(t('empty'));
             return;
           }
+          announceLive('generate-start', t('liveGenerating'));
           setBusy(true);
           setError('');
           setErrorDetailOpen(false);
@@ -7963,6 +8549,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
             // C07：>16KiB 不截断、不保存，给出明确提示
             if (payload && (payload.code === 'result_too_large' || payload.persistError === 'result_too_large' || payload.error === 'result_too_large')) {
               setError(t('resultTooLargeUnsaved'));
+              announceLive('generate-failed', t('liveGenerateFailed'));
               return;
             }
             if (!payload || payload.ok === false) throw new Error((payload && payload.error) || t('failed'));
@@ -7977,8 +8564,10 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
             };
             setStale(false);
             if (rewrite) setRewriteStale(rewriteBaseRef.current !== String(payload.composedText || ''));
+            announceLive('generate-done', t('liveGenerated'));
           } catch (cause) {
             setError(String((cause && cause.message) || cause));
+            announceLive('generate-failed', t('liveGenerateFailed'));
           } finally {
             setBusy(false);
           }
@@ -7986,9 +8575,15 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
 
         function openPanel(nextTab) {
           const target = nextTab || 'notice';
+          preOpenFocusRef.current = safeActiveElement();
+          lastInternalFocusRef.current = null;
+          pendingFocusIntentRef.current = '';
+          lastLiveRef.current = { key: '', message: '' };
+          setLiveMessage('');
           clearInputBaselines();
-          cancelWriteGuard();
+          cancelWriteGuard(true);
           writeLockRef.current = false;
+          openRef.current = true;
           // 输入框仍是上一轮写入的结果时，保留撤销；否则清掉已经失配的旧快照。
           const stillApplied = Boolean(undo && undo.value === draft);
           setUndo(stillApplied ? undo : null);
@@ -8040,9 +8635,13 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           return Boolean(rewrite && editingRewrite && rewriteDraft !== activeRewriteText);
         }
 
-        /** 丢弃编辑态并关闭抽屉；焦点还给 dock 触发器 */
+        /** 丢弃编辑态并关闭抽屉；焦点还给打开前元素或 dock 触发器 */
         function commitClose() {
           setOpen(false);
+          openRef.current = false;
+          lastLiveRef.current = { key: '', message: '' };
+          setLiveMessage('');
+          pendingFocusIntentRef.current = '';
           setMenuOpen(false);
           setEditing(null);
           setEditingRewrite(false);
@@ -8050,11 +8649,12 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           setStreamCancel(null);
           setStreamText('');
           streamTextRef.current = '';
-          cancelWriteGuard();
+          cancelWriteGuard(true);
           setLeaveGuard(null);
           setRestoreCandidate(null);
-          const trigger = dockRef.current && dockRef.current.querySelector('.pe-dock-main');
-          if (trigger) trigger.focus();
+          leaveTriggerRef.current = null;
+          restoreTriggerRef.current = null;
+          restorePanelFocus();
         }
 
         function applyTab(next) {
@@ -8068,6 +8668,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           setEditingRewrite(false);
           setRewriteDraft('');
           setShowOriginal(false);
+          pendingFocusIntentRef.current = 'body';
         }
 
         function applySource(next) {
@@ -8082,6 +8683,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
             performLeave(kind, next);
             return false;
           }
+          leaveTriggerRef.current = captureTriggerTarget();
           setRestoreCandidate(null);
           setLeaveGuard({ kind, next });
           return true;
@@ -8089,6 +8691,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
 
         function performLeave(kind, next) {
           setLeaveGuard(null);
+          leaveTriggerRef.current = null;
           if (kind === 'tab') applyTab(next);
           else if (kind === 'close') commitClose();
           else if (kind === 'source') applySource(next);
@@ -8096,7 +8699,10 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         }
 
         function cancelLeave() {
+          const trigger = leaveTriggerRef.current;
+          leaveTriggerRef.current = null;
           setLeaveGuard(null);
+          restoreLayerTrigger(trigger, 'body');
         }
 
         function confirmLeave() {
@@ -8108,24 +8714,31 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         /** 历史版本/落盘结果先出确认条，确认后才替换当前结果 */
         function requestRestore(item, origin = 'version') {
           if (!item || typeof item.text !== 'string') return;
+          restoreTriggerRef.current = captureTriggerTarget();
           setLeaveGuard(null);
           setRestoreCandidate({ ...item, origin: origin === 'result' ? 'result' : 'version' });
         }
 
         function cancelRestore() {
+          const trigger = restoreTriggerRef.current;
+          restoreTriggerRef.current = null;
           setRestoreCandidate(null);
+          restoreLayerTrigger(trigger, 'body');
         }
 
         function confirmRestore() {
           const item = restoreCandidate;
           if (!item) return;
+          restoreTriggerRef.current = null;
           setRestoreCandidate(null);
           useRewriteVersion(item);
+          pendingFocusIntentRef.current = 'body';
         }
 
         function cancelRewriteEdit() {
           setRewriteDraft('');
           setEditingRewrite(false);
+          pendingFocusIntentRef.current = 'edit-start-or-body';
         }
 
         function saveRewriteEdit() {
@@ -8142,6 +8755,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           setEdited(Boolean(edited || changed));
           setEditingRewrite(false);
           setRewriteDraft('');
+          pendingFocusIntentRef.current = 'edit-start-or-body';
           flash(t('saveEdit'));
         }
 
@@ -8277,6 +8891,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         }
 
         function openWriteGuard(value, recordId, candidateKind, baseline, currentSnapshot, reason, message) {
+          if (!writeGuardRef.current) writeGuardTriggerRef.current = captureTriggerTarget();
           const next = {
             value,
             recordId: typeof recordId === 'string' ? recordId : '',
@@ -8296,13 +8911,22 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           };
           writeGuardRef.current = next;
           setWriteGuard(next);
+          announceLive(`confirm-open:${next.reason}:${next.shownSnapshot.draftHash || ''}`, t('liveConfirmOpened'));
         }
 
         function cancelWriteGuard() {
           if (!writeGuardRef.current) return;
+          const skipRestore = arguments[0] === true;
           writeGuardRef.current = null;
           setWriteGuard(null);
           setWriteBusy(false);
+          if (skipRestore) {
+            writeGuardTriggerRef.current = null;
+          } else {
+            const trigger = writeGuardTriggerRef.current;
+            writeGuardTriggerRef.current = null;
+            restoreLayerTrigger(trigger, 'body');
+          }
         }
 
         /**
@@ -8337,6 +8961,8 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           undoRef.current = nextUndo;
           setUndo(nextUndo);
           setApplied(true);   // 替换成功后 primary 立即消失，避免重复点击
+          pendingFocusIntentRef.current = 'undo-or-body';
+          writeGuardTriggerRef.current = null;
           flash(t('applied'));
           const appliedRecordId = nextUndo.recordId || '';
           if (appliedRecordId.length > 0 && !windowTraceRef.current) {
@@ -8365,8 +8991,10 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           return true;
         }
 
-        /** A-89：确认点击时必须再次采集输入快照并与 shownSnapshot 逐项核对。 */
+        /** A-89：确认点击时必须再次采集输入快照并与 shownSnapshot 逐项核对。A-90：多击 detail>=2 直接忽略。 */
         function confirmWriteGuard() {
+          const clickEvent = arguments.length > 0 ? arguments[0] : undefined;
+          if (Number(clickEvent && clickEvent.detail) >= 2) return;
           const guard = writeGuardRef.current;
           if (!guard || writeLockRef.current) return;
           const current = readCurrentInputSnapshot();
@@ -8383,6 +9011,10 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
             };
             writeGuardRef.current = next;
             setWriteGuard(next);
+            announceLive(
+              `confirm-refresh:${current.draftVersionId || ''}:${current.draftHash}|${current.draft}`,
+              t('liveConfirmRefreshed'),
+            );
             return;
           }
           writeLockRef.current = true;
@@ -8827,6 +9459,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           abortRef.current = controller;
           cancelRequestedRef.current = false;
           const startedAt = Date.now();
+          announceLive('generate-start', t('liveGenerating'));
           setRewriting(true);
           setRewriteCancel(null);
           setStreamCancel(null);
@@ -8944,6 +9577,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
             } else if (windowTraceRef.current || persistenceAllowedRef.current === false) {
               setVersions([]);
             }
+            announceLive('generate-done', t('liveGenerated'));
             return true;
           };
 
@@ -9041,6 +9675,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                 }),
               );
               setRewriteError('');
+              announceLive('generate-failed', t('liveGenerateFailed'));
               return;
             }
             // 主动取消不是错误：保留已出的增量文本，不弹红字；不落盘由 host 保证。
@@ -9065,6 +9700,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                   // 非流式取消或首段前取消：保留上一份完整稿，不伪造半成品草稿。
                   setRewriteCancel({ at: Date.now(), durationMs });
                 }
+                announceLive('generate-cancelled', t('liveGenerateCancelled'));
               }
               return;
             }
@@ -9074,6 +9710,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
             setStreamText('');
             streamTextRef.current = '';
             setRewriteError(message);
+            announceLive('generate-failed', t('liveGenerateFailed'));
           } finally {
             const active = activeRewriteRequestRef.current;
             const isActiveRequest = Boolean(
@@ -9128,6 +9765,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           } catch {
             // 已结束的请求忽略
           }
+          announceLive('generate-cancelled', t('liveGenerateCancelled'));
           // D05：取消后提升本地草稿版本并 best-effort 公告，旧响应即使到达也因三元组不匹配被丢弃。
           const draftVersionId = nextDraftVersionId();
           draftVersionRef.current = draftVersionId;
@@ -9840,6 +10478,8 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
          * 宿主输入框里的 Cmd+Enter 发送因此不会被吃掉。
          */
         function onDrawerKey(event) {
+          // E05：IME 组合期间（含 compositionend 后同一次 Enter）不触发送出/关闭/导航快捷键。
+          if (compositionShortcutBlocked(event)) return;
           if (event.key === 'Escape') {
             event.stopPropagation();
             if (writeGuardRef.current) {
@@ -9856,10 +10496,12 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
             }
             if (menuOpen) {
               setMenuOpen(false);
+              const menuTrigger = menuBtnRef.current;
+              if (menuTrigger && isVisibleFocusableElement(menuTrigger)) focusElementSafely(menuTrigger);
               return;
             }
             if (clearResultsArmed) {
-              setClearResultsArmed(false);
+              cancelClearResultsArmed();
               return;
             }
             if (overlay === 'history' && resultDetail) {
@@ -9927,6 +10569,11 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           setConfirmingId(id);
         }
 
+        function cancelClearResultsArmed() {
+          setClearResultsArmed(false);
+          pendingFocusIntentRef.current = 'clear-results-or-body';
+        }
+
         /** 结果列表只拿摘要；点开时再取全文，避免一次渲染 16KB × 20。 */
         function openResultDetail(item) {
           if (!item || typeof item.id !== 'string') return;
@@ -9936,6 +10583,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
             setResultDetailLoading(false);
             return;
           }
+          resultDetailReturnIdRef.current = item.id;
           setResultDetail(null);
           setResultDetailView('sections');
           setResultDetailLoading(true);
@@ -9954,9 +10602,11 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         }
 
         function closeResultDetail() {
+          const hadDetail = Boolean(resultDetail);
           setResultDetail(null);
           setResultDetailView('sections');
           setResultDetailLoading(false);
+          if (hadDetail) pendingFocusIntentRef.current = 'result-detail-or-body';
         }
 
         function clearResultsNow() {
@@ -11007,6 +11657,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           setLeaveGuard(null);
           setRestoreCandidate(null);
           clearVersionUndo();
+          pendingFocusIntentRef.current = 'body';
           // 历史只回填文本；是否重新生成由用户点按钮决定
         }
 
@@ -11387,7 +12038,10 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                     placeholder: item.default ? `${t('reviewDefaultChip')}：${item.default}` : t('reviewInputPlaceholder'),
                     onChange: (event) =>
                       setAnswerDrafts((prev) => ({ ...prev, [item.id]: event.target.value })),
+                    onCompositionStart: handleCompositionStart,
+                    onCompositionEnd: handleCompositionEnd,
                     onKeyDown: (event) => {
+                      if (compositionShortcutBlocked(event)) return;
                       if (event.key === 'Enter') {
                         event.preventDefault();
                         applyTodo(item, draft.trim() || item.default || '');
@@ -11454,6 +12108,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
             {
               type: 'button',
               className: 'pe-dock-main',
+              ref: dockMainRef,
               'aria-expanded': open ? 'true' : 'false',
               onClick: () => (open ? closePanel() : openPanel('notice')),
             },
@@ -12023,7 +12678,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                           'data-pe-pool-index': String(index),
                           disabled: index === 0,
                           onClick: () => movePoolModel(index, -1),
-                          'aria-label': `上移 ${model}`,
+                          'aria-label': `${t('moveModelUp')} ${model}`,
                         }, '↑'),
                         h('button', {
                           type: 'button',
@@ -12032,7 +12687,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                           'data-pe-pool-index': String(index),
                           disabled: index === poolModels.length - 1,
                           onClick: () => movePoolModel(index, 1),
-                          'aria-label': `下移 ${model}`,
+                          'aria-label': `${t('moveModelDown')} ${model}`,
                         }, '↓'),
                       ),
                     ),
@@ -12980,7 +13635,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                         type: 'button',
                         className: 'pe-btn pe-btn-ghost pe-btn-sm',
                         'data-pe-action': 'clear-results-cancel',
-                        onClick: () => setClearResultsArmed(false),
+                        onClick: cancelClearResultsArmed,
                       },
                       t('cancel'),
                     ),
@@ -13478,6 +14133,11 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                         autoCorrect: 'off',
                         autoCapitalize: 'off',
                         onChange: (event) => onSourceChange(event.target.value),
+                        onCompositionStart: handleCompositionStart,
+                        onCompositionEnd: handleCompositionEnd,
+                        onKeyDown: (event) => {
+                          compositionShortcutBlocked(event);
+                        },
                       }),
                       h(
                         'div',
@@ -14461,6 +15121,11 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                           autoCapitalize: 'off',
                           autoFocus: true,
                           onChange: (event) => setRewriteDraft(event.target.value),
+                          onCompositionStart: handleCompositionStart,
+                          onCompositionEnd: handleCompositionEnd,
+                          onKeyDown: (event) => {
+                            compositionShortcutBlocked(event);
+                          },
                         })
                       : h('div', { className: 'pe-rich' }, ...renderRewriteBody(activeRewriteText)),
                     refineAvailable
@@ -14477,8 +15142,11 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                             'aria-label': t('refineLabel'),
                             disabled: rewriting || !policyAllowed,
                             onChange: (event) => setRefineDraft(event.target.value),
+                            onCompositionStart: handleCompositionStart,
+                            onCompositionEnd: handleCompositionEnd,
                             onKeyDown: (event) => {
-                              if (event.key === 'Enter' && !event.nativeEvent?.isComposing) {
+                              if (event.key === 'Enter') {
+                                if (compositionShortcutBlocked(event)) return;
                                 event.preventDefault();
                                 submitRefine();
                               }
@@ -14760,7 +15428,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                       )
                     : null,
                   undo && viewState !== 'error'
-                    ? h('button', { type: 'button', className: 'pe-btn-ghost', onClick: revert }, t('undo'))
+                    ? h('button', { type: 'button', className: 'pe-btn-ghost', ref: undoButtonRef, onClick: revert }, t('undo'))
                     : null,
                 ),
               );
@@ -15003,6 +15671,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                   {
                     type: 'button',
                     className: 'pe-btn pe-btn-primary pe-btn-xs',
+                    ref: writeConfirmRef,
                     'data-pe-action': 'write-confirm',
                     disabled: writeBusy,
                     onClick: confirmWriteGuard,
@@ -15031,6 +15700,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                 {
                   className: 'pe-guardbar',
                   role: 'alert',
+                  'aria-label': guardTitle,
                   'data-pe-guard': guardKind,
                   'aria-live': 'assertive',
                 },
@@ -15091,11 +15761,16 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           'div',
           {
             className: `pe-drawer${!narrow && width < 460 ? ' is-compact' : ''}${width < 380 ? ' is-narrow' : ''}`,
+            ref: drawerRef,
             role: 'complementary',
             'aria-labelledby': 'pe-drawer-title',
             'data-pe-state': viewState,
             'data-pe-tab': tab,
-            'data-pe-source': source,            onKeyDown: onDrawerKey,
+            'data-pe-source': source,
+            onKeyDown: onDrawerKey,
+            onCompositionStart: handleCompositionStart,
+            onCompositionEnd: handleCompositionEnd,
+            onFocus: handleDrawerFocus,
             onClick: (event) => {
               const target = event.target;
               if (!target || !target.classList || !target.classList.contains('pe-todo')) return;
@@ -15165,7 +15840,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
             menuOpen
               ? h(
                   'div',
-                  { className: 'pe-menu', role: 'menu', onClick: (event) => event.stopPropagation() },
+                  { className: 'pe-menu', role: 'menu', 'aria-label': t('more'), onClick: (event) => event.stopPropagation() },
                   h(
                     'button',
                     {
@@ -15287,11 +15962,11 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           writeGuardNode,
           guardbar,
           foot,
-          // 常驻 live region：结果/跳过原因变化时朗读，不打断当前操作
+          // 常驻 live region：只播报离散状态；流式 token、计时秒数、滚动不进入
           h(
             'div',
-            { className: 'pe-live', role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true' },
-            viewState === 'busy' ? t('generating') : footNote,
+            { className: 'pe-live', role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true', 'data-pe-live': 'true' },
+            liveMessage,
           ),
         );
 
