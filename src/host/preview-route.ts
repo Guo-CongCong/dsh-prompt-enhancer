@@ -29,6 +29,13 @@ import {
   type AdReview,
   type AdReviewTemplate,
 } from '../core/ad-review.js';
+import {
+  buildListingFactCheck,
+  parseListingFactTemplate,
+  withListingFactCandidateCheck,
+  type ListingFactCheck,
+  type ListingFactCheckTemplate,
+} from '../core/listing-fact-check.js';
 import { buildFingerprint } from '../core/build-info.js';
 import { selectTier, type ClassifyResult, type TaskDecision } from '../core/classify.js';
 import {
@@ -317,7 +324,7 @@ interface PreviewBody {
   modelPool?: unknown;
   fallbackModel?: unknown;
   profileId?: unknown;
-  /** E5a（E06）：可选试点广告复盘模板，仅 'ad_review' 合法 */
+  /** E5a（E06）：可选试点广告复盘模板；E5b（E07）：扩展为 listing_fact_check */
   template?: unknown;
 }
 
@@ -328,9 +335,18 @@ const INVALID_TEMPLATE_BODY = {
   field: 'template',
 } as const;
 
-function templateFieldOfBody(value: unknown): { ok: true; template?: AdReviewTemplate } | { ok: false } {
+type TemplateSelection = AdReviewTemplate | ListingFactCheckTemplate;
+
+/** A-92：双值解析放在 preview-route；'ad_review' 仍走原 parseAdReviewTemplate，'listing_fact_check' 走新解析。 */
+function parseRequestedTemplate(value: unknown): { ok: true; template?: TemplateSelection } | { ok: false } {
+  if (value === undefined || value === null) return { ok: true };
+  if (value === 'ad_review') return parseAdReviewTemplate(value);
+  return parseListingFactTemplate(value);
+}
+
+function templateFieldOfBody(value: unknown): { ok: true; template?: TemplateSelection } | { ok: false } {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return { ok: true };
-  return parseAdReviewTemplate((value as { template?: unknown }).template);
+  return parseRequestedTemplate((value as { template?: unknown }).template);
 }
 
 function jsonInvalidTemplate(res: RouteResponseLike): void {
@@ -1963,9 +1979,12 @@ interface PreparedRewrite {
   /** D03：当前稿原文（change 判定与 model 复验基准，不被本地格式改写） */
   refineBaseText?: string;
   /** E5a（E06）：显式 template:'ad_review' 时的本次请求抽取与数值白名单基准 */
-  template?: AdReviewTemplate;
+  template?: TemplateSelection;
   adReview?: AdReview;
   adReviewInput?: string;
+  /** E5b（E07）：显式 template:'listing_fact_check' 时的本次请求抽取与候选校验基准 */
+  listingFactCheck?: ListingFactCheck;
+  listingFactCheckInput?: string;
 }
 
 function prepareRewrite(body: PreviewBody, config: ResolvedConfig): PreparedRewrite {
@@ -1998,18 +2017,26 @@ function prepareRewrite(body: PreviewBody, config: ResolvedConfig): PreparedRewr
   });
   const decision = classification.decision;
   const scene = decision.scene;
-  const templateCheck = parseAdReviewTemplate(body.template);
+  const templateCheck = parseRequestedTemplate(body.template);
   const template = templateCheck.ok ? templateCheck.template : undefined;
+  const requestFields = {
+    sourceText: body.sourceText,
+    constraintText: body.constraintText,
+    baseText: body.baseText,
+    text: body.text,
+  };
   const collected =
-    template === 'ad_review'
-      ? collectAdReviewInput({
-          sourceText: body.sourceText,
-          constraintText: body.constraintText,
-          baseText: body.baseText,
-          text: body.text,
-        })
+    template === 'ad_review' || template === 'listing_fact_check'
+      ? collectAdReviewInput(requestFields)
       : undefined;
-  const adReview = collected && collected.combined.length > 0 ? buildAdReview(collected) : undefined;
+  const adReview =
+    template === 'ad_review' && collected && collected.combined.length > 0
+      ? buildAdReview(collected)
+      : undefined;
+  const listingFactCheck =
+    template === 'listing_fact_check' && collected && collected.combined.length > 0
+      ? buildListingFactCheck(requestFields)
+      : undefined;
   const messages = buildRewriteMessages(
     text,
     classification.language,
@@ -2018,7 +2045,11 @@ function prepareRewrite(body: PreviewBody, config: ResolvedConfig): PreparedRewr
     constraintText,
     scene,
     decision,
-    adReview ? { template, adReview } : undefined,
+    adReview
+      ? { template, adReview }
+      : listingFactCheck
+        ? { template: 'listing_fact_check', listingFactCheck }
+        : undefined,
   );
   // cloud.model 的默认值是占位符 'default'，不能当真实模型名发给接口
   const raw = config.values.cloudModel || '';
@@ -2039,6 +2070,13 @@ function prepareRewrite(body: PreviewBody, config: ResolvedConfig): PreparedRewr
     ...(refinePlan ? { refinePlan, refineBaseText: rawConstraintText } : {}),
     ...(adReview && collected
       ? { template: 'ad_review' as const, adReview, adReviewInput: collected.combined }
+      : {}),
+    ...(listingFactCheck && collected
+      ? {
+          template: 'listing_fact_check' as const,
+          listingFactCheck,
+          listingFactCheckInput: collected.combined,
+        }
       : {}),
   };
 }
@@ -3513,6 +3551,19 @@ function finalizeRewrite(args: {
     }
     finalAdReview = guarded;
   }
+  // E5b（E07）：listing_fact_check 最终候选必须通过三态/追溯/属性单位/禁用表达校验；失败直接阻断，不落盘、不返回违规候选。
+  let finalListingFactCheck = prepared.listingFactCheck;
+  if (finalListingFactCheck && prepared.listingFactCheckInput !== undefined) {
+    const checked = withListingFactCandidateCheck(
+      finalListingFactCheck,
+      finalText,
+      prepared.listingFactCheckInput,
+    );
+    if (!checked.candidateCheck.passed) {
+      throw new Error('listing_fact_unsupported');
+    }
+    finalListingFactCheck = checked;
+  }
   // B10：最终交付出口统一逐项比对约束；裁剪/流合并/回退/编辑后都在这里重算
   const deliveryCheckRaw =
     hardened?.deliveryCheck ??
@@ -3866,6 +3917,7 @@ function finalizeRewrite(args: {
   return {
     ok,
     ...(ok && finalAdReview ? { adReview: finalAdReview } : {}),
+    ...(ok && finalListingFactCheck ? { listingFactCheck: finalListingFactCheck } : {}),
     ...(keyRequirements ? { keyRequirements } : {}),
     ...(taskBook ? { taskBook } : {}),
     ...(meaningfulDiff ? { meaningfulDiff } : {}),
@@ -3977,7 +4029,11 @@ function withUnderMinRetryConstraint(prepared: PreparedRewrite, minChars: number
       constraintText,
       prepared.scene,
       prepared.decision,
-      prepared.adReview ? { template: 'ad_review', adReview: prepared.adReview } : undefined,
+      prepared.adReview
+        ? { template: 'ad_review', adReview: prepared.adReview }
+        : prepared.listingFactCheck
+          ? { template: 'listing_fact_check', listingFactCheck: prepared.listingFactCheck }
+          : undefined,
     ),
   };
 }
@@ -5033,6 +5089,10 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
             templateCheck.template === 'ad_review'
               ? buildAdReview(collectAdReviewInput({ text }))
               : undefined;
+          const listingFactCheck =
+            templateCheck.template === 'listing_fact_check'
+              ? buildListingFactCheck({ text })
+              : undefined;
           const id = `pv-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
           // C07/C09：无痕或关闭持久化时不写入进程内预览历史
           const traced = sessionId !== undefined && traceRegistry.isTraced(sessionId);
@@ -5061,6 +5121,7 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
             mode: config.values.interactionMode,
             view,
             ...(adReview ? { adReview } : {}),
+            ...(listingFactCheck ? { listingFactCheck } : {}),
             ...payload,
             ...(traced ? { trace: true } : {}),
             ...(cleanupStale
@@ -5111,10 +5172,18 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
           const text = body.text as string;
           const sessionId =
             typeof body.sessionId === 'string' && body.sessionId.trim().length > 0 ? body.sessionId.trim() : undefined;
+          const listingFactCheck =
+            templateCheck.template === 'listing_fact_check'
+              ? buildListingFactCheck({ text })
+              : undefined;
           const pack = buildConstraintPack(
             text,
             config,
-            templateCheck.template === 'ad_review' ? { template: 'ad_review' } : undefined,
+            templateCheck.template === 'ad_review'
+              ? { template: 'ad_review' }
+              : templateCheck.template === 'listing_fact_check'
+                ? { template: 'listing_fact_check', listingFactCheck }
+                : undefined,
           );
           if (pack === null) {
             json(res, 200, { ok: false, error: 'empty_text' });
@@ -5130,6 +5199,8 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
             templateCheck.template === 'ad_review'
               ? buildAdReview(collectAdReviewInput({ text }))
               : undefined;
+          const listingFactCheckForResponse =
+            templateCheck.template === 'listing_fact_check' ? listingFactCheck : undefined;
           const id = `pc-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
           const at = new Date().toISOString();
           const projectId = resolveProjectId();
@@ -5215,6 +5286,7 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
           json(res, 200, {
             ok: true,
             ...(adReview ? { adReview } : {}),
+            ...(listingFactCheckForResponse ? { listingFactCheck: listingFactCheckForResponse } : {}),
             id,
             version: fingerprintVersion,
             schemaVersion: 2,

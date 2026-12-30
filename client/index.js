@@ -614,6 +614,26 @@ window.__ModuleLoader__.load({
       adReviewFieldThreshold: '阈值',
       adReviewGapCodeMissing: '缺失',
       adReviewGapCodeAmbiguous: '歧义',
+      listingFactToggle: 'Listing 事实核对（试点）',
+      listingFactChangedHint: 'Listing 事实核对选择已变更，重新生成后生效',
+      listingFactTitle: 'Listing 事实核对',
+      listingFactConfirmed: '已确认属性',
+      listingFactUnknown: '未知属性',
+      listingFactForbidden: '禁用表达',
+      listingFactTraceTitle: '卖点追溯',
+      listingFactNoConfirmed: '无已确认属性（不生成卖点）',
+      listingFactNoUnknown: '无未知属性',
+      listingFactNoForbidden: '无禁用表达',
+      listingFactMissing: '数据缺口 / 缺失',
+      listingFactAmbiguous: '数据缺口 / 歧义（单位缺失或量词不明）',
+      listingFactConflict: '数据缺口 / 冲突',
+      listingFactAttributeQuantity: '件数/数量',
+      listingFactAttributeDimensions: '尺寸',
+      listingFactAttributeMaterial: '材质',
+      listingFactAttributeColor: '颜色',
+      listingFactQuote: '原文',
+      listingFactSourceField: '字段',
+      listingFactReason: '理由',
       resultReady: '扩写完成',
       composedTitle: '组合后提示词',
       copyComposed: '复制组合提示词',
@@ -1285,6 +1305,26 @@ window.__ModuleLoader__.load({
       adReviewFieldThreshold: 'Threshold',
       adReviewGapCodeMissing: 'Missing',
       adReviewGapCodeAmbiguous: 'Ambiguous',
+      listingFactToggle: 'Listing fact check (pilot)',
+      listingFactChangedHint: 'Listing fact check selection changed; regenerate to apply it',
+      listingFactTitle: 'Listing fact check',
+      listingFactConfirmed: 'Confirmed attributes',
+      listingFactUnknown: 'Unknown attributes',
+      listingFactForbidden: 'Forbidden expressions',
+      listingFactTraceTitle: 'Selling point trace',
+      listingFactNoConfirmed: 'No confirmed attributes (no selling points generated)',
+      listingFactNoUnknown: 'No unknown attributes',
+      listingFactNoForbidden: 'No forbidden expressions',
+      listingFactMissing: 'Data gap / missing',
+      listingFactAmbiguous: 'Data gap / ambiguous (missing or unclear unit)',
+      listingFactConflict: 'Data gap / conflict',
+      listingFactAttributeQuantity: 'Quantity',
+      listingFactAttributeDimensions: 'Dimensions',
+      listingFactAttributeMaterial: 'Material',
+      listingFactAttributeColor: 'Color',
+      listingFactQuote: 'Quote',
+      listingFactSourceField: 'Field',
+      listingFactReason: 'Reason',
       resultReady: 'Expanded',
       composedTitle: 'Combined prompt',
       copyComposed: 'Copy combined prompt',
@@ -4618,6 +4658,15 @@ margin-left: auto
 .pe-ad-review-key { font-weight: 600; flex: 0 0 auto; max-width: 100%; }
 .pe-ad-review-val { min-width: 0; max-width: 100%; overflow-wrap: anywhere; word-break: break-word; }
 .pe-ad-review-gaps { margin: 4px 0 0; padding-left: 18px; min-width: 0; overflow-wrap: anywhere; }
+.pe-listing-fact-toggle { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; cursor: pointer; font-size: inherit; overflow-wrap: anywhere; }
+.pe-listing-fact-toggle input { width: 16px; height: 16px; margin: 0; flex: 0 0 auto; }
+.pe-listing-fact-toggle input:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.pe-listing-fact-card { margin-top: 10px; min-width: 0; max-width: 100%; box-sizing: border-box; overflow-wrap: anywhere; }
+.pe-listing-fact-section { margin-top: 8px; min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.pe-listing-fact-list { margin: 4px 0 0; padding-left: 18px; min-width: 0; max-width: 100%; overflow-wrap: anywhere; word-break: break-word; }
+.pe-listing-fact-row { display: flex; flex-wrap: wrap; gap: 4px 8px; min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.pe-listing-fact-key { font-weight: 600; flex: 0 0 auto; max-width: 100%; }
+.pe-listing-fact-val { min-width: 0; max-width: 100%; overflow-wrap: anywhere; word-break: break-word; }
 
 .pe-card {
 min-width: 0;
@@ -7401,6 +7450,8 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         const [full, setFull] = React.useState(null);
         // E5a（E06）：试点广告复盘模板，必须用户主动勾选；默认关闭，仅内存态，不读写 localStorage。
         const [adReviewEnabled, setAdReviewEnabled] = React.useState(false);
+        // E5b（E07）：试点 Listing 事实核对，必须用户主动勾选；默认关闭，仅内存态，不读写 localStorage。
+        const [listingFactEnabled, setListingFactEnabled] = React.useState(false);
         const [error, setError] = React.useState('');
         const [errorDetailOpen, setErrorDetailOpen] = React.useState(false);
         const [noticeAt, setNoticeAt] = React.useState(0);
@@ -7862,6 +7913,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                   setAdReviewEnabled(false);
                   // D05：切换项目/会话时立即废弃在途请求并提升草稿版本序号（旧会话响应不得落到新会话）。
                   invalidateRewriteForDraftChange(activeDraftTextRef.current);
+                  setListingFactEnabled(false);
                   // D04：切换项目/会话清空独立内存约束台账（不推断、不补造）
                   constraintLedgerMemoryRef.current.clear();
                   activeConstraintLedgerRef.current = null;
@@ -8575,6 +8627,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
               tier: OUTPUT_TIER,
               sessionId: WINDOW_SESSION_ID,
               ...(adReviewEnabled ? { template: 'ad_review' } : {}),
+              ...(listingFactEnabled ? { template: 'listing_fact_check' } : {}),
               ...(projectIdRef.current ? { projectId: projectIdRef.current } : {}),
             }),
           });
@@ -8601,17 +8654,23 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           setRewriteStale(Boolean(rewrite));
           try {
             const constraintsUrl = `${API}/constraints${projectIdRef.current ? `?projectId=${encodeURIComponent(projectIdRef.current)}` : ''}`;
-            const constraintsInit = adReviewEnabled
+            const constraintsInit = listingFactEnabled
               ? {
                   method: 'POST',
                   headers: { 'content-type': 'application/json' },
-                  body: JSON.stringify({ text: value, sessionId: WINDOW_SESSION_ID, template: 'ad_review' }),
+                  body: JSON.stringify({ text: value, sessionId: WINDOW_SESSION_ID, template: 'listing_fact_check' }),
                 }
-              : {
-                  method: 'POST',
-                  headers: { 'content-type': 'application/json' },
-                  body: JSON.stringify({ text: value, sessionId: WINDOW_SESSION_ID }),
-                };
+              : adReviewEnabled
+                ? {
+                    method: 'POST',
+                    headers: { 'content-type': 'application/json' },
+                    body: JSON.stringify({ text: value, sessionId: WINDOW_SESSION_ID, template: 'ad_review' }),
+                  }
+                : {
+                    method: 'POST',
+                    headers: { 'content-type': 'application/json' },
+                    body: JSON.stringify({ text: value, sessionId: WINDOW_SESSION_ID }),
+                  };
             const response = await fetch(constraintsUrl, constraintsInit);
             const payload = await response.json();
             // C07：>16KiB 不截断、不保存，给出明确提示
@@ -8645,6 +8704,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           const target = nextTab || 'notice';
           preOpenFocusRef.current = safeActiveElement();
           setAdReviewEnabled(false);
+          setListingFactEnabled(false);
           lastInternalFocusRef.current = null;
           pendingFocusIntentRef.current = '';
           lastLiveRef.current = { key: '', message: '' };
@@ -8708,6 +8768,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         function commitClose() {
           setOpen(false);
           setAdReviewEnabled(false);
+          setListingFactEnabled(false);
           openRef.current = false;
           lastLiveRef.current = { key: '', message: '' };
           setLiveMessage('');
@@ -9517,6 +9578,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
             draftVersionId,
             baseDraftHash,
             ...(adReviewEnabled ? { template: 'ad_review' } : {}),
+            ...(listingFactEnabled ? { template: 'listing_fact_check' } : {}),
             sessionId: WINDOW_SESSION_ID,
           };
           activeRewriteRequestRef.current = {
@@ -11708,6 +11770,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           setOverlay(null);
           setTab('notice');
           setAdReviewEnabled(false);
+          setListingFactEnabled(false);
           setText(item.text || '');
           setNotice(null);
           setFull(null);
@@ -12308,10 +12371,147 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
             ),
           );
         };
+        const listingAttributeLabel = (attribute) => {
+          const map = {
+            quantity: 'listingFactAttributeQuantity',
+            dimensions: 'listingFactAttributeDimensions',
+            material: 'listingFactAttributeMaterial',
+            color: 'listingFactAttributeColor',
+          };
+          return map[attribute] ? t(map[attribute]) : String(attribute || '');
+        };
+        const listingUnknownReasonLabel = (reason) => {
+          if (reason === 'ambiguous_unit') return t('listingFactAmbiguous');
+          if (reason === 'conflict') return t('listingFactConflict');
+          return t('listingFactMissing');
+        };
+        const renderListingFactCard = (listingFact) => {
+          if (!listingFact || typeof listingFact !== 'object') return null;
+          const confirmed = Array.isArray(listingFact.confirmed) ? listingFact.confirmed : [];
+          const unknown = Array.isArray(listingFact.unknown) ? listingFact.unknown : [];
+          const forbidden = Array.isArray(listingFact.forbiddenExpressions)
+            ? listingFact.forbiddenExpressions
+            : [];
+          return h(
+            'div',
+            {
+              className: 'pe-card pe-listing-fact-card',
+              key: 'listing-fact-card',
+              'data-pe-listing-fact': 'true',
+            },
+            h(
+              'div',
+              { className: 'pe-card-head', key: 'listing-fact-head' },
+              h('span', { className: 'pe-card-title' }, t('listingFactTitle')),
+            ),
+            h(
+              'div',
+              { className: 'pe-listing-fact-section', key: 'listing-fact-confirmed', 'data-pe-listing-fact-section': 'confirmed' },
+              h('div', { className: 'pe-listing-fact-key' }, t('listingFactConfirmed')),
+              confirmed.length > 0
+                ? h(
+                    'ul',
+                    { className: 'pe-listing-fact-list', key: 'listing-fact-confirmed-list' },
+                    ...confirmed.map((item, index) =>
+                      h(
+                        'li',
+                        {
+                          key: `listing-fact-confirmed-${index}`,
+                          className: 'pe-listing-fact-row',
+                          'data-pe-listing-fact-item': 'confirmed',
+                          'data-pe-listing-fact-attribute': item.attribute || '',
+                        },
+                        h('span', { className: 'pe-listing-fact-key' }, `${listingAttributeLabel(item.attribute)}：`),
+                        h(
+                          'span',
+                          { className: 'pe-listing-fact-val' },
+                          `${item.value}${item.unit ? ` ${item.unit}` : ''}｜${t('listingFactQuote')}：${item.quote}｜${t('listingFactSourceField')}：${item.sourceField}`,
+                        ),
+                      ),
+                    ),
+                  )
+                : h('span', { className: 'pe-listing-fact-val', key: 'listing-fact-no-confirmed' }, t('listingFactNoConfirmed')),
+            ),
+            h(
+              'div',
+              { className: 'pe-listing-fact-section', key: 'listing-fact-unknown', 'data-pe-listing-fact-section': 'unknown' },
+              h('div', { className: 'pe-listing-fact-key' }, t('listingFactUnknown')),
+              unknown.length > 0
+                ? h(
+                    'ul',
+                    { className: 'pe-listing-fact-list', key: 'listing-fact-unknown-list' },
+                    ...unknown.map((gap, index) =>
+                      h(
+                        'li',
+                        {
+                          key: `listing-fact-unknown-${index}`,
+                          className: 'pe-listing-fact-row',
+                          'data-pe-listing-fact-item': 'unknown',
+                          'data-pe-listing-fact-attribute': gap.attribute || '',
+                          'data-pe-listing-fact-reason': gap.reason || 'missing',
+                        },
+                        `${listingAttributeLabel(gap.attribute)}：${listingUnknownReasonLabel(gap.reason)}${gap.detail ? `（${gap.detail}）` : ''}`,
+                      ),
+                    ),
+                  )
+                : h('span', { className: 'pe-listing-fact-val', key: 'listing-fact-no-unknown' }, t('listingFactNoUnknown')),
+            ),
+            h(
+              'div',
+              { className: 'pe-listing-fact-section', key: 'listing-fact-forbidden', 'data-pe-listing-fact-section': 'forbidden' },
+              h('div', { className: 'pe-listing-fact-key' }, t('listingFactForbidden')),
+              forbidden.length > 0
+                ? h(
+                    'ul',
+                    { className: 'pe-listing-fact-list', key: 'listing-fact-forbidden-list' },
+                    ...forbidden.map((item, index) =>
+                      h(
+                        'li',
+                        {
+                          key: `listing-fact-forbidden-${index}`,
+                          className: 'pe-listing-fact-row',
+                          'data-pe-listing-fact-item': 'forbidden',
+                          'data-pe-listing-fact-forbidden-source': item.source || '',
+                        },
+                        `${item.text}（${t('listingFactReason')}：${item.reason}${item.quote ? `；${t('listingFactQuote')}：${item.quote}` : ''}）`,
+                      ),
+                    ),
+                  )
+                : h('span', { className: 'pe-listing-fact-val', key: 'listing-fact-no-forbidden' }, t('listingFactNoForbidden')),
+            ),
+            confirmed.length > 0
+              ? h(
+                  'div',
+                  { className: 'pe-listing-fact-section', key: 'listing-fact-trace', 'data-pe-listing-fact-section': 'trace' },
+                  h('div', { className: 'pe-listing-fact-key' }, t('listingFactTraceTitle')),
+                  h(
+                    'ul',
+                    { className: 'pe-listing-fact-list', key: 'listing-fact-trace-list' },
+                    ...confirmed.map((item, index) =>
+                      h(
+                        'li',
+                        {
+                          key: `listing-fact-trace-${index}`,
+                          className: 'pe-listing-fact-row',
+                          'data-pe-listing-fact-item': 'trace',
+                        },
+                        `${listingAttributeLabel(item.attribute)}：${item.value}${item.unit ? ` ${item.unit}` : ''} [依据: ${item.quote}, ${item.sourceField}]`,
+                      ),
+                    ),
+                  ),
+                )
+              : null,
+          );
+        };
         const templateChoiceChanged = Boolean(
           (notice && Boolean(notice.adReview) !== adReviewEnabled) ||
             (rewrite && Boolean(rewrite.adReview) !== adReviewEnabled) ||
             (full && Boolean(full.adReview) !== adReviewEnabled),
+        );
+        const listingFactChoiceChanged = Boolean(
+          (notice && Boolean(notice.listingFactCheck) !== listingFactEnabled) ||
+            (rewrite && Boolean(rewrite.listingFactCheck) !== listingFactEnabled) ||
+            (full && Boolean(full.listingFactCheck) !== listingFactEnabled),
         );
         body.push(
           h(
@@ -12325,7 +12525,11 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                 'data-pe-action': 'ad-review-toggle',
                 checked: adReviewEnabled,
                 'aria-label': t('adReviewToggle'),
-                onChange: (event) => setAdReviewEnabled(Boolean(event && event.target && event.target.checked)),
+                onChange: (event) => {
+                  const checked = Boolean(event && event.target && event.target.checked);
+                  setAdReviewEnabled(checked);
+                  if (checked) setListingFactEnabled(false);
+                },
               }),
               h('span', null, t('adReviewToggle')),
             ),
@@ -12339,6 +12543,34 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                     role: 'status',
                   },
                   t('adReviewChangedHint'),
+                )
+              : null,
+            h(
+              'label',
+              { className: 'pe-listing-fact-toggle' },
+              h('input', {
+                type: 'checkbox',
+                'data-pe-action': 'listing-fact-toggle',
+                checked: listingFactEnabled,
+                'aria-label': t('listingFactToggle'),
+                onChange: (event) => {
+                  const checked = Boolean(event && event.target && event.target.checked);
+                  setListingFactEnabled(checked);
+                  if (checked) setAdReviewEnabled(false);
+                },
+              }),
+              h('span', null, t('listingFactToggle')),
+            ),
+            listingFactChoiceChanged
+              ? h(
+                  'span',
+                  {
+                    className: 'pe-hint pe-listing-fact-hint',
+                    key: 'listing-fact-hint',
+                    'data-pe-listing-fact-hint': 'true',
+                    role: 'status',
+                  },
+                  t('listingFactChangedHint'),
                 )
               : null,
           ),
@@ -15494,6 +15726,8 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
 
         const activeAdReview = tab === 'full' ? rewrite && rewrite.adReview : notice && notice.adReview;
         if (activeAdReview) body.push(renderAdReviewCard(activeAdReview));
+        const activeListingFact = tab === 'full' ? rewrite && rewrite.listingFactCheck : notice && notice.listingFactCheck;
+        if (activeListingFact) body.push(renderListingFactCard(activeListingFact));
 
         // 页脚状态机：一句状态说明 + ≤1 个实心 primary + 撤销
         const stageOnePending =

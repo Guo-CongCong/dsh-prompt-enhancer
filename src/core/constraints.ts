@@ -6,6 +6,12 @@
  */
 import { selectTier, type TaskDecision } from './classify.js';
 import { buildAdReview, collectAdReviewInput, renderAdReviewTemplate, type AdReviewTemplate } from './ad-review.js';
+import {
+  buildListingFactCheck,
+  renderListingFactCheckTemplate,
+  type ListingFactCheck,
+  type ListingFactCheckTemplate,
+} from './listing-fact-check.js';
 import { preprocess, type HardRequirement, type LengthLimits } from './preprocess.js';
 import { renderConstraintOnly, renderMinimalConstraint } from './render.js';
 import type { TaskScene } from './rewrite.js';
@@ -102,7 +108,10 @@ function classifyBullet(text: string): ConstraintItem {
 export function buildConstraintPack(
   rawText: string,
   config: ResolvedConfig,
-  opts?: { template?: AdReviewTemplate | null },
+  opts?: {
+    template?: AdReviewTemplate | ListingFactCheckTemplate | null;
+    listingFactCheck?: ListingFactCheck | null;
+  },
 ): ConstraintPack | null {
   const sourceText = rawText.trim();
   if (sourceText.length === 0) return null;
@@ -321,12 +330,21 @@ export function buildConstraintPack(
     opts && opts.template === 'ad_review'
       ? renderAdReviewTemplate(buildAdReview(collectAdReviewInput({ text: rawText })), language)
       : '';
-  const finalConstraintText = adReviewSection ? `${constraintText}\n\n${adReviewSection}` : constraintText;
+  // E5b（E07）：只有显式 template:'listing_fact_check' 才追加 Listing 事实核对模板段；未启用/ad_review 路径字节不变。
+  const listingFactCheckSection =
+    opts && opts.template === 'listing_fact_check'
+      ? renderListingFactCheckTemplate(
+          opts.listingFactCheck ?? buildListingFactCheck(collectAdReviewInput({ text: rawText })),
+          language,
+        )
+      : '';
+  const templateSection = adReviewSection || listingFactCheckSection;
+  const finalConstraintText = templateSection ? `${constraintText}\n\n${templateSection}` : constraintText;
   const baseNoticeText = [
     header,
     ...items.map((item) => `- ${labelFor(item.kind, language)}：${item.text}`),
   ].join('\n');
-  const finalNoticeText = adReviewSection ? `${baseNoticeText}\n\n${adReviewSection}` : baseNoticeText;
+  const finalNoticeText = templateSection ? `${baseNoticeText}\n\n${templateSection}` : baseNoticeText;
 
   const originalLabel = language === 'en' ? '[Original task]' : '【原任务】';
   const composedText = `${finalConstraintText}\n\n${originalLabel}\n${sourceText}`;
