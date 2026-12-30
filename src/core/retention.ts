@@ -30,15 +30,15 @@ export const RETENTION_LAYERS: readonly RetentionLayer[] = Object.freeze([
   {
     id: 'client.versions',
     name: '客户端改写版本',
-    location: '浏览器 localStorage: pe.rewriteVersions.<projectId>',
+    location: '浏览器 localStorage: pe.rewriteVersions.<projectId> 与 pe.scenarioPrefs.<projectId>',
     scope: 'client',
     textBearing: true,
-    limit: '每项目最多 5 条',
+    limit: '每项目最多 5 条改写版本；场景偏好每项目 1 条选择标识',
     control: 'session_trace',
     controlKey: 'WINDOW_TRACE / persistence.enabled',
-    clearVia: '切换无痕、清除项目版本或替换版本列表',
+    clearVia: '切换无痕、清除项目版本、清除本项目偏好或清除全部文本；一并清除 pe.scenarioPrefs.<projectId>',
     clearOwner: 'client_ui',
-    description: '仅保留当前项目的最近改写文本；旧全局键 pe.rewriteVersions 不再读取。',
+    description: '改写版本仅保留当前项目的最近改写文本；pe.scenarioPrefs.<projectId> 只保存模板选择标识（不含原文或生成结果），随清除版本或清除全部文本一并清除；旧全局键 pe.rewriteVersions 不再读取。',
   },
   {
     id: 'results',
@@ -110,13 +110,13 @@ export const RETENTION_LAYERS: readonly RetentionLayer[] = Object.freeze([
     name: '反馈统计',
     location: '~/.dsh/prompt-enhancer/feedback.jsonl',
     scope: 'server-disk',
-    textBearing: false,
-    limit: '按事件追加，无正文',
+    textBearing: true,
+    limit: '按事件追加；默认仅 verdict/id/intent/tier/noop 与固定原因枚举，无正文；仅用户显式选择分享原文时该行含 sharedOriginal（≤20000 字符原文），随删除 feedback.jsonl / 清除全部文本一并清除',
     control: 'persistence.enabled',
     controlKey: 'persistence.enabled + session_trace',
-    clearVia: '手动删除 feedback.jsonl',
+    clearVia: '默认仅 verdict/id/intent/tier/noop 与固定原因枚举，无正文；仅用户显式选择分享原文时该行含 sharedOriginal（≤20000 字符原文），随删除 feedback.jsonl / 清除全部文本一并清除；无痕或关闭持久化时不追加',
     clearOwner: 'config',
-    description: '只记录 verdict/id/intent/tier/noop 等计数属性；无痕或关闭持久化时不追加。',
+    description: '默认仅记录 verdict/id/intent/tier/noop 与固定原因枚举（无正文、不保存原文）；仅当用户显式选择分享原文时才写入 sharedOriginal（≤20000 字符原文），并随删除 feedback.jsonl / 清除全部文本一并清除；无痕或关闭持久化时不追加。',
   },
   {
     id: 'audit',
@@ -187,6 +187,8 @@ export const CLEANUP_LAYERS: readonly CleanupLayerMeta[] = Object.freeze([
 
 export const RETENTION_NOTICE =
   '本插件会在本机保存有限的改写版本、结果、历史、会话缓存、幂等键、反馈统计、审计与诊断信息；' +
+  '反馈默认只保存原因分类/计数，不保存原文，仅用户显式选择分享原文时才写入并随删除 feedback.jsonl 或清除全部文本清除；' +
+  '项目级场景偏好只保存模板选择标识，不含原文或生成结果，随清除版本或清除全部文本清除；' +
   '可在面板打开「无痕」立即清空当前窗口的改写版本并停止新增正文留存，' +
   '可在记录页清空 results.jsonl，/session/close 会清理本窗口的服务端临时态，' +
   '也可手动删除 ~/.dsh/prompt-enhancer/ 下对应文件。';

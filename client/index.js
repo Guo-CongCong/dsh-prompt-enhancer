@@ -366,6 +366,20 @@ window.__ModuleLoader__.load({
     const WINDOW_TRACE = { enabled: false };
     const RETENTION_NOTICE_KEY = 'pe.retentionNoticeSeen';
     const REWRITE_VERSION_PREFIX = 'pe.rewriteVersions.';
+    // E6a/A-94：项目级场景偏好只存模板选择标识，不含原文；随清理一并删除
+    const SCENARIO_PREF_PREFIX = 'pe.scenarioPrefs.';
+    const SCENARIO_PACK_IDS = ['ad_review', 'listing_fact_check', 'buyer_reply_boundary'];
+    const FEEDBACK_REASON_CODES = [
+      'inaccurate',
+      'missing_requirement',
+      'unsupported_fact',
+      'wrong_language',
+      'wrong_length',
+      'wrong_format',
+      'too_verbose',
+      'not_useful',
+      'other',
+    ];
     // C08：清理版本时写入的清除时间戳（非正文），存在时旧 savedAt 的版本一律拒读
     const REWRITE_VERSIONS_CLEARED_KEY = 'pe.rewriteVersionsClearedAt';
     // C08：清除全部插件文本的默认范围与保留项（预览接口不可用时仍能在确认框列出）
@@ -903,6 +917,26 @@ window.__ModuleLoader__.load({
       fbThanksUp: '已记录：有帮助',
       fbThanksDown: '已记录：没帮助',
       fbStats: '反馈',
+      fbReasonTitle: '请选择原因（可多选）',
+      fbReason_inaccurate: '不准确',
+      fbReason_missing_requirement: '遗漏要求',
+      fbReason_unsupported_fact: '缺乏事实依据',
+      fbReason_wrong_language: '语言不对',
+      fbReason_wrong_length: '长度不合适',
+      fbReason_wrong_format: '格式不合适',
+      fbReason_too_verbose: '过于冗长',
+      fbReason_not_useful: '没有帮助',
+      fbReason_other: '其他',
+      fbShareLabel: '分享本次输入原文（可选）',
+      fbShareHint: '仅在勾选并提交后写入本机反馈文件，随清理一并删除',
+      fbShareUnavailable: '当前没有可分享的稳定原文',
+      fbSubmit: '提交反馈',
+      fbCancel: '取消',
+      fbSubmitFailed: '提交失败，请重试',
+      scenarioPrefSave: '将当前选择保存为本项目偏好',
+      scenarioPrefClear: '清除本项目偏好',
+      scenarioPrefSaved: '已保存本项目偏好',
+      scenarioPrefLocalOnly: '仅本次生效，未保存',
       stale: '文本已变更，请重新生成约束',
       actionSeeFull: '查看改写结果',
       actionBackNotice: '返回追加内容',
@@ -1615,6 +1649,26 @@ window.__ModuleLoader__.load({
       fbThanksUp: 'Saved: helpful',
       fbThanksDown: 'Saved: not helpful',
       fbStats: 'feedback',
+      fbReasonTitle: 'What went wrong? (select any)',
+      fbReason_inaccurate: 'Inaccurate',
+      fbReason_missing_requirement: 'Missed a requirement',
+      fbReason_unsupported_fact: 'Unsupported fact',
+      fbReason_wrong_language: 'Wrong language',
+      fbReason_wrong_length: 'Wrong length',
+      fbReason_wrong_format: 'Wrong format',
+      fbReason_too_verbose: 'Too verbose',
+      fbReason_not_useful: 'Not useful',
+      fbReason_other: 'Other',
+      fbShareLabel: 'Share this input’s original text (optional)',
+      fbShareHint: 'Written to the local feedback file only when opted in and submitted; removed with cleanup',
+      fbShareUnavailable: 'No stable original text is available to share',
+      fbSubmit: 'Submit feedback',
+      fbCancel: 'Cancel',
+      fbSubmitFailed: 'Could not submit — try again',
+      scenarioPrefSave: 'Save current choice as this project’s preference',
+      scenarioPrefClear: 'Clear this project’s preference',
+      scenarioPrefSaved: 'Saved as this project’s preference',
+      scenarioPrefLocalOnly: 'This session only — not saved',
       stale: 'Text changed — regenerated for the new text',
       actionSeeFull: 'View the final prompt',
       actionBackNotice: 'Back to added content',
@@ -2762,6 +2816,74 @@ gap: var(--pe-space-1);
 font-size: var(--pe-font-nano);
 font-weight: var(--pe-fw-medium);
 color: var(--pe-ok-text)
+}
+
+.pe-feedback-down-panel {
+flex: 1 1 100%;
+display: flex;
+flex-direction: column;
+gap: 6px;
+min-width: 0;
+max-width: 100%;
+box-sizing: border-box;
+padding: 8px;
+border: 1px solid var(--pe-border-1);
+border-radius: var(--pe-radius-container)
+}
+
+.pe-feedback-reason-title {
+font-size: var(--pe-font-nano);
+color: var(--pe-text-2)
+}
+
+.pe-feedback-reasons {
+display: flex;
+flex-wrap: wrap;
+gap: 6px 10px;
+min-width: 0;
+max-width: 100%
+}
+
+.pe-feedback-reason,
+.pe-feedback-share {
+display: inline-flex;
+align-items: center;
+gap: 6px;
+min-width: 0;
+max-width: 100%;
+font-size: var(--pe-font-nano);
+color: var(--pe-text-1);
+overflow-wrap: anywhere;
+cursor: pointer
+}
+
+.pe-feedback-reason input,
+.pe-feedback-share input {
+width: 16px;
+height: 16px;
+margin: 0;
+flex: 0 0 auto
+}
+
+.pe-feedback-reason input:focus-visible,
+.pe-feedback-share input:focus-visible,
+.pe-feedback-actions button:focus-visible {
+outline: 2px solid currentColor;
+outline-offset: 2px
+}
+
+.pe-feedback-share input:disabled {
+cursor: not-allowed
+}
+
+.pe-feedback-share-hint {
+overflow-wrap: anywhere
+}
+
+.pe-feedback-actions {
+display: flex;
+flex-wrap: wrap;
+gap: 6px
 }
 
 .pe-foot-note.is-warn {
@@ -4703,6 +4825,10 @@ margin-left: auto
 .pe-listing-fact-toggle { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; cursor: pointer; font-size: inherit; overflow-wrap: anywhere; }
 .pe-listing-fact-toggle input { width: 16px; height: 16px; margin: 0; flex: 0 0 auto; }
 .pe-listing-fact-toggle input:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.pe-scenario-pref { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; max-width: 100%; margin-top: 2px; }
+.pe-scenario-pref button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.pe-scenario-pref button:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.pe-scenario-pref-status { overflow-wrap: anywhere; }
 .pe-listing-fact-card { margin-top: 10px; min-width: 0; max-width: 100%; box-sizing: border-box; overflow-wrap: anywhere; }
 .pe-listing-fact-section { margin-top: 8px; min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 .pe-listing-fact-list { margin: 4px 0 0; padding-left: 18px; min-width: 0; max-width: 100%; overflow-wrap: anywhere; word-break: break-word; }
@@ -7209,6 +7335,64 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
       }
     }
 
+    /** E6a/A-94：项目级场景偏好键与 fail-closed 解析；无 projectId / trace / 禁止持久化时不读写 */
+    function scenarioPreferenceKey(projectId) {
+      const id = typeof projectId === 'string' ? projectId.trim() : '';
+      return id.length > 0 ? `${SCENARIO_PREF_PREFIX}${id}` : '';
+    }
+
+    function parseScenarioPreference(raw) {
+      if (typeof raw !== 'string' || raw.trim().length === 0) return null;
+      try {
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+        if (parsed.v !== 1) return null;
+        if (typeof parsed.template !== 'string') return null;
+        if (parsed.template !== 'none' && SCENARIO_PACK_IDS.indexOf(parsed.template) < 0) return null;
+        if (typeof parsed.savedAt !== 'string' || parsed.savedAt.trim().length === 0) return null;
+        return { v: 1, template: parsed.template, savedAt: parsed.savedAt };
+      } catch {
+        return null;
+      }
+    }
+
+    function readProjectScenarioPreference(projectId, trace, persistenceAllowed) {
+      if (trace === true || persistenceAllowed === false) return null;
+      const key = scenarioPreferenceKey(projectId);
+      if (key.length === 0) return null;
+      try {
+        return parseScenarioPreference(window.localStorage.getItem(key));
+      } catch {
+        return null;
+      }
+    }
+
+    function writeProjectScenarioPreference(projectId, template, trace, persistenceAllowed) {
+      if (trace === true || persistenceAllowed === false) return false;
+      const key = scenarioPreferenceKey(projectId);
+      if (key.length === 0) return false;
+      if (template !== 'none' && SCENARIO_PACK_IDS.indexOf(template) < 0) return false;
+      try {
+        const record = { v: 1, template, savedAt: new Date().toISOString() };
+        window.localStorage.setItem(key, JSON.stringify(record));
+        return true;
+      } catch {
+        return false;
+      }
+    }
+
+    function clearProjectScenarioPreference(projectId, trace, persistenceAllowed) {
+      if (trace === true || persistenceAllowed === false) return false;
+      const key = scenarioPreferenceKey(projectId);
+      if (key.length === 0) return false;
+      try {
+        window.localStorage.removeItem(key);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+
     /** C08/C4-fix-1：用户确认清理后一律删除全部项目命名空间版本；仅全部键删除成功后才写入 clearedAt 使旧版本拒读（trace/persistenceAllowed 保留为兼容占位，不改写运行时策略） */
     function clearClientRewriteVersions(trace, persistenceAllowed) {
       // trace / persistenceAllowed 仅为兼容既有函数签名；清理是显式确认动作，不受 trace 或持久化开关限制。
@@ -7219,7 +7403,9 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         const keys = [];
         for (let index = 0; index < window.localStorage.length; index += 1) {
           const key = window.localStorage.key(index);
-          if (typeof key === 'string' && key.indexOf(REWRITE_VERSION_PREFIX) === 0) keys.push(key);
+          if (typeof key === 'string' && (key.indexOf(REWRITE_VERSION_PREFIX) === 0 || key.indexOf(SCENARIO_PREF_PREFIX) === 0)) {
+            keys.push(key);
+          }
         }
         let failedKeys = 0;
         for (const key of keys) {
@@ -7570,6 +7756,12 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         const [confirmingId, setConfirmingId] = React.useState(null);
         const [applied, setApplied] = React.useState(false);
         const [fbDone, setFbDone] = React.useState(false);
+        // E6a/A-94：纠错反馈原因多选、显式分享原文 opt-in 与本项目场景偏好提示
+        const [fbDownOpen, setFbDownOpen] = React.useState(false);
+        const [fbReasons, setFbReasons] = React.useState([]);
+        const [fbShareOriginal, setFbShareOriginal] = React.useState(false);
+        const [fbSubmitting, setFbSubmitting] = React.useState(false);
+        const [scenarioPrefSaved, setScenarioPrefSaved] = React.useState('');
         const dockRef = React.useRef(null);
         const menuBtnRef = React.useRef(null);
         const hintShown = React.useRef(false);
@@ -7968,6 +8160,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                   invalidateRewriteForDraftChange(activeDraftTextRef.current);
                   setListingFactEnabled(false);
                   setBuyerReplyEnabled(false);
+                  setScenarioPrefSaved('');
                   // D04：切换项目/会话清空独立内存约束台账（不推断、不补造）
                   constraintLedgerMemoryRef.current.clear();
                   activeConstraintLedgerRef.current = null;
@@ -7981,6 +8174,11 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                       ? []
                       : readRewriteVersions(nextProject, traceEnabled, persistenceEnabled),
                   );
+                  const restoredPref = readProjectScenarioPreference(nextProject, traceEnabled, persistenceEnabled);
+                  setAdReviewEnabled(Boolean(restoredPref && restoredPref.template === 'ad_review'));
+                  setListingFactEnabled(Boolean(restoredPref && restoredPref.template === 'listing_fact_check'));
+                  setBuyerReplyEnabled(Boolean(restoredPref && restoredPref.template === 'buyer_reply_boundary'));
+                  setScenarioPrefSaved(restoredPref ? 'saved' : '');
                 } else if (traceEnabled || !persistenceEnabled) {
                   setVersions([]);
                 }
@@ -8706,6 +8904,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           setErrorDetailOpen(false);
           setApplied(false);
           setFbDone(false);
+          resetFeedbackDraft();
           setRewriteStale(Boolean(rewrite));
           try {
             const constraintsUrl = `${API}/constraints${projectIdRef.current ? `?projectId=${encodeURIComponent(projectIdRef.current)}` : ''}`;
@@ -8785,6 +8984,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           setProviderError('');
           setApplied(stillApplied);
           setFbDone(false);
+          resetFeedbackDraft();
           setError('');
           setErrorDetailOpen(false);
           setNotice(null);
@@ -8816,6 +9016,15 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           clearVersionUndo();
           noticeBasisRef.current = { source: '', composed: '' };
           rewriteBaseRef.current = '';
+          const restoredPref = readProjectScenarioPreference(
+            projectIdRef.current,
+            windowTraceRef.current,
+            persistenceAllowedRef.current,
+          );
+          setAdReviewEnabled(Boolean(restoredPref && restoredPref.template === 'ad_review'));
+          setListingFactEnabled(Boolean(restoredPref && restoredPref.template === 'listing_fact_check'));
+          setBuyerReplyEnabled(Boolean(restoredPref && restoredPref.template === 'buyer_reply_boundary'));
+          setScenarioPrefSaved(restoredPref ? 'saved' : '');
           loadState();
           const seed = draft || '';
           setText(seed);
@@ -8841,6 +9050,8 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           setRewriteDraft('');
           setStreamCancel(null);
           setBuyerReplyEnabled(false);
+          setScenarioPrefSaved('');
+          resetFeedbackDraft();
           setStreamText('');
           streamTextRef.current = '';
           cancelWriteGuard(true);
@@ -8857,6 +9068,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           setEditing(null);
           setApplied(false);
           setFbDone(false);
+          resetFeedbackDraft();
           setError('');
           setErrorDetailOpen(false);
           setEditingRewrite(false);
@@ -9672,6 +9884,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           setErrorDetailOpen(false);
           setApplied(false);
           setFbDone(false);
+          resetFeedbackDraft();
           setRewriteStartedAt(startedAt);
           setElapsed(0);
           setEditingRewrite(false);
@@ -10888,6 +11101,11 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
               setPendingConflict(null);
               clearInputBaselines();
               cancelWriteGuard();
+              // E6a/A-94：清理删除 pe.scenarioPrefs.* 后同步重置内存场景选择
+              setAdReviewEnabled(false);
+              setListingFactEnabled(false);
+              setBuyerReplyEnabled(false);
+              setScenarioPrefSaved('');
             }
             if (merged.ok === true && merged.partial !== true) {
               setVersions([]);
@@ -11795,9 +12013,18 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           }
         }
 
-        function sendFeedback(verdict) {
+        function sendFeedback(verdict, extra) {
           const source = tab === 'full' ? rewrite : notice;
-          fetch(`${API}/feedback`, {
+          const extras = extra && typeof extra === 'object' ? extra : {};
+          const reasonList = Array.isArray(extras.reasons)
+            ? FEEDBACK_REASON_CODES.filter((code) => extras.reasons.indexOf(code) >= 0)
+            : [];
+          const shareEligible =
+            extras.shareOriginal === true &&
+            typeof extras.sharedText === 'string' &&
+            extras.sharedText.trim().length > 0 &&
+            extras.sharedText.length <= 20000;
+          return fetch(`${API}/feedback`, {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify({
@@ -11808,6 +12035,8 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
               noop: Boolean(source && source.noop),
               sessionId: WINDOW_SESSION_ID,
               ...(projectIdRef.current ? { projectId: projectIdRef.current } : {}),
+              ...(reasonList.length > 0 ? { reasons: reasonList } : {}),
+              ...(shareEligible ? { shareOriginal: true, sharedText: extras.sharedText } : {}),
             }),
           })
             .then((response) => response.json())
@@ -11817,9 +12046,71 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                   currentRuntime ? { ...currentRuntime, feedback: value.feedback } : currentRuntime,
                 );
                 flash(verdict === 'up' ? t('fbThanksUp') : t('fbThanksDown'));
+                return true;
               }
+              return false;
             })
-            .catch(() => {});
+            .catch(() => false);
+        }
+
+        function resetFeedbackDraft() {
+          setFbDownOpen(false);
+          setFbReasons([]);
+          setFbShareOriginal(false);
+          setFbSubmitting(false);
+        }
+
+        function cancelDownFeedback() {
+          resetFeedbackDraft();
+        }
+
+        function submitDownFeedback() {
+          const reasons = FEEDBACK_REASON_CODES.filter((code) => fbReasons.indexOf(code) >= 0);
+          const extra = {};
+          if (reasons.length > 0) extra.reasons = reasons;
+          if (fbShareOriginal === true && feedbackShareAvailable) {
+            extra.shareOriginal = true;
+            extra.sharedText = feedbackOriginalText;
+          }
+          setFbSubmitting(true);
+          sendFeedback('down', extra).then((ok) => {
+            setFbSubmitting(false);
+            if (ok) {
+              setFbDone(true);
+              resetFeedbackDraft();
+            } else {
+              flash(t('fbSubmitFailed'));
+            }
+          });
+        }
+
+        function saveScenarioPreference() {
+          const template = adReviewEnabled
+            ? 'ad_review'
+            : listingFactEnabled
+              ? 'listing_fact_check'
+              : buyerReplyEnabled
+                ? 'buyer_reply_boundary'
+                : 'none';
+          const saved = writeProjectScenarioPreference(
+            projectIdRef.current,
+            template,
+            windowTraceRef.current,
+            persistenceAllowedRef.current,
+          );
+          setScenarioPrefSaved(saved ? 'saved' : 'local_only');
+        }
+
+        function clearScenarioPreference() {
+          const cleared = clearProjectScenarioPreference(
+            projectIdRef.current,
+            windowTraceRef.current,
+            persistenceAllowedRef.current,
+          );
+          setAdReviewEnabled(false);
+          setListingFactEnabled(false);
+          setBuyerReplyEnabled(false);
+          setScenarioPrefSaved(cleared ? '' : 'local_only');
         }
 
         function requestHistoryItem(item) {
@@ -11838,6 +12129,8 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           setAdReviewEnabled(false);
           setListingFactEnabled(false);
           setBuyerReplyEnabled(false);
+          setScenarioPrefSaved('');
+          resetFeedbackDraft();
           setText(item.text || '');
           setNotice(null);
           setFull(null);
@@ -12099,6 +12392,19 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         const refineContextSource =
           (typeof refineSource === 'string' && refineSource.trim()) ||
           (!rewrite?.restored && notice && typeof notice.sourceText === 'string' ? notice.sourceText.trim() : '');
+        // E6a/A-94：纠错反馈分享的稳定原文与 refineContextSource 同源，但不使用 rewrite/notice 输出文本
+        const feedbackOriginalText =
+          tab === 'notice'
+            ? notice && typeof notice.sourceText === 'string'
+              ? notice.sourceText
+              : ''
+            : typeof refineSource === 'string' && refineSource.trim().length > 0
+              ? refineSource
+              : !rewrite?.restored && notice && typeof notice.sourceText === 'string'
+                ? notice.sourceText
+                : '';
+        const feedbackShareAvailable =
+          feedbackOriginalText.trim().length > 0 && feedbackOriginalText.length <= 20000;
         const refineAvailable = Boolean(
           rewrite && refineContextSource && activeRewriteText.trim() && viewState === 'ready' && !editingRewrite,
         );
@@ -12806,6 +13112,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                   setAdReviewEnabled(checked);
                   if (checked) setListingFactEnabled(false);
                   if (checked) setBuyerReplyEnabled(false);
+                  setScenarioPrefSaved('local_only');
                 },
               }),
               h('span', null, t('adReviewToggle')),
@@ -12835,6 +13142,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                   setListingFactEnabled(checked);
                   if (checked) setAdReviewEnabled(false);
                   if (checked) setBuyerReplyEnabled(false);
+                  setScenarioPrefSaved('local_only');
                 },
               }),
               h('span', null, t('listingFactToggle')),
@@ -12864,6 +13172,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                   setBuyerReplyEnabled(checked);
                   if (checked) setAdReviewEnabled(false);
                   if (checked) setListingFactEnabled(false);
+                  setScenarioPrefSaved('local_only');
                 },
               }),
               h('span', null, t('buyerReplyToggle')),
@@ -12880,6 +13189,42 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                   t('buyerReplyChangedHint'),
                 )
               : null,
+            h(
+              'div',
+              { className: 'pe-scenario-pref', key: 'scenario-pref' },
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'pe-btn pe-btn-ghost pe-btn-sm',
+                  'data-pe-action': 'scenario-pref-save',
+                  onClick: saveScenarioPreference,
+                },
+                t('scenarioPrefSave'),
+              ),
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'pe-btn pe-btn-ghost pe-btn-sm',
+                  'data-pe-action': 'scenario-pref-clear',
+                  onClick: clearScenarioPreference,
+                },
+                t('scenarioPrefClear'),
+              ),
+              scenarioPrefSaved
+                ? h(
+                    'span',
+                    {
+                      className: 'pe-hint pe-scenario-pref-status',
+                      key: 'scenario-pref-status',
+                      'data-pe-scenario-pref': scenarioPrefSaved === 'saved' ? 'saved' : 'local_only',
+                      role: 'status',
+                    },
+                    scenarioPrefSaved === 'saved' ? t('scenarioPrefSaved') : t('scenarioPrefLocalOnly'),
+                  )
+                : null,
+            ),
           ),
         );
         if (policy) {
@@ -16006,6 +16351,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                         type: 'button',
                         className: 'pe-btn-ghost',
                         key: 'fb-u',
+                        'data-pe-action': 'feedback-up',
                         onClick: () => {
                           sendFeedback('up');
                           setFbDone(true);
@@ -16019,13 +16365,116 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                         type: 'button',
                         className: 'pe-btn-ghost',
                         key: 'fb-d',
+                        'data-pe-action': 'feedback-down',
+                        'aria-expanded': fbDownOpen ? 'true' : 'false',
                         onClick: () => {
-                          sendFeedback('down');
-                          setFbDone(true);
+                          setFbDownOpen(true);
+                          setFbReasons([]);
+                          setFbShareOriginal(false);
                         },
                       },
                       t('fbDown'),
                     ),
+                    fbDownOpen
+                      ? h(
+                          'div',
+                          {
+                            className: 'pe-feedback-down-panel',
+                            key: 'fb-down-panel',
+                            role: 'group',
+                            'aria-label': t('fbReasonTitle'),
+                          },
+                          h(
+                            'span',
+                            { className: 'pe-feedback-reason-title', key: 'fb-reason-title' },
+                            t('fbReasonTitle'),
+                          ),
+                          h(
+                            'div',
+                            { className: 'pe-feedback-reasons', key: 'fb-reasons' },
+                            ...FEEDBACK_REASON_CODES.map((code) =>
+                              h(
+                                'label',
+                                { className: 'pe-feedback-reason', key: `fb-reason-${code}` },
+                                h('input', {
+                                  type: 'checkbox',
+                                  'data-pe-action': 'feedback-reason',
+                                  'data-pe-reason': code,
+                                  checked: fbReasons.indexOf(code) >= 0,
+                                  'aria-label': t(`fbReason_${code}`),
+                                  onChange: (event) => {
+                                    const checked = Boolean(event && event.target && event.target.checked);
+                                    setFbReasons((previous) => {
+                                      const next = checked
+                                        ? previous.concat([code])
+                                        : previous.filter((item) => item !== code);
+                                      return FEEDBACK_REASON_CODES.filter(
+                                        (candidate) => next.indexOf(candidate) >= 0,
+                                      );
+                                    });
+                                  },
+                                }),
+                                h('span', null, t(`fbReason_${code}`)),
+                              ),
+                            ),
+                          ),
+                          h(
+                            'label',
+                            { className: 'pe-feedback-share', key: 'fb-share' },
+                            h('input', {
+                              type: 'checkbox',
+                              'data-pe-action': 'feedback-share-original',
+                              checked: Boolean(fbShareOriginal && feedbackShareAvailable),
+                              disabled: !feedbackShareAvailable,
+                              'aria-label': t('fbShareLabel'),
+                              onChange: (event) => {
+                                if (!feedbackShareAvailable) {
+                                  setFbShareOriginal(false);
+                                  return;
+                                }
+                                setFbShareOriginal(Boolean(event && event.target && event.target.checked));
+                              },
+                            }),
+                            h('span', null, t('fbShareLabel')),
+                          ),
+                          h(
+                            'span',
+                            {
+                              className: 'pe-hint pe-feedback-share-hint',
+                              key: 'fb-share-hint',
+                              ...(feedbackShareAvailable ? {} : { 'data-pe-feedback-share-disabled': 'true' }),
+                            },
+                            feedbackShareAvailable ? t('fbShareHint') : t('fbShareUnavailable'),
+                          ),
+                          h(
+                            'div',
+                            { className: 'pe-feedback-actions', key: 'fb-actions' },
+                            h(
+                              'button',
+                              {
+                                type: 'button',
+                                className: 'pe-btn pe-btn-ghost pe-btn-sm',
+                                key: 'fb-submit',
+                                'data-pe-action': 'feedback-submit',
+                                disabled: fbSubmitting,
+                                onClick: submitDownFeedback,
+                              },
+                              t('fbSubmit'),
+                            ),
+                            h(
+                              'button',
+                              {
+                                type: 'button',
+                                className: 'pe-btn pe-btn-ghost pe-btn-sm',
+                                key: 'fb-cancel',
+                                'data-pe-action': 'feedback-cancel',
+                                onClick: cancelDownFeedback,
+                              },
+                              t('fbCancel'),
+                            ),
+                          ),
+                        )
+                      : null,
                   ],
             ),
           );
@@ -16798,6 +17247,11 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         createRewriteOperationState,
         markOperationGenerationSent,
         clearClientRewriteVersions,
+        scenarioPreferenceKey,
+        parseScenarioPreference,
+        readProjectScenarioPreference,
+        writeProjectScenarioPreference,
+        clearProjectScenarioPreference,
         mergeClientCleanupReceipt,
         cleanupLayerLabel,
         normalizeRewritePayload,

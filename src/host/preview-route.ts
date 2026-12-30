@@ -149,6 +149,7 @@ import {
   projectIdForCwd,
   sanitizeDiagnosticText,
 } from '../core/retention.js';
+import { sanitizeFeedbackReasons, sanitizeFeedbackShare } from '../core/scenario-preferences.js';
 import {
   buildCleanupPreview,
   CLEANUP_SCOPE,
@@ -883,8 +884,16 @@ function clearHistorySession(sessionId: string, _projectId?: string): number {
   return removed;
 }
 
-/** 反馈只记结构化枚举，不记原文；落盘便于用 jq 聚合 */
-function appendFeedback(entry: { verdict: string; id?: string; intent?: string; tier?: string; noop?: boolean }): void {
+/** 反馈默认只记结构化枚举，不记原文；仅用户显式分享原文时附 sharedOriginal（E6a/A-94） */
+function appendFeedback(entry: {
+  verdict: string;
+  id?: string;
+  intent?: string;
+  tier?: string;
+  noop?: boolean;
+  reasons?: string[];
+  sharedOriginal?: string;
+}): void {
   try {
     mkdirSync(stateDir(), { recursive: true });
     appendFileSync(
@@ -5562,7 +5571,11 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
         }
         const requestCleanupEpoch = getCleanupEpoch();
         try {
-          const body = await readJsonBody(req);
+          const body = (await readJsonBody(req)) as PreviewBody & {
+            reasons?: unknown;
+            shareOriginal?: unknown;
+            sharedText?: unknown;
+          };
           const verdict = body.verdict === 'up' || body.verdict === 'down' ? body.verdict : null;
           if (verdict === null) {
             json(res, 200, { ok: false, error: 'invalid_verdict' });
@@ -5570,6 +5583,9 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
           }
           const sessionId = typeof body.sessionId === 'string' ? body.sessionId.trim() : '';
           const cleanupStale = !isCleanupEpochCurrent(requestCleanupEpoch);
+          // E6a/A-94：原因仅保留固定枚举 code；原文仅在严格 shareOriginal===true 且非空 ≤20000 字符时保留逐字副本
+          const reasons = sanitizeFeedbackReasons(body.reasons);
+          const shared = sanitizeFeedbackShare(body.shareOriginal, body.sharedText);
           // C07：无痕或关闭持久化时不追加 feedback.jsonl；C08：清理代际失配跳过
           const persisted =
             config.values.persistenceEnabled !== false &&
@@ -5582,6 +5598,8 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
               intent: typeof body.intent === 'string' ? body.intent : undefined,
               tier: typeof body.tier === 'string' ? body.tier : undefined,
               noop: body.noop === true,
+              ...(reasons.length > 0 ? { reasons } : {}),
+              ...(shared ? { sharedOriginal: shared.sharedOriginal } : {}),
             });
             if (feedbackCounts === null) feedbackCounts = loadFeedbackCounts();
             if (verdict === 'up') feedbackCounts.up += 1;
@@ -5591,6 +5609,7 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
             ok: true,
             ...(persisted ? {} : { skipped: true, persisted: false }),
             ...(cleanupStale ? { persistSkipped: 'cleanup_stale' } : {}),
+            sharedOriginalStored: Boolean(persisted && shared),
             feedback: feedbackSnapshot(),
           });
         } catch (error) {
