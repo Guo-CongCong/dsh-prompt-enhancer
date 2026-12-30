@@ -842,6 +842,25 @@ window.__ModuleLoader__.load({
       outcomeDeltaUnverifiedHint: '旧记录或缺少证明数据，不能确认修改已落实',
       outcomeDeltaStale: '修改证明已失效',
       outcomeDeltaStaleHint: '当前稿与证明记录的指纹不一致，修改是否落实不可信',
+      keyReqTitle: '关键要求（预览顶部）',
+      keyReqGoal: '目标',
+      keyReqHard: '硬要求',
+      keyReqPending: '待确认项',
+      keyReqSuggestions: '新增建议',
+      keyReqMissing: '未提供/未验证',
+      keyReqMissingHint: '旧响应或旧记录未提供关键要求，未推断、未补造',
+      keyReqEmpty: '无',
+      keyReqQuoteMissing: '原文未明确',
+      keyReqQuoteLabel: '引用原文：',
+      keyReqSourceOriginal: '用户原话',
+      keyReqSourceConstraint: '本次补充要求',
+      keyReqSourceTemplate: '自动建议（非原话）',
+      keyReqTemplateQuestion: '模板待确认项（非原话）',
+      keyReqAuto: '自动补充',
+      keyReqVerified: '已验证',
+      keyReqUnverified: '未验证',
+      keyReqJumpHint: '定位到输入框对应原文',
+      keyReqNoLocate: '无法定位，仅展开引用',
       traceEnable: '开启隐私模式',
       traceDisable: '关闭隐私模式',
       traceOn: '本窗口隐私模式已开启',
@@ -1390,6 +1409,25 @@ window.__ModuleLoader__.load({
       outcomeDeltaUnverifiedHint: 'Old record or missing proof; cannot confirm the refinement was applied',
       outcomeDeltaStale: 'Refine proof expired',
       outcomeDeltaStaleHint: 'Current draft hash differs from the proof; applied status cannot be trusted',
+      keyReqTitle: 'Key requirements (top of preview)',
+      keyReqGoal: 'Goal',
+      keyReqHard: 'Hard requirements',
+      keyReqPending: 'Pending questions',
+      keyReqSuggestions: 'Suggestions',
+      keyReqMissing: 'Not provided / unverified',
+      keyReqMissingHint: 'Old response or record has no key requirements; nothing inferred or fabricated',
+      keyReqEmpty: 'None',
+      keyReqQuoteMissing: 'Not stated in source',
+      keyReqQuoteLabel: 'Quoted source: ',
+      keyReqSourceOriginal: 'Original wording',
+      keyReqSourceConstraint: 'Added this time',
+      keyReqSourceTemplate: 'Auto suggestion (not original wording)',
+      keyReqTemplateQuestion: 'Template question (not original wording)',
+      keyReqAuto: 'Auto-added',
+      keyReqVerified: 'Verified',
+      keyReqUnverified: 'Unverified',
+      keyReqJumpHint: 'Locate matching text in the input',
+      keyReqNoLocate: 'Cannot locate; expand quote only',
       traceEnable: 'Enable private mode',
       traceDisable: 'Disable private mode',
       traceOn: 'Private mode is on for this window',
@@ -4534,6 +4572,116 @@ display: block
 min-width: 0
 }
 
+.pe-keyreq {
+margin: 0 0 var(--pe-space-2);
+padding: var(--pe-space-2);
+border: 1px solid var(--pe-border-1);
+border-radius: 8px;
+background: var(--pe-surface-1);
+max-height: 360px;
+overflow-y: auto;
+min-width: 0
+}
+
+.pe-keyreq-head {
+display: flex;
+align-items: center;
+gap: var(--pe-space-2);
+margin-bottom: var(--pe-space-1);
+font-size: var(--pe-font-ui);
+font-weight: 600;
+color: var(--pe-text-1)
+}
+
+.pe-keyreq-missing,
+.pe-keyreq-empty {
+padding: var(--pe-space-1) 0;
+font-size: var(--pe-font-ui);
+color: var(--pe-text-3)
+}
+
+.pe-keyreq-section {
+margin-top: var(--pe-space-2);
+min-width: 0
+}
+
+.pe-keyreq-section:first-of-type {
+margin-top: 0
+}
+
+.pe-keyreq-section-title {
+margin-bottom: var(--pe-space-1);
+font-size: var(--pe-font-ui);
+font-weight: 600;
+color: var(--pe-text-2)
+}
+
+.pe-keyreq-list {
+display: flex;
+flex-direction: column;
+gap: var(--pe-space-1);
+min-width: 0
+}
+
+.pe-keyreq-item {
+display: flex;
+flex-direction: column;
+gap: 3px;
+width: 100%;
+min-width: 0;
+padding: 6px 8px;
+border: 1px solid var(--pe-border-1);
+border-radius: 6px;
+background: transparent;
+color: inherit;
+font: inherit;
+text-align: left;
+cursor: pointer
+}
+
+.pe-keyreq-item:focus-visible {
+outline: var(--pe-focus-ring-width) solid var(--pe-focus-ring);
+outline-offset: var(--pe-focus-ring-offset);
+box-shadow: none
+}
+
+.pe-keyreq-item-main {
+font-size: var(--pe-font-ui);
+color: var(--pe-text-1);
+overflow-wrap: anywhere
+}
+
+.pe-keyreq-meta {
+display: flex;
+flex-wrap: wrap;
+align-items: center;
+gap: 4px;
+font-size: var(--pe-font-nano);
+color: var(--pe-text-3)
+}
+
+.pe-keyreq-badge {
+display: inline-block;
+padding: 0 5px;
+border: 1px solid var(--pe-border-1);
+border-radius: 4px
+}
+
+.pe-keyreq-hint {
+color: var(--pe-text-3)
+}
+
+.pe-keyreq-template,
+.pe-keyreq-quote {
+margin-top: 2px;
+padding: 4px 6px;
+border-left: 2px solid var(--pe-border-1);
+font-size: var(--pe-font-nano);
+color: var(--pe-text-2);
+white-space: pre-wrap;
+overflow-wrap: anywhere
+}
+
 .pe-rich-p {
 margin: 0 0 var(--pe-space-2);
 white-space: pre-wrap;
@@ -5151,6 +5299,103 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           'data-pe-delta-total': String(total),
         },
       };
+    }
+
+    /** E01：校验并规范化 keyRequirements；缺失或畸形返回 null，由 UI 展示“未提供/未验证”。 */
+    function normalizeClientKeyRequirements(value) {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+      if (value.schemaVersion !== 1) return null;
+      const rawGoal = value.goal;
+      if (!rawGoal || typeof rawGoal !== 'object' || Array.isArray(rawGoal)) return null;
+      if (
+        !Array.isArray(value.hardRequirements) ||
+        !Array.isArray(value.pendingQuestions) ||
+        !Array.isArray(value.suggestions)
+      ) {
+        return null;
+      }
+      const normalizePos = (start, end, quote) => {
+        if (!quote) return { start: null, end: null };
+        if (typeof start !== 'number' || typeof end !== 'number') return { start: null, end: null };
+        if (!Number.isFinite(start) || !Number.isFinite(end)) return { start: null, end: null };
+        if (!Number.isInteger(start) || !Number.isInteger(end)) return { start: null, end: null };
+        if (start < 0 || end <= start || end - start !== quote.length) return { start: null, end: null };
+        return { start, end };
+      };
+      const normalizeItem = (raw, index, prefix) => {
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+        const quote = typeof raw.quote === 'string' && raw.quote.length > 0 ? raw.quote : null;
+        const pos = normalizePos(raw.quoteStart, raw.quoteEnd, quote);
+        const source = raw.source === 'constraint' ? 'constraint' : raw.source === 'template' ? 'template' : 'original';
+        const quoteTarget = raw.quoteTarget === 'constraint' ? 'constraint' : 'source';
+        const autoAdded = raw.autoAdded === true;
+        const verified = typeof raw.verified === 'boolean' ? raw.verified : quote !== null && source !== 'template';
+        return {
+          ...raw,
+          id: typeof raw.id === 'string' && raw.id.length > 0 ? raw.id : `${prefix}-${index + 1}`,
+          source,
+          quoteTarget,
+          autoAdded,
+          quote,
+          quoteStart: pos.start,
+          quoteEnd: pos.end,
+          verified,
+        };
+      };
+      const goal = normalizeItem(rawGoal, 0, 'goal');
+      if (!goal) return null;
+      const hardRequirements = value.hardRequirements
+        .map((item, index) => normalizeItem(item, index, 'hard'))
+        .filter(Boolean);
+      const pendingQuestions = value.pendingQuestions
+        .map((item, index) => normalizeItem(item, index, 'pending'))
+        .filter(Boolean);
+      const suggestions = value.suggestions
+        .map((item, index) => normalizeItem(item, index, 'suggestion'))
+        .filter(Boolean);
+      return { schemaVersion: 1, goal, hardRequirements, pendingQuestions, suggestions };
+    }
+
+    /**
+     * E01：在当前输入框中定位 quote 范围。只认 quoteTarget=source、verified!==false 且 exact 命中的引文；
+     * 有位置时必须边界与精确命中二次校验，失败返回 null（不伪造跳转）。
+     */
+    function locateClientKeyQuoteRange(sourceText, item) {
+      if (typeof sourceText !== 'string' || !item || typeof item !== 'object') return null;
+      if (typeof item.quote !== 'string' || item.quote.length === 0) return null;
+      if (item.quoteTarget !== 'source') return null;
+      if (item.verified === false) return null;
+      const quote = item.quote;
+      const hasStart = typeof item.quoteStart === 'number' && Number.isFinite(item.quoteStart);
+      const hasEnd = typeof item.quoteEnd === 'number' && Number.isFinite(item.quoteEnd);
+      if (hasStart || hasEnd) {
+        if (!hasStart || !hasEnd) return null;
+        const start = item.quoteStart;
+        const end = item.quoteEnd;
+        if (!Number.isInteger(start) || !Number.isInteger(end)) return null;
+        if (start < 0 || end <= start || end > sourceText.length) return null;
+        if (end - start !== quote.length) return null;
+        if (sourceText.slice(start, end) !== quote) return null;
+        return { start, end };
+      }
+      const start = sourceText.indexOf(quote);
+      if (start < 0) return null;
+      const end = start + quote.length;
+      if (end > sourceText.length || sourceText.slice(start, end) !== quote) return null;
+      return { start, end };
+    }
+
+    function clientKeyRequirementVerified(item) {
+      if (!item || typeof item !== 'object') return false;
+      if (typeof item.verified === 'boolean') return item.verified;
+      return typeof item.quote === 'string' && item.quote.length > 0 && item.source !== 'template';
+    }
+
+    function clientKeyRequirementSourceKey(item, section) {
+      if (!item) return 'keyReqMissing';
+      if (item.source === 'constraint') return 'keyReqSourceConstraint';
+      if (item.source === 'template') return section === 'suggestions' ? 'keyReqSourceTemplate' : 'keyReqTemplateQuestion';
+      return 'keyReqSourceOriginal';
     }
 
     /** 响应归一：保留全部旧字段，只在顶层补/规范 outcome、contentIssues、delta。 */
@@ -6251,6 +6496,8 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           }
         });
         const [sourceFoldOpen, setSourceFoldOpen] = React.useState(false);
+        const [keyReqExpanded, setKeyReqExpanded] = React.useState(null);
+        const keyReqJumpRef = React.useRef(null);
         const [topOffset, setTopOffset] = React.useState(40);
 
         const toastTimer = React.useRef(null);
@@ -8410,6 +8657,29 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
          */
         const taRef = React.useRef(null);
 
+        // E01：源输入框折叠时，先展开并在渲染后聚焦/选中待定位的 quote 范围。
+        React.useEffect(() => {
+          const pending = keyReqJumpRef.current;
+          if (!pending) return;
+          const el = taRef.current;
+          if (!el) return;
+          const range = locateClientKeyQuoteRange(text, pending);
+          if (!range) {
+            keyReqJumpRef.current = null;
+            return;
+          }
+          keyReqJumpRef.current = null;
+          if (typeof el.focus === 'function') el.focus();
+          if (typeof el.setSelectionRange === 'function') el.setSelectionRange(range.start, range.end);
+          if (typeof el.scrollIntoView === 'function') {
+            try {
+              el.scrollIntoView({ block: 'center' });
+            } catch {
+              // 测试环境无布局实现时忽略
+            }
+          }
+        }, [sourceFoldOpen, text, rewrite]);
+
         function lastUsedAtForProfile(item) {
           let latest = 0;
           results.forEach((record) => {
@@ -8988,6 +9258,150 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         function toggleSourceFold() {
           sourceFoldRestoreRef.current = bodyRef.current ? bodyRef.current.scrollTop : 0;
           setSourceFoldOpen((prev) => !prev);
+        }
+
+        function activateKeyRequirement(section, item) {
+          const expandedId = `${section}:${item && item.id ? item.id : ''}`;
+          const range = locateClientKeyQuoteRange(text, item);
+          if (range) {
+            setKeyReqExpanded(expandedId);
+            const el = taRef.current;
+            if (el) {
+              if (typeof el.focus === 'function') el.focus();
+              if (typeof el.setSelectionRange === 'function') el.setSelectionRange(range.start, range.end);
+              if (typeof el.scrollIntoView === 'function') {
+                try {
+                  el.scrollIntoView({ block: 'center' });
+                } catch {
+                  // 测试环境无布局实现时忽略
+                }
+              }
+            } else {
+              keyReqJumpRef.current = item;
+              setSourceFoldOpen(true);
+            }
+            return;
+          }
+          // 无法定位（constraint / 旧响应 / quote 缺失）：只展开或收起引用，不伪造跳转。
+          setKeyReqExpanded((prev) => (prev === expandedId ? null : expandedId));
+        }
+
+        function renderKeyRequirementItem(section, item) {
+          const expandedId = `${section}:${item.id}`;
+          const open = keyReqExpanded === expandedId;
+          const quote = typeof item.quote === 'string' && item.quote.length > 0 ? item.quote : null;
+          const range = locateClientKeyQuoteRange(text, item);
+          const jumpable = Boolean(range);
+          const sourceKey = clientKeyRequirementSourceKey(item, section);
+          const autoAdded = item.autoAdded === true;
+          const verified = clientKeyRequirementVerified(item);
+          const mainText =
+            section === 'goal'
+              ? item.text || ''
+              : section === 'suggestions'
+                ? `${item.label || ''}${item.hint ? `：${item.hint}` : ''}`
+                : item.label || item.text || '';
+          const hint = jumpable ? t('keyReqJumpHint') : quote ? t('keyReqNoLocate') : t('keyReqQuoteMissing');
+          const metaLabel = [
+            t(sourceKey),
+            ...(autoAdded ? [t('keyReqAuto')] : []),
+            verified ? t('keyReqVerified') : t('keyReqUnverified'),
+          ].join(' · ');
+          return h(
+            'button',
+            {
+              type: 'button',
+              key: expandedId,
+              className: `pe-keyreq-item${jumpable ? ' is-jump' : ''}`,
+              'data-pe-key-id': item.id,
+              'data-pe-key-source': item.source || 'original',
+              'data-pe-key-auto': autoAdded ? 'true' : 'false',
+              'data-pe-key-verified': verified ? 'true' : 'false',
+              'data-pe-key-action': jumpable ? 'jump' : 'quote',
+              'aria-expanded': open ? 'true' : 'false',
+              'aria-label': `${mainText} · ${metaLabel} · ${hint}`,
+              onClick: () => activateKeyRequirement(section, item),
+            },
+            h('span', { className: 'pe-keyreq-item-main' }, mainText),
+            h(
+              'span',
+              { className: 'pe-keyreq-meta' },
+              h('span', { className: 'pe-keyreq-badge', 'data-pe-key-source-label': 'true' }, t(sourceKey)),
+              autoAdded
+                ? h('span', { className: 'pe-keyreq-badge', 'data-pe-key-auto-label': 'true' }, t('keyReqAuto'))
+                : null,
+              h(
+                'span',
+                { className: 'pe-keyreq-badge', 'data-pe-key-verified-label': 'true' },
+                verified ? t('keyReqVerified') : t('keyReqUnverified'),
+              ),
+              h('span', { className: 'pe-keyreq-hint' }, hint),
+            ),
+            section === 'suggestions' && item.template
+              ? h('span', { className: 'pe-keyreq-template', 'data-pe-key-template': 'true' }, item.template)
+              : null,
+            open
+              ? h(
+                  'span',
+                  { className: 'pe-keyreq-quote', 'data-pe-key-quote': 'true' },
+                  `${t('keyReqQuoteLabel')}${quote || t('keyReqQuoteMissing')}`,
+                )
+              : null,
+          );
+        }
+
+        function renderKeyRequirementsPanel() {
+          const normalized = normalizeClientKeyRequirements(rewrite && rewrite.keyRequirements);
+          const missing = !normalized;
+          const sections = [
+            { key: 'goal', title: t('keyReqGoal'), items: missing ? [] : [normalized.goal] },
+            { key: 'hard', title: t('keyReqHard'), items: missing ? [] : normalized.hardRequirements },
+            { key: 'pending', title: t('keyReqPending'), items: missing ? [] : normalized.pendingQuestions },
+            { key: 'suggestions', title: t('keyReqSuggestions'), items: missing ? [] : normalized.suggestions },
+          ];
+          return h(
+            'section',
+            {
+              className: 'pe-keyreq',
+              key: 'key-requirements',
+              'data-pe-key-requirements': 'true',
+              ...(missing ? { 'data-pe-key-missing': 'true' } : {}),
+              'aria-label': t('keyReqTitle'),
+            },
+            h('div', { className: 'pe-keyreq-head' }, h('span', null, t('keyReqTitle'))),
+            missing
+              ? h(
+                  'div',
+                  { className: 'pe-keyreq-missing', 'data-pe-key-missing-banner': 'true' },
+                  `${t('keyReqMissing')} · ${t('keyReqMissingHint')}`,
+                )
+              : null,
+            sections.map((section) =>
+              h(
+                'div',
+                {
+                  className: 'pe-keyreq-section',
+                  key: section.key,
+                  'data-pe-key-section': section.key,
+                  'data-pe-key-count': String(section.items.length),
+                },
+                h('div', { className: 'pe-keyreq-section-title' }, `${section.title} (${section.items.length})`),
+                missing
+                  ? h(
+                      'div',
+                      { className: 'pe-keyreq-missing', 'data-pe-key-section-missing': 'true' },
+                      t('keyReqMissing'),
+                    )
+                  : section.items.length === 0
+                    ? h('div', { className: 'pe-keyreq-empty' }, t('keyReqEmpty'))
+                    : h(
+                        'div',
+                        { className: 'pe-keyreq-list' },
+                        section.items.map((item) => renderKeyRequirementItem(section.key, item)),
+                      ),
+              ),
+            ),
+          );
         }
 
         function revert() {
@@ -12088,6 +12502,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                             t('editResult'),
                           ),
                     ),
+                    renderKeyRequirementsPanel(),
                     fallbackView.visible
                       ? h(
                           'div',
@@ -13252,6 +13667,10 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         mergeClientCleanupReceipt,
         cleanupLayerLabel,
         normalizeRewritePayload,
+        normalizeClientKeyRequirements,
+        locateClientKeyQuoteRange,
+        clientKeyRequirementVerified,
+        clientKeyRequirementSourceKey,
         resolveClientOutcome,
         normalizeClientModelSource,
         resolveModelSourceView,

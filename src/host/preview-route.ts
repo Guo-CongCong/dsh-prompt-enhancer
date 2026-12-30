@@ -30,6 +30,7 @@ import {
   type ConstraintLedgerProcessSuccess,
 } from '../core/constraints.js';
 import { createEnhancerEngine } from '../core/engine.js';
+import { buildKeyRequirements } from '../core/key-requirements.js';
 import { planConstraintNoticeDetailed } from '../core/notice.js';
 import { preprocess } from '../core/preprocess.js';
 import {
@@ -3766,8 +3767,19 @@ function finalizeRewrite(args: {
   }
 
   if (isClientCancelled(signal)) throw new CancelledError();
+  const ok = finalOutcome.provider !== 'none' && underMinFailure === undefined;
+  // E01：仅在成功 finalize 出口构建关键要求；/rewrite 与 /rewrite/stream done 共用同一结果，不写入 results。
+  const keyRequirements = ok
+    ? buildKeyRequirements({
+        sourceText: prepared.sourceText,
+        constraintText: prepared.constraintText,
+        decision: prepared.decision,
+        questionBundle,
+      })
+    : undefined;
   return {
-    ok: finalOutcome.provider !== 'none' && underMinFailure === undefined,
+    ok,
+    ...(keyRequirements ? { keyRequirements } : {}),
     id: resultId,
     persisted,
     ...(persistSkipped ? { persistSkipped } : {}),
