@@ -31,6 +31,8 @@ import {
 } from '../core/constraints.js';
 import { createEnhancerEngine } from '../core/engine.js';
 import { buildKeyRequirements } from '../core/key-requirements.js';
+import { buildTaskBook } from '../core/task-book.js';
+import { buildMeaningfulDiff } from '../core/meaningful-diff.js';
 import { planConstraintNoticeDetailed } from '../core/notice.js';
 import { preprocess } from '../core/preprocess.js';
 import {
@@ -3777,9 +3779,32 @@ function finalizeRewrite(args: {
         questionBundle,
       })
     : undefined;
+  // E02/E03：仅成功 finalize 出口附加任务书与语义差异；与 keyRequirements 同源返回给 /rewrite 与 /rewrite/stream done。
+  const taskBook = ok
+    ? buildTaskBook({
+        keyRequirements,
+        decision: prepared.decision,
+        sourceText: prepared.sourceText,
+        finalText,
+      })
+    : undefined;
+  const meaningfulDiff = ok
+    ? buildMeaningfulDiff({
+        sourceText: prepared.sourceText,
+        changeOriginal,
+        finalText,
+        compareBase: prepared.stage === 'refine' ? 'refineBase' : 'source',
+        keyRequirements,
+        deliveryCheck,
+        contentIssues,
+        delta: refineDelta,
+      })
+    : undefined;
   return {
     ok,
     ...(keyRequirements ? { keyRequirements } : {}),
+    ...(taskBook ? { taskBook } : {}),
+    ...(meaningfulDiff ? { meaningfulDiff } : {}),
     id: resultId,
     persisted,
     ...(persistSkipped ? { persistSkipped } : {}),

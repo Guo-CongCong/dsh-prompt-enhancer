@@ -861,6 +861,52 @@ window.__ModuleLoader__.load({
       keyReqUnverified: '未验证',
       keyReqJumpHint: '定位到输入框对应原文',
       keyReqNoLocate: '无法定位，仅展开引用',
+      taskBookTitle: '任务书视图',
+      taskBookShort: '短版任务书',
+      taskBookFull: '完整任务书',
+      taskBookCopyCurrent: '复制当前视图',
+      taskBookSourceLocal: '本地确定性生成',
+      taskBookSourceResult: '完整结果原文',
+      taskBookMissing: '短版未提供/未验证',
+      taskBookMissingHint: '旧响应或旧记录未提供任务书视图；保持旧完整结果展示，未本地猜测补齐',
+      taskBookCharCount: '{n} 字符',
+      taskBookDefaultFull: '检测到显式复杂结构，默认显示完整任务书',
+      taskBookDefaultShort: '普通任务，默认显示短版任务书',
+      diffTitle: '语义差异（风险优先）',
+      diffViewRisks: '仅看风险',
+      diffViewAll: '全部改动',
+      diffViewOriginal: '原文',
+      diffMissing: '差异视图未提供/未验证',
+      diffMissingHint: '旧响应或旧记录未提供差异视图；未本地推断或补造',
+      diffNoRisks: '未识别到五类关键变化（不替代交付检查）',
+      diffPriority: '优先级：金额 → 否定 → 日期 → 对象 → 单位',
+      diffCompareSource: '改前引用：本轮改前',
+      diffCompareRefineBase: '改前引用：本轮改前 · refine 改前',
+      diffRiskAmount: '金额/数值',
+      diffRiskNegation: '否定',
+      diffRiskDate: '日期/时间',
+      diffRiskObject: '受保护对象',
+      diffRiskUnit: '单位/计量',
+      diffGuardedTitle: '交付保护项（非五类语义差异）',
+      diffGuardedEmpty: '无交付保护项',
+      diffBefore: '改前',
+      diffAfter: '改后',
+      diffBeforeQuote: '改前引文',
+      diffAfterQuote: '改后引文',
+      diffEvidence: '证据',
+      diffOriginalTitle: '原文（sourceText，精确）',
+      diffSentenceChanges: '句子级变化',
+      diffNoSentenceChanges: '无句子级变化',
+      diffRiskMark: '风险',
+      diffOpEqual: '未变',
+      diffOpReplace: '替换',
+      diffOpAdd: '新增',
+      diffOpRemove: '删除',
+      diffRiskSourceSemantic: '本地语义差异',
+      diffGuardedSourceDelivery: '交付检查',
+      diffGuardedSourceContent: '内容检查',
+      diffGuardedSourceDelta: '增量落实',
+      diffOriginalEmpty: '原文为空',
       traceEnable: '开启隐私模式',
       traceDisable: '关闭隐私模式',
       traceOn: '本窗口隐私模式已开启',
@@ -1428,6 +1474,52 @@ window.__ModuleLoader__.load({
       keyReqUnverified: 'Unverified',
       keyReqJumpHint: 'Locate matching text in the input',
       keyReqNoLocate: 'Cannot locate; expand quote only',
+      taskBookTitle: 'Task brief view',
+      taskBookShort: 'Short task brief',
+      taskBookFull: 'Full task brief',
+      taskBookCopyCurrent: 'Copy current view',
+      taskBookSourceLocal: 'Deterministic local projection',
+      taskBookSourceResult: 'Exact result text',
+      taskBookMissing: 'Short brief not provided / unverified',
+      taskBookMissingHint: 'Old response or record has no task brief view; the old full result stays visible and nothing is fabricated locally',
+      taskBookCharCount: '{n} chars',
+      taskBookDefaultFull: 'Explicit complex structure detected; showing the full task brief by default',
+      taskBookDefaultShort: 'Regular task; showing the short task brief by default',
+      diffTitle: 'Semantic diff (risk first)',
+      diffViewRisks: 'Risks only',
+      diffViewAll: 'All changes',
+      diffViewOriginal: 'Original',
+      diffMissing: 'Diff view not provided / unverified',
+      diffMissingHint: 'Old response or record has no diff view; nothing inferred or fabricated locally',
+      diffNoRisks: 'No key changes detected in the five classes (does not replace delivery checks)',
+      diffPriority: 'Priority: amount → negation → date → object → unit',
+      diffCompareSource: 'Before reference: current-round baseline',
+      diffCompareRefineBase: 'Before reference: current-round baseline · refine baseline',
+      diffRiskAmount: 'Amount / numeric',
+      diffRiskNegation: 'Negation',
+      diffRiskDate: 'Date / time',
+      diffRiskObject: 'Protected object',
+      diffRiskUnit: 'Unit / measure',
+      diffGuardedTitle: 'Delivery guard items (not semantic diffs)',
+      diffGuardedEmpty: 'No delivery guard items',
+      diffBefore: 'Before',
+      diffAfter: 'After',
+      diffBeforeQuote: 'Before quote',
+      diffAfterQuote: 'After quote',
+      diffEvidence: 'Evidence',
+      diffOriginalTitle: 'Original (sourceText, exact)',
+      diffSentenceChanges: 'Sentence changes',
+      diffNoSentenceChanges: 'No sentence changes',
+      diffRiskMark: 'Risk',
+      diffOpEqual: 'Unchanged',
+      diffOpReplace: 'Replace',
+      diffOpAdd: 'Added',
+      diffOpRemove: 'Removed',
+      diffRiskSourceSemantic: 'Local semantic diff',
+      diffGuardedSourceDelivery: 'Delivery check',
+      diffGuardedSourceContent: 'Content check',
+      diffGuardedSourceDelta: 'Refine delta',
+      diffOriginalEmpty: 'Original text is empty',
       traceEnable: 'Enable private mode',
       traceDisable: 'Disable private mode',
       traceOn: 'Private mode is on for this window',
@@ -4682,6 +4774,181 @@ white-space: pre-wrap;
 overflow-wrap: anywhere
 }
 
+.pe-taskbook,
+.pe-meandiff {
+margin: 0 0 var(--pe-space-2);
+padding: var(--pe-space-2);
+border: 1px solid var(--pe-border-1);
+border-radius: 8px;
+background: var(--pe-surface-1);
+max-height: 420px;
+overflow-y: auto;
+min-width: 0
+}
+
+.pe-taskbook-head,
+.pe-meandiff-head {
+display: flex;
+flex-wrap: wrap;
+align-items: center;
+gap: var(--pe-space-1);
+margin-bottom: var(--pe-space-1);
+font-size: var(--pe-font-ui);
+font-weight: 600;
+color: var(--pe-text-1)
+}
+
+.pe-taskbook-tabs,
+.pe-meandiff-tabs {
+display: flex;
+flex-wrap: wrap;
+gap: 4px;
+margin-bottom: var(--pe-space-1)
+}
+
+.pe-taskbook-tab,
+.pe-meandiff-tab {
+padding: 3px 8px;
+border: 1px solid var(--pe-border-1);
+border-radius: 5px;
+background: transparent;
+color: var(--pe-text-2);
+font: inherit;
+cursor: pointer
+}
+
+.pe-taskbook-tab.is-active,
+.pe-meandiff-tab.is-active {
+border-color: var(--pe-accent, var(--pe-border-1));
+color: var(--pe-text-1);
+font-weight: 600
+}
+
+.pe-taskbook-tab:focus-visible,
+.pe-meandiff-tab:focus-visible,
+.pe-taskbook-text:focus-visible,
+.pe-meandiff-body:focus-visible,
+.pe-meandiff-item:focus-visible {
+outline: var(--pe-focus-ring-width) solid var(--pe-focus-ring);
+outline-offset: var(--pe-focus-ring-offset);
+box-shadow: none
+}
+
+.pe-taskbook-missing,
+.pe-meandiff-missing,
+.pe-taskbook-meta,
+.pe-meandiff-note,
+.pe-taskbook-empty,
+.pe-meandiff-empty {
+padding: var(--pe-space-1) 0;
+font-size: var(--pe-font-ui);
+color: var(--pe-text-3);
+overflow-wrap: anywhere
+}
+
+.pe-taskbook-text,
+.pe-meandiff-original {
+padding: var(--pe-space-1);
+border: 1px solid var(--pe-border-1);
+border-radius: 6px;
+background: var(--pe-surface-2, transparent);
+font-size: var(--pe-font-ui);
+color: var(--pe-text-1);
+white-space: pre-wrap;
+overflow-wrap: anywhere
+}
+
+.pe-meandiff-body {
+max-height: 320px;
+overflow-y: auto;
+min-width: 0
+}
+
+.pe-meandiff-section-title {
+margin-top: var(--pe-space-2);
+margin-bottom: var(--pe-space-1);
+font-size: var(--pe-font-ui);
+font-weight: 600;
+color: var(--pe-text-2)
+}
+
+.pe-meandiff-list {
+display: flex;
+flex-direction: column;
+gap: var(--pe-space-1);
+min-width: 0
+}
+
+.pe-meandiff-item {
+display: flex;
+flex-direction: column;
+gap: 3px;
+min-width: 0;
+padding: 6px 8px;
+border: 1px solid var(--pe-border-1);
+border-radius: 6px;
+background: transparent;
+font-size: var(--pe-font-ui);
+color: var(--pe-text-1);
+overflow-wrap: anywhere
+}
+
+.pe-meandiff-item-meta {
+display: flex;
+flex-wrap: wrap;
+align-items: center;
+gap: 4px;
+font-size: var(--pe-font-nano);
+color: var(--pe-text-3)
+}
+
+.pe-meandiff-badge {
+display: inline-block;
+padding: 0 5px;
+border: 1px solid var(--pe-border-1);
+border-radius: 4px
+}
+
+.pe-meandiff-quote {
+margin-top: 2px;
+padding: 4px 6px;
+border-left: 2px solid var(--pe-border-1);
+font-size: var(--pe-font-nano);
+color: var(--pe-text-2);
+white-space: pre-wrap;
+overflow-wrap: anywhere
+}
+
+.pe-meandiff-sentence {
+display: flex;
+flex-direction: column;
+gap: 3px;
+padding: 5px 7px;
+border: 1px solid var(--pe-border-1);
+border-radius: 6px;
+font-size: var(--pe-font-ui);
+overflow-wrap: anywhere
+}
+
+.pe-meandiff-sentence.is-add {
+border-left: 3px solid var(--pe-success, var(--pe-border-1))
+}
+
+.pe-meandiff-sentence.is-remove {
+border-left: 3px solid var(--pe-danger, var(--pe-border-1))
+}
+
+.pe-meandiff-sentence.is-replace {
+border-left: 3px solid var(--pe-warn, var(--pe-border-1))
+}
+
+.pe-meandiff-mark {
+padding: 0 2px;
+border-radius: 3px;
+background: var(--pe-warn-bg, rgba(255, 196, 0, 0.25));
+color: inherit
+}
+
 .pe-rich-p {
 margin: 0 0 var(--pe-space-2);
 white-space: pre-wrap;
@@ -5396,6 +5663,176 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
       if (item.source === 'constraint') return 'keyReqSourceConstraint';
       if (item.source === 'template') return section === 'suggestions' ? 'keyReqSourceTemplate' : 'keyReqTemplateQuestion';
       return 'keyReqSourceOriginal';
+    }
+
+    /** E02：严格校验任务书响应；缺失或畸形返回 null，由 UI 展示“短版未提供/未验证”。 */
+    function normalizeClientTaskBook(value) {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+      if (value.schemaVersion !== 1) return null;
+      if (value.defaultView !== 'short' && value.defaultView !== 'full') return null;
+      if (typeof value.complexStructure !== 'boolean') return null;
+      if (value.verified !== true) return null;
+      const shortView = value.short;
+      const fullView = value.full;
+      if (!shortView || typeof shortView !== 'object' || Array.isArray(shortView)) return null;
+      if (!fullView || typeof fullView !== 'object' || Array.isArray(fullView)) return null;
+      if (typeof shortView.text !== 'string' || typeof fullView.text !== 'string') return null;
+      if (!Number.isInteger(shortView.charCount) || shortView.charCount !== shortView.text.length) return null;
+      if (!Number.isInteger(fullView.charCount) || fullView.charCount !== fullView.text.length) return null;
+      if (shortView.source !== 'local' || fullView.source !== 'result') return null;
+      return {
+        schemaVersion: 1,
+        defaultView: value.defaultView,
+        complexStructure: value.complexStructure,
+        short: { text: shortView.text, charCount: shortView.charCount, source: 'local' },
+        full: { text: fullView.text, charCount: fullView.charCount, source: 'result' },
+        verified: true,
+      };
+    }
+
+    function resolveClientTaskBookView(taskBook, requestedView, requestedKey, identity) {
+      if (!taskBook) return '';
+      if (
+        requestedKey &&
+        identity &&
+        requestedKey === identity &&
+        (requestedView === 'short' || requestedView === 'full')
+      ) {
+        return requestedView;
+      }
+      return taskBook.defaultView;
+    }
+
+    function clientTaskBookTextForView(taskBook, view) {
+      if (!taskBook) return '';
+      return view === 'full' ? taskBook.full.text : taskBook.short.text;
+    }
+
+    function normalizeClientTaskBookView(view) {
+      return view === 'short' || view === 'full' ? view : 'short';
+    }
+
+    /** E03：严格校验语义差异响应；缺失或畸形返回 null，由 UI 展示“差异视图未提供/未验证”。 */
+    function normalizeClientMeaningfulDiff(value) {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+      if (value.schemaVersion !== 1) return null;
+      if (typeof value.originalText !== 'string') return null;
+      if (value.compareBase !== 'source' && value.compareBase !== 'refineBase') return null;
+      if (!Array.isArray(value.priority) || !Array.isArray(value.riskItems) || !Array.isArray(value.guardedItems)) {
+        return null;
+      }
+      if (!Array.isArray(value.sentenceChanges) || typeof value.unverified !== 'boolean') return null;
+      const validClasses = new Set(['amount', 'negation', 'date', 'object', 'unit']);
+      const priority = value.priority.filter((item) => validClasses.has(item));
+      if (priority.length !== value.priority.length) return null;
+      const riskItems = [];
+      for (const raw of value.riskItems) {
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+        if (typeof raw.id !== 'string' || !validClasses.has(raw.class)) continue;
+        if (typeof raw.before !== 'string' || typeof raw.after !== 'string') continue;
+        if (!raw.evidence || typeof raw.evidence !== 'object' || Array.isArray(raw.evidence)) continue;
+        if (typeof raw.evidence.beforeQuote !== 'string' || typeof raw.evidence.afterQuote !== 'string') continue;
+        riskItems.push({
+          id: raw.id,
+          class: raw.class,
+          source: typeof raw.source === 'string' ? raw.source : 'semantic',
+          title: typeof raw.title === 'string' ? raw.title : raw.class,
+          before: raw.before,
+          after: raw.after,
+          evidence: {
+            beforeQuote: raw.evidence.beforeQuote,
+            afterQuote: raw.evidence.afterQuote,
+            ...(typeof raw.evidence.requirementId === 'string' && raw.evidence.requirementId
+              ? { requirementId: raw.evidence.requirementId }
+              : {}),
+          },
+          verified: raw.verified === true,
+        });
+      }
+      const guardedItems = [];
+      for (const raw of value.guardedItems) {
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+        if (typeof raw.id !== 'string' || typeof raw.source !== 'string') continue;
+        guardedItems.push({
+          id: raw.id,
+          source: raw.source,
+          kind: typeof raw.kind === 'string' ? raw.kind : '',
+          title: typeof raw.title === 'string' ? raw.title : raw.kind || raw.source,
+          evidence: typeof raw.evidence === 'string' ? raw.evidence : '',
+          verified: raw.verified !== false,
+          ...(typeof raw.detail === 'string' && raw.detail ? { detail: raw.detail } : {}),
+        });
+      }
+      const sentenceChanges = [];
+      for (const raw of value.sentenceChanges) {
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+        if (typeof raw.id !== 'string') continue;
+        if (!['equal', 'replace', 'add', 'remove'].includes(raw.op)) continue;
+        const riskClasses = Array.isArray(raw.riskClasses)
+          ? raw.riskClasses.filter((item) => validClasses.has(item))
+          : [];
+        sentenceChanges.push({
+          id: raw.id,
+          op: raw.op,
+          before: typeof raw.before === 'string' ? raw.before : null,
+          after: typeof raw.after === 'string' ? raw.after : null,
+          beforeQuote: typeof raw.beforeQuote === 'string' ? raw.beforeQuote : null,
+          afterQuote: typeof raw.afterQuote === 'string' ? raw.afterQuote : null,
+          beforeStart: Number.isInteger(raw.beforeStart) ? raw.beforeStart : null,
+          beforeEnd: Number.isInteger(raw.beforeEnd) ? raw.beforeEnd : null,
+          afterStart: Number.isInteger(raw.afterStart) ? raw.afterStart : null,
+          afterEnd: Number.isInteger(raw.afterEnd) ? raw.afterEnd : null,
+          segments: raw.segments && typeof raw.segments === 'object' ? raw.segments : null,
+          riskIds: Array.isArray(raw.riskIds) ? raw.riskIds.filter((item) => typeof item === 'string') : [],
+          riskClasses,
+          verified: raw.verified === true,
+        });
+      }
+      return {
+        schemaVersion: 1,
+        originalText: value.originalText,
+        compareBase: value.compareBase,
+        priority,
+        riskItems,
+        guardedItems,
+        sentenceChanges,
+        unverified: value.unverified,
+      };
+    }
+
+    function resolveClientMeaningfulDiffView(diff, requestedView, requestedKey, identity) {
+      if (!diff) return 'risks';
+      if (
+        requestedKey &&
+        identity &&
+        requestedKey === identity &&
+        (requestedView === 'risks' || requestedView === 'all' || requestedView === 'original')
+      ) {
+        return requestedView;
+      }
+      return 'risks';
+    }
+
+    function normalizeClientMeaningfulDiffView(view) {
+      return view === 'risks' || view === 'all' || view === 'original' ? view : 'risks';
+    }
+
+    function clientMeaningfulDiffClassKey(value) {
+      if (value === 'amount') return 'diffRiskAmount';
+      if (value === 'negation') return 'diffRiskNegation';
+      if (value === 'date') return 'diffRiskDate';
+      if (value === 'object') return 'diffRiskObject';
+      return 'diffRiskUnit';
+    }
+
+    function clientMeaningfulDiffGuardSourceKey(value) {
+      if (value === 'deliveryCheck') return 'diffGuardedSourceDelivery';
+      if (value === 'contentIssues') return 'diffGuardedSourceContent';
+      return 'diffGuardedSourceDelta';
+    }
+
+    function clientMeaningfulDiffCompareKey(compareBase) {
+      return compareBase === 'refineBase' ? 'diffCompareRefineBase' : 'diffCompareSource';
     }
 
     /** 响应归一：保留全部旧字段，只在顶层补/规范 outcome、contentIssues、delta。 */
@@ -6498,6 +6935,10 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         const [sourceFoldOpen, setSourceFoldOpen] = React.useState(false);
         const [keyReqExpanded, setKeyReqExpanded] = React.useState(null);
         const keyReqJumpRef = React.useRef(null);
+        const [taskBookView, setTaskBookView] = React.useState('');
+        const [taskBookViewKey, setTaskBookViewKey] = React.useState('');
+        const [meaningfulDiffView, setMeaningfulDiffView] = React.useState('');
+        const [meaningfulDiffViewKey, setMeaningfulDiffViewKey] = React.useState('');
         const [topOffset, setTopOffset] = React.useState(40);
 
         const toastTimer = React.useRef(null);
@@ -9404,6 +9845,428 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           );
         }
 
+        function activateTaskBookView(nextView) {
+          const normalized = normalizeClientTaskBookView(nextView);
+          setTaskBookViewKey(rewriteIdentity);
+          setTaskBookView(normalized);
+        }
+
+        function copyTaskBookCurrentView() {
+          if (!taskBookNormalized) return;
+          const view = taskBookEffectiveView || taskBookNormalized.defaultView;
+          copy(clientTaskBookTextForView(taskBookNormalized, view), t('copied'));
+        }
+
+        function renderTaskBookPanel() {
+          if (!taskBookNormalized) {
+            return h(
+              'section',
+              {
+                className: 'pe-taskbook is-missing',
+                key: 'task-book',
+                'data-pe-task-book': 'true',
+                'data-pe-task-book-view': 'none',
+                'data-pe-task-book-missing': 'true',
+                'aria-label': t('taskBookTitle'),
+              },
+              h('div', { className: 'pe-taskbook-head' }, h('span', null, t('taskBookTitle'))),
+              h(
+                'div',
+                { className: 'pe-taskbook-missing', 'data-pe-taskbook-missing-banner': 'true' },
+                `${t('taskBookMissing')} · ${t('taskBookMissingHint')}`,
+              ),
+            );
+          }
+          const view = taskBookEffectiveView || taskBookNormalized.defaultView;
+          const text = clientTaskBookTextForView(taskBookNormalized, view);
+          const sourceKey = view === 'full' ? 'taskBookSourceResult' : 'taskBookSourceLocal';
+          return h(
+            'section',
+            {
+              className: 'pe-taskbook',
+              key: 'task-book',
+              'data-pe-task-book': 'true',
+              'data-pe-task-book-view': view,
+              'data-pe-task-book-default': taskBookNormalized.defaultView,
+              'data-pe-task-book-complex': String(taskBookNormalized.complexStructure),
+              'aria-label': t('taskBookTitle'),
+            },
+            h(
+              'div',
+              { className: 'pe-taskbook-head' },
+              h('span', null, t('taskBookTitle')),
+              h('span', { className: 'pe-spacer' }),
+              h(
+                'span',
+                {
+                  className: 'pe-taskbook-meta',
+                  'data-pe-taskbook-source': view === 'full' ? 'result' : 'local',
+                },
+                `${t(sourceKey)} · ${t('taskBookCharCount').replace('{n}', String(text.length))}`,
+              ),
+            ),
+            h(
+              'div',
+              { className: 'pe-taskbook-tabs', role: 'tablist', 'aria-label': t('taskBookTitle') },
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: `pe-taskbook-tab${view === 'short' ? ' is-active' : ''}`,
+                  role: 'tab',
+                  'aria-selected': view === 'short' ? 'true' : 'false',
+                  'data-pe-taskbook-tab': 'short',
+                  'data-pe-action': 'taskbook-short',
+                  onClick: () => activateTaskBookView('short'),
+                },
+                t('taskBookShort'),
+              ),
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: `pe-taskbook-tab${view === 'full' ? ' is-active' : ''}`,
+                  role: 'tab',
+                  'aria-selected': view === 'full' ? 'true' : 'false',
+                  'data-pe-taskbook-tab': 'full',
+                  'data-pe-action': 'taskbook-full',
+                  onClick: () => activateTaskBookView('full'),
+                },
+                t('taskBookFull'),
+              ),
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'pe-btn pe-btn-ghost pe-btn-xs',
+                  'data-pe-action': 'taskbook-copy',
+                  'aria-label': t('taskBookCopyCurrent'),
+                  onClick: copyTaskBookCurrentView,
+                },
+                t('taskBookCopyCurrent'),
+              ),
+            ),
+            h(
+              'div',
+              { className: 'pe-taskbook-meta', 'data-pe-taskbook-default-note': 'true' },
+              taskBookNormalized.defaultView === 'full' ? t('taskBookDefaultFull') : t('taskBookDefaultShort'),
+            ),
+            h(
+              'div',
+              {
+                className: 'pe-taskbook-text',
+                'data-pe-taskbook-text': 'true',
+                'data-pe-taskbook-text-source': view === 'full' ? 'result' : 'local',
+                tabIndex: 0,
+                'aria-label': view === 'full' ? t('taskBookFull') : t('taskBookShort'),
+              },
+              text,
+            ),
+          );
+        }
+
+        function activateMeaningfulDiffView(nextView) {
+          const normalized = normalizeClientMeaningfulDiffView(nextView);
+          setMeaningfulDiffViewKey(rewriteIdentity);
+          setMeaningfulDiffView(normalized);
+        }
+
+        function renderDiffRiskItem(item, index) {
+          const classKey = clientMeaningfulDiffClassKey(item.class);
+          return h(
+            'article',
+            {
+              className: 'pe-meandiff-item',
+              key: item.id || `risk-${index}`,
+              'data-pe-diff-risk-id': item.id,
+              'data-pe-diff-risk-class': item.class,
+              'data-pe-diff-risk-verified': item.verified ? 'true' : 'false',
+              tabIndex: 0,
+              'aria-label': `${t(classKey)} · ${item.title}`,
+            },
+            h(
+              'div',
+              { className: 'pe-meandiff-item-meta' },
+              h('span', { className: 'pe-meandiff-badge' }, t(classKey)),
+              h('span', { className: 'pe-meandiff-badge' }, t('diffRiskSourceSemantic')),
+              h('span', { className: 'pe-meandiff-badge' }, item.verified ? t('keyReqVerified') : t('keyReqUnverified')),
+            ),
+            h('div', { className: 'pe-meandiff-item-main' }, item.title),
+            h(
+              'div',
+              { className: 'pe-meandiff-item-meta' },
+              `${t('diffBefore')}：${item.before} → ${t('diffAfter')}：${item.after}`,
+            ),
+            h(
+              'div',
+              { className: 'pe-meandiff-quote', 'data-pe-diff-before-quote': 'true' },
+              `${t('diffBeforeQuote')}：${item.evidence.beforeQuote}`,
+            ),
+            h(
+              'div',
+              { className: 'pe-meandiff-quote', 'data-pe-diff-after-quote': 'true' },
+              `${t('diffAfterQuote')}：${item.evidence.afterQuote}`,
+            ),
+            item.evidence.requirementId
+              ? h(
+                  'div',
+                  { className: 'pe-meandiff-item-meta', 'data-pe-diff-requirement-id': item.evidence.requirementId },
+                  `${t('diffEvidence')}：${item.evidence.requirementId}`,
+                )
+              : null,
+          );
+        }
+
+        function renderDiffGuardedItem(item, index) {
+          const sourceKey = clientMeaningfulDiffGuardSourceKey(item.source);
+          return h(
+            'article',
+            {
+              className: 'pe-meandiff-item',
+              key: item.id || `guard-${index}`,
+              'data-pe-diff-guard-id': item.id,
+              'data-pe-diff-guard-source': item.source,
+              'data-pe-diff-guard-kind': item.kind,
+              tabIndex: 0,
+              'aria-label': `${t(sourceKey)} · ${item.title}`,
+            },
+            h(
+              'div',
+              { className: 'pe-meandiff-item-meta' },
+              h('span', { className: 'pe-meandiff-badge' }, t(sourceKey)),
+              h('span', { className: 'pe-meandiff-badge' }, item.kind || '-'),
+              h('span', { className: 'pe-meandiff-badge' }, item.verified ? t('keyReqVerified') : t('keyReqUnverified')),
+            ),
+            h('div', { className: 'pe-meandiff-item-main' }, item.title),
+            h(
+              'div',
+              { className: 'pe-meandiff-quote', 'data-pe-diff-guard-evidence': 'true' },
+              `${t('diffEvidence')}：${item.evidence}`,
+            ),
+            item.detail ? h('div', { className: 'pe-meandiff-item-meta' }, item.detail) : null,
+          );
+        }
+
+        function renderDiffSegments(segments, fallbackText) {
+          if (!Array.isArray(segments) || segments.length === 0) return fallbackText;
+          return segments.map((segment, index) =>
+            segment && segment.changed === true
+              ? h('mark', { className: 'pe-meandiff-mark', key: index }, String(segment.text ?? ''))
+              : h('span', { key: index }, String(segment?.text ?? '')),
+          );
+        }
+
+        function renderMeaningfulDiffSentence(item, index) {
+          const opKey =
+            item.op === 'replace'
+              ? 'diffOpReplace'
+              : item.op === 'add'
+                ? 'diffOpAdd'
+                : item.op === 'remove'
+                  ? 'diffOpRemove'
+                  : 'diffOpEqual';
+          const hasRisk = item.riskIds.length > 0 || item.riskClasses.length > 0;
+          const beforeSegments = item.segments && Array.isArray(item.segments.before) ? item.segments.before : null;
+          const afterSegments = item.segments && Array.isArray(item.segments.after) ? item.segments.after : null;
+          return h(
+            'article',
+            {
+              className: `pe-meandiff-sentence is-${item.op}${hasRisk ? ' has-risk' : ''}`,
+              key: item.id || `sentence-${index}`,
+              'data-pe-diff-sentence': 'true',
+              'data-pe-diff-op': item.op,
+              'data-pe-diff-has-risk': hasRisk ? 'true' : 'false',
+              'data-pe-diff-risk-ids': item.riskIds.join(','),
+              'data-pe-diff-risk-classes': item.riskClasses.join(','),
+              'data-pe-diff-sentence-verified': item.verified ? 'true' : 'false',
+              tabIndex: 0,
+              'aria-label': `${t(opKey)}${hasRisk ? ` · ${t('diffRiskMark')}` : ''}`,
+            },
+            h(
+              'div',
+              { className: 'pe-meandiff-item-meta' },
+              h('span', { className: 'pe-meandiff-badge' }, t(opKey)),
+              ...item.riskClasses.map((cls, clsIndex) =>
+                h(
+                  'span',
+                  { className: 'pe-meandiff-badge', key: `risk-cls-${clsIndex}`, 'data-pe-diff-risk-mark': cls },
+                  `${t('diffRiskMark')} · ${t(clientMeaningfulDiffClassKey(cls))}`,
+                ),
+              ),
+              hasRisk ? null : h('span', { className: 'pe-meandiff-badge' }, t('keyReqVerified')),
+            ),
+            item.op === 'equal'
+              ? h('div', { className: 'pe-meandiff-main' }, item.after ?? item.before ?? '')
+              : [
+                  item.op === 'replace' || item.op === 'remove'
+                    ? h(
+                        'div',
+                        { className: 'pe-meandiff-route', key: 'before' },
+                        h('span', { className: 'pe-meandiff-badge' }, t('diffBefore')),
+                        ' ',
+                        item.before ? renderDiffSegments(beforeSegments, item.before) : '',
+                      )
+                    : null,
+                  item.op === 'replace' || item.op === 'add'
+                    ? h(
+                        'div',
+                        { className: 'pe-meandiff-route', key: 'after' },
+                        h('span', { className: 'pe-meandiff-badge' }, t('diffAfter')),
+                        ' ',
+                        item.after ? renderDiffSegments(afterSegments, item.after) : '',
+                      )
+                    : null,
+                ],
+          );
+        }
+
+        function renderMeaningfulDiffPanel() {
+          if (!meaningfulDiffNormalized) {
+            return h(
+              'section',
+              {
+                className: 'pe-meandiff is-missing',
+                key: 'meaningful-diff',
+                'data-pe-meaningful-diff': 'true',
+                'data-pe-diff-view': 'risks',
+                'data-pe-diff-missing': 'true',
+                'aria-label': t('diffTitle'),
+              },
+              h('div', { className: 'pe-meandiff-head' }, h('span', null, t('diffTitle'))),
+              h(
+                'div',
+                { className: 'pe-meandiff-missing', 'data-pe-diff-missing-banner': 'true' },
+                `${t('diffMissing')} · ${t('diffMissingHint')}`,
+              ),
+            );
+          }
+          const view = meaningfulDiffEffectiveView || 'risks';
+          const compareKey = clientMeaningfulDiffCompareKey(meaningfulDiffNormalized.compareBase);
+          let body = null;
+          if (view === 'risks') {
+            body = [
+              h(
+                'div',
+                { className: 'pe-meandiff-note', key: 'priority', 'data-pe-diff-priority': 'true' },
+                t('diffPriority'),
+              ),
+              h(
+                'div',
+                { className: 'pe-meandiff-section-title', key: 'risk-title' },
+                `${t('diffTitle')} · ${meaningfulDiffNormalized.riskItems.length}`,
+              ),
+              meaningfulDiffNormalized.riskItems.length === 0
+                ? h(
+                    'div',
+                    { className: 'pe-meandiff-empty', key: 'risk-empty', 'data-pe-diff-no-risks': 'true' },
+                    t('diffNoRisks'),
+                  )
+                : h(
+                    'div',
+                    { className: 'pe-meandiff-list', key: 'risk-list', 'data-pe-diff-risk-list': 'true' },
+                    ...meaningfulDiffNormalized.riskItems.map((item, index) => renderDiffRiskItem(item, index)),
+                  ),
+              h(
+                'div',
+                { className: 'pe-meandiff-section-title', key: 'guard-title', 'data-pe-diff-guard-title': 'true' },
+                t('diffGuardedTitle'),
+              ),
+              meaningfulDiffNormalized.guardedItems.length === 0
+                ? h('div', { className: 'pe-meandiff-empty', key: 'guard-empty' }, t('diffGuardedEmpty'))
+                : h(
+                    'div',
+                    { className: 'pe-meandiff-list', key: 'guard-list', 'data-pe-diff-guard-list': 'true' },
+                    ...meaningfulDiffNormalized.guardedItems.map((item, index) => renderDiffGuardedItem(item, index)),
+                  ),
+            ];
+          } else if (view === 'all') {
+            body = [
+              h(
+                'div',
+                { className: 'pe-meandiff-section-title', key: 'sentence-title' },
+                `${t('diffSentenceChanges')} · ${meaningfulDiffNormalized.sentenceChanges.length}`,
+              ),
+              meaningfulDiffNormalized.sentenceChanges.length === 0
+                ? h(
+                    'div',
+                    { className: 'pe-meandiff-empty', key: 'sentence-empty', 'data-pe-diff-no-sentences': 'true' },
+                    t('diffNoSentenceChanges'),
+                  )
+                : h(
+                    'div',
+                    { className: 'pe-meandiff-list', key: 'sentence-list', 'data-pe-diff-sentence-list': 'true' },
+                    ...meaningfulDiffNormalized.sentenceChanges.map((item, index) =>
+                      renderMeaningfulDiffSentence(item, index),
+                    ),
+                  ),
+            ];
+          } else {
+            body = h(
+              'div',
+              {
+                className: 'pe-meandiff-original',
+                key: 'original-text',
+                'data-pe-diff-original': 'true',
+                tabIndex: 0,
+              },
+              meaningfulDiffNormalized.originalText.length > 0
+                ? meaningfulDiffNormalized.originalText
+                : t('diffOriginalEmpty'),
+            );
+          }
+          return h(
+            'section',
+            {
+              className: 'pe-meandiff',
+              key: 'meaningful-diff',
+              'data-pe-meaningful-diff': 'true',
+              'data-pe-diff-view': view,
+              'data-pe-diff-compare-base': meaningfulDiffNormalized.compareBase,
+              'data-pe-diff-unverified': String(meaningfulDiffNormalized.unverified),
+              'aria-label': t('diffTitle'),
+            },
+            h(
+              'div',
+              { className: 'pe-meandiff-head' },
+              h('span', null, t('diffTitle')),
+              h('span', { className: 'pe-spacer' }),
+              h(
+                'span',
+                { className: 'pe-meandiff-badge', 'data-pe-diff-compare-label': 'true' },
+                t(compareKey),
+              ),
+            ),
+            h(
+              'div',
+              { className: 'pe-meandiff-tabs', role: 'tablist', 'aria-label': t('diffTitle') },
+              [
+                { key: 'risks', action: 'diff-risks', label: t('diffViewRisks') },
+                { key: 'all', action: 'diff-all', label: t('diffViewAll') },
+                { key: 'original', action: 'diff-original', label: t('diffViewOriginal') },
+              ].map((tab) =>
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    key: tab.key,
+                    className: `pe-meandiff-tab${view === tab.key ? ' is-active' : ''}`,
+                    role: 'tab',
+                    'aria-selected': view === tab.key ? 'true' : 'false',
+                    'data-pe-diff-tab': tab.key,
+                    'data-pe-action': tab.action,
+                    onClick: () => activateMeaningfulDiffView(tab.key),
+                  },
+                  tab.label,
+                ),
+              ),
+            ),
+            view === 'original'
+              ? h('div', { className: 'pe-meandiff-note', 'data-pe-diff-original-title': 'true' }, t('diffOriginalTitle'))
+              : h('div', { className: 'pe-meandiff-note', 'data-pe-diff-compare-note': 'true' }, t(compareKey)),
+            h('div', { className: 'pe-meandiff-body', 'data-pe-diff-body': 'true', tabIndex: 0 }, body),
+          );
+        }
+
         function revert() {
           if (!undo || !inputActions || typeof inputActions.setDraft !== 'function') return;
           const recordId = typeof undo.recordId === 'string' ? undo.recordId : '';
@@ -9682,6 +10545,21 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         const buildVersion = runtime && runtime.buildVersion ? runtime.buildVersion : '';
         const apiDown = apiReady === false;
         const activeRewriteText = rewriteText || (rewrite && typeof rewrite.text === 'string' ? rewrite.text : '');
+        const rewriteIdentity = rewrite && typeof rewrite.id === 'string' ? rewrite.id : '';
+        const taskBookNormalized = rewrite ? normalizeClientTaskBook(rewrite.taskBook) : null;
+        const taskBookEffectiveView = resolveClientTaskBookView(
+          taskBookNormalized,
+          taskBookView,
+          taskBookViewKey,
+          rewriteIdentity,
+        );
+        const meaningfulDiffNormalized = rewrite ? normalizeClientMeaningfulDiff(rewrite.meaningfulDiff) : null;
+        const meaningfulDiffEffectiveView = resolveClientMeaningfulDiffView(
+          meaningfulDiffNormalized,
+          meaningfulDiffView,
+          meaningfulDiffViewKey,
+          rewriteIdentity,
+        );
         const structuredQuestions = rewrite && Array.isArray(rewrite.questions) ? rewrite.questions : null;
         const activeQuestions =
           structuredQuestions !== null
@@ -12503,6 +13381,8 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                           ),
                     ),
                     renderKeyRequirementsPanel(),
+                    renderTaskBookPanel(),
+                    renderMeaningfulDiffPanel(),
                     fallbackView.visible
                       ? h(
                           'div',
@@ -13671,6 +14551,16 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         locateClientKeyQuoteRange,
         clientKeyRequirementVerified,
         clientKeyRequirementSourceKey,
+        normalizeClientTaskBook,
+        resolveClientTaskBookView,
+        clientTaskBookTextForView,
+        normalizeClientTaskBookView,
+        normalizeClientMeaningfulDiff,
+        resolveClientMeaningfulDiffView,
+        normalizeClientMeaningfulDiffView,
+        clientMeaningfulDiffClassKey,
+        clientMeaningfulDiffGuardSourceKey,
+        clientMeaningfulDiffCompareKey,
         resolveClientOutcome,
         normalizeClientModelSource,
         resolveModelSourceView,
