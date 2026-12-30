@@ -5,6 +5,7 @@
  * 得到一段可直接组合进提示词的文本。它不扩写需求，也不产生待确认问题。
  */
 import { selectTier, type TaskDecision } from './classify.js';
+import { buildAdReview, collectAdReviewInput, renderAdReviewTemplate, type AdReviewTemplate } from './ad-review.js';
 import { preprocess, type HardRequirement, type LengthLimits } from './preprocess.js';
 import { renderConstraintOnly, renderMinimalConstraint } from './render.js';
 import type { TaskScene } from './rewrite.js';
@@ -98,7 +99,11 @@ function classifyBullet(text: string): ConstraintItem {
  * 生成第一段约束包；输入为空返回 null。
  * 即使原提示词很短，也返回一组通用边界，避免“点生成却什么都没有”。
  */
-export function buildConstraintPack(rawText: string, config: ResolvedConfig): ConstraintPack | null {
+export function buildConstraintPack(
+  rawText: string,
+  config: ResolvedConfig,
+  opts?: { template?: AdReviewTemplate | null },
+): ConstraintPack | null {
   const sourceText = rawText.trim();
   if (sourceText.length === 0) return null;
 
@@ -310,19 +315,27 @@ export function buildConstraintPack(rawText: string, config: ResolvedConfig): Co
   const header = language === 'en'
     ? `Prompt enhancer: ${items.length} boundaries and constraints added`
     : `提示词增强：追加 ${items.length} 条边界与约束`;
-  const noticeText = [
+
+  // E5a（E06）：只有显式 template:'ad_review' 才追加模板段；未启用时保持输出字节不变。
+  const adReviewSection =
+    opts && opts.template === 'ad_review'
+      ? renderAdReviewTemplate(buildAdReview(collectAdReviewInput({ text: rawText })), language)
+      : '';
+  const finalConstraintText = adReviewSection ? `${constraintText}\n\n${adReviewSection}` : constraintText;
+  const baseNoticeText = [
     header,
     ...items.map((item) => `- ${labelFor(item.kind, language)}：${item.text}`),
   ].join('\n');
+  const finalNoticeText = adReviewSection ? `${baseNoticeText}\n\n${adReviewSection}` : baseNoticeText;
 
   const originalLabel = language === 'en' ? '[Original task]' : '【原任务】';
-  const composedText = `${constraintText}\n\n${originalLabel}\n${sourceText}`;
+  const composedText = `${finalConstraintText}\n\n${originalLabel}\n${sourceText}`;
 
   return {
     sourceText,
-    constraintText,
+    constraintText: finalConstraintText,
     composedText,
-    noticeText,
+    noticeText: finalNoticeText,
     items,
     requirements: pre.requirements,
     lengthLimits: pre.lengthLimits,

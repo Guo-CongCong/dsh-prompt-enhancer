@@ -12,6 +12,7 @@
  */
 
 import type { EffectiveAccessPolicy } from './core/access-policy.js';
+import type { AdReview, AdReviewTemplate } from './core/ad-review.js';
 import type { RewriteOutcome } from './core/outcome.js';
 
 /** 档位：轻改 / 标准 / 深度 */
@@ -173,6 +174,8 @@ export interface EnhanceRequest {
   persistenceAllowed?: boolean;
   /** C08：请求开始时捕获的 cleanupEpoch；写入前失配则跳过 */
   cleanupEpoch?: number;
+  /** E5a（E06）：试点广告复盘模板，仅主动传入 'ad_review' 时启用 */
+  template?: AdReviewTemplate;
 }
 
 /** D02：内容失败/裁剪报告（只放类型码、计数、章节标题与安全短码，不含正文） */
@@ -256,6 +259,9 @@ export interface EnhanceResult {
   /** C07：结果落盘状态与失败类别（不截断、不伪装成功） */
   persisted?: boolean;
   persistError?: string;
+  /** E5a（E06）：仅 template:'ad_review' 成功响应附带的广告复盘元数据 */
+  template?: AdReviewTemplate;
+  adReview?: AdReview;
   /** C08：清理代际变化导致本次写入被跳过 */
   persistSkipped?: string;
   /**

@@ -22,6 +22,18 @@ import { detectSpecForm, schemaForScene, specFormLabel, specFormRule } from './s
 import { explicitSectionList, specHeadingTitles } from './outline.js';
 import { sliceGraphemes } from './text.js';
 import { extractRequirementContext, formatLengthLimit, type LengthLimit } from './preprocess.js';
+import {
+  buildAdReview,
+  collectAdReviewInput,
+  renderAdReviewTemplate,
+  type AdReview,
+  type AdReviewTemplate,
+} from './ad-review.js';
+
+export interface AdReviewPromptOptions {
+  template?: AdReviewTemplate | null;
+  adReview?: AdReview | null;
+}
 
 export { formatLengthLimit, parseLengthLimits } from './preprocess.js';
 export type { LengthLimit, LengthLimits, LengthUnit } from './preprocess.js';
@@ -1185,7 +1197,29 @@ export function buildRewriteMessages(
   constraintText = '',
   scene?: TaskScene,
   decision?: TaskDecision,
+  adReviewOptions?: AdReviewTemplate | AdReview | AdReviewPromptOptions | null,
 ): { system: string; user: string } {
+  let adReviewForPrompt: AdReview | null = null;
+  if (adReviewOptions === 'ad_review') {
+    adReviewForPrompt = buildAdReview(
+      collectAdReviewInput({ sourceText, constraintText, baseText: rawText, text: rawText }),
+    );
+  } else if (adReviewOptions && typeof adReviewOptions === 'object') {
+    if ('schemaVersion' in adReviewOptions && 'fields' in adReviewOptions) {
+      adReviewForPrompt = adReviewOptions as AdReview;
+    } else {
+      const promptOptions = adReviewOptions as AdReviewPromptOptions;
+      adReviewForPrompt =
+        promptOptions.adReview ??
+        (promptOptions.template === 'ad_review'
+          ? buildAdReview(collectAdReviewInput({ sourceText, constraintText, baseText: rawText, text: rawText }))
+          : null);
+    }
+  }
+  const adReviewBlock =
+    adReviewForPrompt && adReviewForPrompt.template === 'ad_review'
+      ? `\n\n${renderAdReviewTemplate(adReviewForPrompt, language)}`
+      : '';
   const resolvedScene = decision ? decision.scene : scene;
   const refine = stage === 'refine';
   const expand = stage === 'expand';
@@ -1340,7 +1374,7 @@ export function buildRewriteMessages(
       : `2g. 篇幅硬约束：邮件≤${emailMaxChars}，周报≤600，生活话术≤200，口播≤220，默认≤600；不得低于 200（生活 150，口播 180）。`
     : '';
   if (language === 'en') {
-    return {
+    const englishResult = {
       system: appendRules([
         refine
           ? 'You rewrite an existing spec according to an additional requirement.'
@@ -1407,8 +1441,10 @@ export function buildRewriteMessages(
       ].join('\n'), addRule, deleteRule, templateRule, templateStructure, formCapRule, refinePreserveRule),
       user,
     };
+    if (adReviewBlock) englishResult.system = `${englishResult.system}${adReviewBlock}`;
+    return englishResult;
   }
-  return {
+  const chineseResult = {
     system: appendRules([
       refine
         ? '你在现有规格的基础上，按补充要求重写一版完整规格。'
@@ -1477,6 +1513,8 @@ export function buildRewriteMessages(
     ].join('\n'), addRule, deleteRule, templateRule, templateStructure, formCapRule, refinePreserveRule),
     user,
   };
+  if (adReviewBlock) chineseResult.system = `${chineseResult.system}${adReviewBlock}`;
+  return chineseResult;
 }
 
 /* -------------------------------------------------------------------------- */

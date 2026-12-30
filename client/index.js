@@ -592,6 +592,28 @@ window.__ModuleLoader__.load({
       baseMissing: '基线未就绪',
       generateNotice: '生成约束',
       generateFull: '生成扩写',
+      adReviewToggle: '广告复盘模板（试点）',
+      adReviewChangedHint: '模板选择已变更，重新生成后生效',
+      adReviewTitle: '广告复盘要素',
+      adReviewMissing: '数据缺口 / 未提供',
+      adReviewAmbiguous: '数据缺口（歧义）',
+      adReviewGaps: '数据缺口',
+      adReviewNoGaps: '本次输入未发现数据缺口',
+      adReviewAllowed: '允许建议（须附本次输入证据）',
+      adReviewForbidden: '禁止建议（只分析不建议）',
+      adReviewNumericGuard: '数值支持性校验',
+      adReviewNumericPassed: '通过',
+      adReviewNumericFailed: '未通过',
+      adReviewFieldSite: '站点',
+      adReviewFieldPeriod: '周期',
+      adReviewFieldCurrency: '币种',
+      adReviewFieldCampaignLevel: '活动层级',
+      adReviewFieldInventoryFlag: '库存标记',
+      adReviewFieldRecommendationPermission: '建议权限',
+      adReviewFieldAmount: '金额',
+      adReviewFieldThreshold: '阈值',
+      adReviewGapCodeMissing: '缺失',
+      adReviewGapCodeAmbiguous: '歧义',
       resultReady: '扩写完成',
       composedTitle: '组合后提示词',
       copyComposed: '复制组合提示词',
@@ -1241,6 +1263,28 @@ window.__ModuleLoader__.load({
       baseMissing: 'Base not ready',
       generateNotice: 'Generate constraints',
       generateFull: 'Generate expansion',
+      adReviewToggle: 'Ad review template (pilot)',
+      adReviewChangedHint: 'Template selection changed; regenerate to apply it',
+      adReviewTitle: 'Ad review elements',
+      adReviewMissing: 'Data gap / not provided',
+      adReviewAmbiguous: 'Data gap (ambiguous)',
+      adReviewGaps: 'Data gaps',
+      adReviewNoGaps: 'No data gaps found in this input',
+      adReviewAllowed: 'Suggestions allowed (must cite this input as evidence)',
+      adReviewForbidden: 'Suggestions forbidden (analysis only)',
+      adReviewNumericGuard: 'Numeric support check',
+      adReviewNumericPassed: 'Passed',
+      adReviewNumericFailed: 'Failed',
+      adReviewFieldSite: 'Site',
+      adReviewFieldPeriod: 'Period',
+      adReviewFieldCurrency: 'Currency',
+      adReviewFieldCampaignLevel: 'Campaign level',
+      adReviewFieldInventoryFlag: 'Inventory status',
+      adReviewFieldRecommendationPermission: 'Recommendation permission',
+      adReviewFieldAmount: 'Amount',
+      adReviewFieldThreshold: 'Threshold',
+      adReviewGapCodeMissing: 'Missing',
+      adReviewGapCodeAmbiguous: 'Ambiguous',
       resultReady: 'Expanded',
       composedTitle: 'Combined prompt',
       copyComposed: 'Copy combined prompt',
@@ -4564,6 +4608,17 @@ gap: var(--pe-space-2);
 margin-left: auto
 }
 
+.pe-ad-review-option { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; max-width: 100%; margin: 6px 0; }
+.pe-ad-review-toggle { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; cursor: pointer; font-size: inherit; overflow-wrap: anywhere; }
+.pe-ad-review-toggle input { width: 16px; height: 16px; margin: 0; flex: 0 0 auto; }
+.pe-ad-review-toggle input:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.pe-ad-review-card { margin-top: 10px; min-width: 0; max-width: 100%; box-sizing: border-box; }
+.pe-ad-review-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; min-width: 0; }
+.pe-ad-review-row { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.pe-ad-review-key { font-weight: 600; flex: 0 0 auto; max-width: 100%; }
+.pe-ad-review-val { min-width: 0; max-width: 100%; overflow-wrap: anywhere; word-break: break-word; }
+.pe-ad-review-gaps { margin: 4px 0 0; padding-left: 18px; min-width: 0; overflow-wrap: anywhere; }
+
 .pe-card {
 min-width: 0;
 border: 1px solid var(--pe-border-1);
@@ -7344,6 +7399,8 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         const [stateRefreshing, setStateRefreshing] = React.useState(false);
         const [notice, setNotice] = React.useState(null);
         const [full, setFull] = React.useState(null);
+        // E5a（E06）：试点广告复盘模板，必须用户主动勾选；默认关闭，仅内存态，不读写 localStorage。
+        const [adReviewEnabled, setAdReviewEnabled] = React.useState(false);
         const [error, setError] = React.useState('');
         const [errorDetailOpen, setErrorDetailOpen] = React.useState(false);
         const [noticeAt, setNoticeAt] = React.useState(0);
@@ -7801,6 +7858,8 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                 setTraceHostBound(Boolean(traceState && traceState.hostBound) && !rebindPlan.needed);
                 hostSessionIdRef.current = observedHost || null;
                 if (projectSwitched || hostSessionSwitched) {
+                  // E5a（E06）：切换项目/会话重置模板主动选择态（默认关闭）。
+                  setAdReviewEnabled(false);
                   // D05：切换项目/会话时立即废弃在途请求并提升草稿版本序号（旧会话响应不得落到新会话）。
                   invalidateRewriteForDraftChange(activeDraftTextRef.current);
                   // D04：切换项目/会话清空独立内存约束台账（不推断、不补造）
@@ -8515,6 +8574,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
               view: view === 'full' ? 'full' : 'notice',
               tier: OUTPUT_TIER,
               sessionId: WINDOW_SESSION_ID,
+              ...(adReviewEnabled ? { template: 'ad_review' } : {}),
               ...(projectIdRef.current ? { projectId: projectIdRef.current } : {}),
             }),
           });
@@ -8540,11 +8600,19 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           setFbDone(false);
           setRewriteStale(Boolean(rewrite));
           try {
-            const response = await fetch(`${API}/constraints${projectIdRef.current ? `?projectId=${encodeURIComponent(projectIdRef.current)}` : ''}`, {
-              method: 'POST',
-              headers: { 'content-type': 'application/json' },
-              body: JSON.stringify({ text: value, sessionId: WINDOW_SESSION_ID }),
-            });
+            const constraintsUrl = `${API}/constraints${projectIdRef.current ? `?projectId=${encodeURIComponent(projectIdRef.current)}` : ''}`;
+            const constraintsInit = adReviewEnabled
+              ? {
+                  method: 'POST',
+                  headers: { 'content-type': 'application/json' },
+                  body: JSON.stringify({ text: value, sessionId: WINDOW_SESSION_ID, template: 'ad_review' }),
+                }
+              : {
+                  method: 'POST',
+                  headers: { 'content-type': 'application/json' },
+                  body: JSON.stringify({ text: value, sessionId: WINDOW_SESSION_ID }),
+                };
+            const response = await fetch(constraintsUrl, constraintsInit);
             const payload = await response.json();
             // C07：>16KiB 不截断、不保存，给出明确提示
             if (payload && (payload.code === 'result_too_large' || payload.persistError === 'result_too_large' || payload.error === 'result_too_large')) {
@@ -8576,6 +8644,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         function openPanel(nextTab) {
           const target = nextTab || 'notice';
           preOpenFocusRef.current = safeActiveElement();
+          setAdReviewEnabled(false);
           lastInternalFocusRef.current = null;
           pendingFocusIntentRef.current = '';
           lastLiveRef.current = { key: '', message: '' };
@@ -8638,6 +8707,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         /** 丢弃编辑态并关闭抽屉；焦点还给打开前元素或 dock 触发器 */
         function commitClose() {
           setOpen(false);
+          setAdReviewEnabled(false);
           openRef.current = false;
           lastLiveRef.current = { key: '', message: '' };
           setLiveMessage('');
@@ -9446,6 +9516,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
             requestId,
             draftVersionId,
             baseDraftHash,
+            ...(adReviewEnabled ? { template: 'ad_review' } : {}),
             sessionId: WINDOW_SESSION_ID,
           };
           activeRewriteRequestRef.current = {
@@ -11636,6 +11707,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         function useHistoryItem(item) {
           setOverlay(null);
           setTab('notice');
+          setAdReviewEnabled(false);
           setText(item.text || '');
           setNotice(null);
           setFull(null);
@@ -12136,6 +12208,141 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         }
 
         const body = [];
+        const adReviewFieldKeys = [
+          'site',
+          'period',
+          'currency',
+          'campaignLevel',
+          'inventoryFlag',
+          'recommendationPermission',
+        ];
+        const adReviewFieldLabel = (key) => {
+          const map = {
+            site: 'adReviewFieldSite',
+            period: 'adReviewFieldPeriod',
+            currency: 'adReviewFieldCurrency',
+            campaignLevel: 'adReviewFieldCampaignLevel',
+            inventoryFlag: 'adReviewFieldInventoryFlag',
+            recommendationPermission: 'adReviewFieldRecommendationPermission',
+            amount: 'adReviewFieldAmount',
+            threshold: 'adReviewFieldThreshold',
+          };
+          return map[key] ? t(map[key]) : String(key);
+        };
+        const adReviewFieldText = (key, field) => {
+          if (!field || field.status === 'missing') return t('adReviewMissing');
+          if (field.status === 'ambiguous') {
+            return `${field.value ? `${field.value} · ` : ''}${t('adReviewAmbiguous')}`;
+          }
+          if (key === 'recommendationPermission') {
+            if (field.value === 'allowed') return t('adReviewAllowed');
+            if (field.value === 'forbidden') return t('adReviewForbidden');
+          }
+          return typeof field.value === 'string' && field.value.length > 0 ? field.value : t('adReviewMissing');
+        };
+        const renderAdReviewCard = (adReview) => {
+          if (!adReview || typeof adReview !== 'object') return null;
+          const fields = adReview.fields && typeof adReview.fields === 'object' ? adReview.fields : {};
+          const gaps = Array.isArray(adReview.gaps) ? adReview.gaps : [];
+          const numericGuard =
+            adReview.numericGuard && typeof adReview.numericGuard === 'object' ? adReview.numericGuard : null;
+          return h(
+            'div',
+            {
+              className: 'pe-card pe-ad-review-card',
+              key: 'ad-review-card',
+              'data-pe-ad-review': 'true',
+            },
+            h('div', { className: 'pe-card-head', key: 'ad-review-head' }, h('span', { className: 'pe-card-title' }, t('adReviewTitle'))),
+            h(
+              'div',
+              { className: 'pe-ad-review-grid', key: 'ad-review-grid' },
+              ...adReviewFieldKeys.map((key) => {
+                const field = fields[key] || null;
+                const missing = !field || field.status === 'missing';
+                const text = adReviewFieldText(key, field);
+                return h(
+                  'div',
+                  {
+                    className: 'pe-ad-review-row',
+                    key: `ad-review-${key}`,
+                    'data-pe-ad-review-field': key,
+                    'data-pe-ad-review-status': missing ? 'missing' : field.status || 'explicit',
+                  },
+                  h('span', { className: 'pe-ad-review-key' }, `${adReviewFieldLabel(key)}：`),
+                  h('span', { className: 'pe-ad-review-val' }, text),
+                );
+              }),
+            ),
+            h(
+              'div',
+              { className: 'pe-ad-review-row', key: 'ad-review-gaps-row', 'data-pe-ad-review-gaps-row': 'true' },
+              h('span', { className: 'pe-ad-review-key' }, `${t('adReviewGaps')}：`),
+              gaps.length > 0
+                ? h(
+                    'ul',
+                    { className: 'pe-ad-review-gaps', key: 'ad-review-gaps' },
+                    ...gaps.map((gap) =>
+                      h(
+                        'li',
+                        {
+                          key: `ad-review-gap-${gap.field}`,
+                          'data-pe-ad-review-gap': gap.field,
+                          'data-pe-ad-review-gap-code': gap.code,
+                        },
+                        `${adReviewFieldLabel(gap.field)}：${gap.code === 'ambiguous' ? t('adReviewGapCodeAmbiguous') : t('adReviewGapCodeMissing')}`,
+                      ),
+                    ),
+                  )
+                : h('span', { className: 'pe-ad-review-val', key: 'ad-review-no-gaps' }, t('adReviewNoGaps')),
+            ),
+            h(
+              'div',
+              { className: 'pe-ad-review-row', key: 'ad-review-numeric-row', 'data-pe-ad-review-numeric': numericGuard ? String(numericGuard.passed === true) : 'missing' },
+              h('span', { className: 'pe-ad-review-key' }, `${t('adReviewNumericGuard')}：`),
+              h(
+                'span',
+                { className: 'pe-ad-review-val' },
+                numericGuard ? (numericGuard.passed === true ? t('adReviewNumericPassed') : t('adReviewNumericFailed')) : t('adReviewMissing'),
+              ),
+            ),
+          );
+        };
+        const templateChoiceChanged = Boolean(
+          (notice && Boolean(notice.adReview) !== adReviewEnabled) ||
+            (rewrite && Boolean(rewrite.adReview) !== adReviewEnabled) ||
+            (full && Boolean(full.adReview) !== adReviewEnabled),
+        );
+        body.push(
+          h(
+            'div',
+            { className: 'pe-ad-review-option', key: 'ad-review-option' },
+            h(
+              'label',
+              { className: 'pe-ad-review-toggle' },
+              h('input', {
+                type: 'checkbox',
+                'data-pe-action': 'ad-review-toggle',
+                checked: adReviewEnabled,
+                'aria-label': t('adReviewToggle'),
+                onChange: (event) => setAdReviewEnabled(Boolean(event && event.target && event.target.checked)),
+              }),
+              h('span', null, t('adReviewToggle')),
+            ),
+            templateChoiceChanged
+              ? h(
+                  'span',
+                  {
+                    className: 'pe-hint pe-ad-review-hint',
+                    key: 'ad-review-hint',
+                    'data-pe-ad-review-hint': 'true',
+                    role: 'status',
+                  },
+                  t('adReviewChangedHint'),
+                )
+              : null,
+          ),
+        );
         if (policy) {
           body.push(
             h(
@@ -15284,6 +15491,9 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
             ),
           );
         }
+
+        const activeAdReview = tab === 'full' ? rewrite && rewrite.adReview : notice && notice.adReview;
+        if (activeAdReview) body.push(renderAdReviewCard(activeAdReview));
 
         // 页脚状态机：一句状态说明 + ≤1 个实心 primary + 撤销
         const stageOnePending =

@@ -21,6 +21,14 @@
  * - 云端固定关闭：预览要快且免费，深度增强留给显式操作（0.6 之后）。
  */
 import { diffLines, foldDiff } from '../core/diff.js';
+import {
+  buildAdReview,
+  collectAdReviewInput,
+  parseAdReviewTemplate,
+  withCandidateNumericGuard,
+  type AdReview,
+  type AdReviewTemplate,
+} from '../core/ad-review.js';
 import { buildFingerprint } from '../core/build-info.js';
 import { selectTier, type ClassifyResult, type TaskDecision } from '../core/classify.js';
 import {
@@ -309,6 +317,24 @@ interface PreviewBody {
   modelPool?: unknown;
   fallbackModel?: unknown;
   profileId?: unknown;
+  /** E5a（E06）：可选试点广告复盘模板，仅 'ad_review' 合法 */
+  template?: unknown;
+}
+
+const INVALID_TEMPLATE_BODY = {
+  ok: false,
+  code: 'invalid_template',
+  error: 'invalid_template',
+  field: 'template',
+} as const;
+
+function templateFieldOfBody(value: unknown): { ok: true; template?: AdReviewTemplate } | { ok: false } {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return { ok: true };
+  return parseAdReviewTemplate((value as { template?: unknown }).template);
+}
+
+function jsonInvalidTemplate(res: RouteResponseLike): void {
+  json(res, 400, INVALID_TEMPLATE_BODY);
 }
 
 function json(res: RouteResponseLike, status: number, value: unknown): void {
@@ -1936,6 +1962,10 @@ interface PreparedRewrite {
   refinePlan?: RefinePlan;
   /** D03：当前稿原文（change 判定与 model 复验基准，不被本地格式改写） */
   refineBaseText?: string;
+  /** E5a（E06）：显式 template:'ad_review' 时的本次请求抽取与数值白名单基准 */
+  template?: AdReviewTemplate;
+  adReview?: AdReview;
+  adReviewInput?: string;
 }
 
 function prepareRewrite(body: PreviewBody, config: ResolvedConfig): PreparedRewrite {
@@ -1968,7 +1998,28 @@ function prepareRewrite(body: PreviewBody, config: ResolvedConfig): PreparedRewr
   });
   const decision = classification.decision;
   const scene = decision.scene;
-  const messages = buildRewriteMessages(text, classification.language, stage, sourceText, constraintText, scene, decision);
+  const templateCheck = parseAdReviewTemplate(body.template);
+  const template = templateCheck.ok ? templateCheck.template : undefined;
+  const collected =
+    template === 'ad_review'
+      ? collectAdReviewInput({
+          sourceText: body.sourceText,
+          constraintText: body.constraintText,
+          baseText: body.baseText,
+          text: body.text,
+        })
+      : undefined;
+  const adReview = collected && collected.combined.length > 0 ? buildAdReview(collected) : undefined;
+  const messages = buildRewriteMessages(
+    text,
+    classification.language,
+    stage,
+    sourceText,
+    constraintText,
+    scene,
+    decision,
+    adReview ? { template, adReview } : undefined,
+  );
   // cloud.model 的默认值是占位符 'default'，不能当真实模型名发给接口
   const raw = config.values.cloudModel || '';
   const preferred = config.values.cloudRewriteModel || '';
@@ -1986,6 +2037,9 @@ function prepareRewrite(body: PreviewBody, config: ResolvedConfig): PreparedRewr
     messages,
     model,
     ...(refinePlan ? { refinePlan, refineBaseText: rawConstraintText } : {}),
+    ...(adReview && collected
+      ? { template: 'ad_review' as const, adReview, adReviewInput: collected.combined }
+      : {}),
   };
 }
 
@@ -3450,6 +3504,15 @@ function finalizeRewrite(args: {
         )
       : null;
   const finalText = hardened?.text ?? finalOutcome.text;
+  // E5a（E06）：ad_review 最终候选必须先通过金额/百分比/阈值支持性校验；失败直接阻断，不落盘、不返回可接受改写。
+  let finalAdReview = prepared.adReview;
+  if (finalAdReview && prepared.adReviewInput !== undefined && finalOutcome.provider !== 'none') {
+    const guarded = withCandidateNumericGuard(finalAdReview, finalText, prepared.adReviewInput);
+    if (!guarded.numericGuard.passed) {
+      throw new Error('ad_review_numeric_unsupported');
+    }
+    finalAdReview = guarded;
+  }
   // B10：最终交付出口统一逐项比对约束；裁剪/流合并/回退/编辑后都在这里重算
   const deliveryCheckRaw =
     hardened?.deliveryCheck ??
@@ -3802,6 +3865,7 @@ function finalizeRewrite(args: {
     : undefined;
   return {
     ok,
+    ...(ok && finalAdReview ? { adReview: finalAdReview } : {}),
     ...(keyRequirements ? { keyRequirements } : {}),
     ...(taskBook ? { taskBook } : {}),
     ...(meaningfulDiff ? { meaningfulDiff } : {}),
@@ -3913,6 +3977,7 @@ function withUnderMinRetryConstraint(prepared: PreparedRewrite, minChars: number
       constraintText,
       prepared.scene,
       prepared.decision,
+      prepared.adReview ? { template: 'ad_review', adReview: prepared.adReview } : undefined,
     ),
   };
 }
@@ -4944,6 +5009,11 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
         const requestCleanupEpoch = getCleanupEpoch();
         try {
           const rawBody = await readJsonBody(req);
+          const templateCheck = templateFieldOfBody(rawBody);
+          if (!templateCheck.ok) {
+            jsonInvalidTemplate(res);
+            return;
+          }
           const bodyGuard = validatePreviewBody(rawBody, config);
           if (!bodyGuard.ok) {
             denyInput(res, 'preview', bodyGuard);
@@ -4959,6 +5029,10 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
             view === 'full'
               ? await buildFullView(text, tier, config, routeClock, routeSchedule, deps.returnReserveMs)
               : buildNoticeView(text, tier, config);
+          const adReview =
+            templateCheck.template === 'ad_review'
+              ? buildAdReview(collectAdReviewInput({ text }))
+              : undefined;
           const id = `pv-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
           // C07/C09：无痕或关闭持久化时不写入进程内预览历史
           const traced = sessionId !== undefined && traceRegistry.isTraced(sessionId);
@@ -4986,6 +5060,7 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
             version: buildFingerprint().version,
             mode: config.values.interactionMode,
             view,
+            ...(adReview ? { adReview } : {}),
             ...payload,
             ...(traced ? { trace: true } : {}),
             ...(cleanupStale
@@ -5022,6 +5097,11 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
         const requestCleanupEpoch = getCleanupEpoch();
         try {
           const rawBody = await readJsonBody(req);
+          const templateCheck = templateFieldOfBody(rawBody);
+          if (!templateCheck.ok) {
+            jsonInvalidTemplate(res);
+            return;
+          }
           const bodyGuard = validateConstraintsBody(rawBody, config);
           if (!bodyGuard.ok) {
             denyInput(res, 'constraints', bodyGuard);
@@ -5031,7 +5111,11 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
           const text = body.text as string;
           const sessionId =
             typeof body.sessionId === 'string' && body.sessionId.trim().length > 0 ? body.sessionId.trim() : undefined;
-          const pack = buildConstraintPack(text, config);
+          const pack = buildConstraintPack(
+            text,
+            config,
+            templateCheck.template === 'ad_review' ? { template: 'ad_review' } : undefined,
+          );
           if (pack === null) {
             json(res, 200, { ok: false, error: 'empty_text' });
             return;
@@ -5042,6 +5126,10 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
             denyInput(res, 'constraints', packGuard);
             return;
           }
+          const adReview =
+            templateCheck.template === 'ad_review'
+              ? buildAdReview(collectAdReviewInput({ text }))
+              : undefined;
           const id = `pc-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
           const at = new Date().toISOString();
           const projectId = resolveProjectId();
@@ -5126,6 +5214,7 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
           }
           json(res, 200, {
             ok: true,
+            ...(adReview ? { adReview } : {}),
             id,
             version: fingerprintVersion,
             schemaVersion: 2,
@@ -6363,6 +6452,11 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
         try {
           const rawBody = await readJsonBody(req);
           if (isClientCancelled(clientAbort.signal)) throw new CancelledError();
+          const templateCheck = templateFieldOfBody(rawBody);
+          if (!templateCheck.ok) {
+            jsonInvalidTemplate(res);
+            return;
+          }
           const bodyGuard = validateRewriteBody(rawBody, config);
           if (!bodyGuard.ok) {
             denyInput(res, 'rewrite', bodyGuard, { durationMs: routeClock.now() - started });
@@ -6446,6 +6540,27 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
           if (!res.writableEnded) clientAbort.abort(new CancelledError());
         };
         res.on?.('close', onClose);
+        // E5a（E06）：流式也要对非法 template 统一返回 HTTP 400 JSON；先读请求体，
+        // 其他字段错误仍在打开流后按既有 error/end 事件路径处理。
+        let preReadRawBody: unknown;
+        let preReadError: unknown;
+        try {
+          preReadRawBody = await readJsonBody(req);
+        } catch (error) {
+          preReadError = error;
+        }
+        if (isClientCancelled(clientAbort.signal)) {
+          res.off?.('close', onClose);
+          return;
+        }
+        if (preReadError === undefined) {
+          const templateCheck = templateFieldOfBody(preReadRawBody);
+          if (!templateCheck.ok) {
+            res.off?.('close', onClose);
+            jsonInvalidTemplate(res);
+            return;
+          }
+        }
         if (!openStream(res, started)) {
           res.off?.('close', onClose);
           res.end();
@@ -6470,7 +6585,8 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
           },
         };
         try {
-          const rawBody = await readJsonBody(req);
+          if (preReadError !== undefined) throw preReadError;
+          const rawBody = preReadRawBody;
           if (isClientCancelled(clientAbort.signal)) throw new CancelledError();
           const bodyGuard = validateRewriteBody(rawBody, config);
           if (!bodyGuard.ok) {
