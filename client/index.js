@@ -108,6 +108,216 @@ window.__ModuleLoader__.load({
       const text = typeof item.text === 'string' ? item.text : '';
       return `${Number.isFinite(at) ? at : 0}|${clientContentHash(text)}`;
     }
+    // E04：输入快照、选区规范化与写回门禁（纯客户端内存态，0 模型/0 网络）。
+    const CLIENT_INPUT_VERSION_KEYS = ['draftVersionId', 'versionId', 'draftVersion', 'version', 'inputVersionId', 'inputVersion', 'revision', 'rev'];
+    function normalizeClientDraftVersionId(snapshot) {
+      if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) return null;
+      for (const key of CLIENT_INPUT_VERSION_KEYS) {
+        const value = snapshot[key];
+        if (typeof value === 'string' && value.trim().length > 0) return value;
+        if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+      }
+      return null;
+    }
+    function normalizeClientInputSelection(snapshot, draftOverride) {
+      const draft =
+        typeof draftOverride === 'string'
+          ? draftOverride
+          : snapshot && typeof snapshot === 'object' && typeof snapshot.draft === 'string'
+            ? snapshot.draft
+            : '';
+      let rawStart;
+      let rawEnd;
+      if (snapshot && typeof snapshot === 'object' && !Array.isArray(snapshot)) {
+        if (snapshot.selection && typeof snapshot.selection === 'object' && !Array.isArray(snapshot.selection)) {
+          rawStart = snapshot.selection.start;
+          rawEnd = snapshot.selection.end;
+        } else if ('selectionStart' in snapshot || 'selectionEnd' in snapshot) {
+          rawStart = snapshot.selectionStart;
+          rawEnd = snapshot.selectionEnd;
+        } else if (snapshot.range && typeof snapshot.range === 'object' && !Array.isArray(snapshot.range)) {
+          rawStart = snapshot.range.start;
+          rawEnd = snapshot.range.end;
+        }
+      }
+      if (
+        typeof rawStart !== 'number' ||
+        typeof rawEnd !== 'number' ||
+        !Number.isFinite(rawStart) ||
+        !Number.isFinite(rawEnd)
+      ) {
+        return { selection: null, selectionVerified: false };
+      }
+      let start = Math.trunc(rawStart);
+      let end = Math.trunc(rawEnd);
+      if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end)) {
+        return { selection: null, selectionVerified: false };
+      }
+      if (start > end) {
+        const swap = start;
+        start = end;
+        end = swap;
+      }
+      const max = draft.length;
+      start = Math.min(max, Math.max(0, start));
+      end = Math.min(max, Math.max(0, end));
+      if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start > end) {
+        return { selection: null, selectionVerified: false };
+      }
+      return { selection: { start, end }, selectionVerified: true };
+    }
+    function normalizeClientInputSnapshot(snapshot) {
+      const draft =
+        snapshot && typeof snapshot === 'object' && typeof snapshot.draft === 'string' ? snapshot.draft : '';
+      const selectionInfo = normalizeClientInputSelection(snapshot, draft);
+      return {
+        draft,
+        draftVersionId: normalizeClientDraftVersionId(snapshot),
+        draftHash: clientContentHash(draft),
+        selection: selectionInfo.selection,
+        selectionVerified: selectionInfo.selectionVerified,
+      };
+    }
+    function selectClientInputDraft(snapshot) {
+      return snapshot && typeof snapshot === 'object' && typeof snapshot.draft === 'string' ? snapshot.draft : '';
+    }
+    function selectClientInputVersionToken(snapshot) {
+      return normalizeClientDraftVersionId(snapshot) || '';
+    }
+    function selectClientInputSelectionToken(snapshot) {
+      const selectionInfo = normalizeClientInputSelection(snapshot, selectClientInputDraft(snapshot));
+      if (!selectionInfo.selectionVerified) return 'unavailable';
+      return `verified:${selectionInfo.selection.start}:${selectionInfo.selection.end}`;
+    }
+    function parseClientInputSelectionToken(token) {
+      const match = /^verified:(\d+):(\d+)$/.exec(typeof token === 'string' ? token : '');
+      if (!match) return { selection: null, selectionVerified: false };
+      const start = Number(match[1]);
+      const end = Number(match[2]);
+      if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end < start) {
+        return { selection: null, selectionVerified: false };
+      }
+      return { selection: { start, end }, selectionVerified: true };
+    }
+    function sameClientInputSelection(a, b) {
+      if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return !a && !b;
+      return a.start === b.start && a.end === b.end;
+    }
+    function clientInputSnapshotsEqual(a, b) {
+      if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+      return (
+        a.draft === b.draft &&
+        (a.draftVersionId || null) === (b.draftVersionId || null) &&
+        a.draftHash === b.draftHash &&
+        Boolean(a.selectionVerified) === Boolean(b.selectionVerified) &&
+        sameClientInputSelection(a.selection, b.selection)
+      );
+    }
+    function compareClientInputToBaseline(baseline, current) {
+      if (!baseline || typeof baseline !== 'object') return { direct: false, reason: 'baseline_missing' };
+      if (!current || typeof current !== 'object' || typeof current.draft !== 'string') {
+        return { direct: false, reason: 'snapshot_changed' };
+      }
+      const baseText = typeof baseline.baseDraftText === 'string' ? baseline.baseDraftText : null;
+      if (baseText === null) return { direct: false, reason: 'baseline_missing' };
+      const baseHashOk =
+        typeof baseline.baseDraftHash === 'string' && baseline.baseDraftHash === clientContentHash(baseText);
+      const currentHashOk =
+        typeof current.draftHash === 'string' && current.draftHash === clientContentHash(current.draft);
+      if (current.draft !== baseText || !baseHashOk || !currentHashOk) {
+        return { direct: false, reason: 'draft_changed' };
+      }
+      const baseVersion =
+        typeof baseline.baseDraftVersionId === 'string' && baseline.baseDraftVersionId.length > 0
+          ? baseline.baseDraftVersionId
+          : null;
+      const currentVersion =
+        typeof current.draftVersionId === 'string' && current.draftVersionId.length > 0
+          ? current.draftVersionId
+          : null;
+      if (!baseVersion || !currentVersion || baseVersion !== currentVersion) {
+        return { direct: false, reason: 'version_changed' };
+      }
+      const baseSelOk =
+        baseline.selectionVerified === true &&
+        baseline.baseSelection &&
+        typeof baseline.baseSelection === 'object' &&
+        Number.isSafeInteger(baseline.baseSelection.start) &&
+        Number.isSafeInteger(baseline.baseSelection.end) &&
+        baseline.baseSelection.start >= 0 &&
+        baseline.baseSelection.end >= baseline.baseSelection.start &&
+        baseline.baseSelection.end <= baseText.length;
+      const curSelOk =
+        current.selectionVerified === true &&
+        current.selection &&
+        typeof current.selection === 'object' &&
+        Number.isSafeInteger(current.selection.start) &&
+        Number.isSafeInteger(current.selection.end) &&
+        current.selection.start >= 0 &&
+        current.selection.end >= current.selection.start &&
+        current.selection.end <= current.draft.length;
+      if (!baseSelOk || !curSelOk) return { direct: false, reason: 'selection_unavailable' };
+      if (!sameClientInputSelection(baseline.baseSelection, current.selection)) {
+        return { direct: false, reason: 'selection_changed' };
+      }
+      return { direct: true, reason: 'match' };
+    }
+    function createClientInputBaseline(kind, recordId, snapshot) {
+      const normalized = snapshot && typeof snapshot === 'object' ? snapshot : normalizeClientInputSnapshot(null);
+      const rid = typeof recordId === 'string' && recordId.length > 0 ? recordId : '';
+      return {
+        kind: typeof kind === 'string' && kind.length > 0 ? kind : 'rewrite',
+        ...(rid ? { recordId: rid } : {}),
+        baseDraftVersionId: normalized.draftVersionId || null,
+        baseDraftHash: normalized.draftHash,
+        baseDraftText: normalized.draft,
+        baseSelection:
+          normalized.selection && normalized.selectionVerified ? { ...normalized.selection } : null,
+        selectionVerified: Boolean(normalized.selectionVerified),
+      };
+    }
+    function buildClientUndoSnapshot(value, recordId, currentSnapshot, previousUndo, activeLedger, fallbackVersionId) {
+      const beforeText = currentSnapshot && typeof currentSnapshot.draft === 'string' ? currentSnapshot.draft : '';
+      const continuing = Boolean(previousUndo && previousUndo.value === beforeText);
+      const prevSelection = continuing
+        ? previousUndo.previousSelection && typeof previousUndo.previousSelection === 'object'
+          ? { start: previousUndo.previousSelection.start, end: previousUndo.previousSelection.end }
+          : null
+        : currentSnapshot && currentSnapshot.selection && currentSnapshot.selectionVerified
+          ? { start: currentSnapshot.selection.start, end: currentSnapshot.selection.end }
+          : null;
+      const prevSelectionVerified = continuing
+        ? previousUndo.selectionVerified === true
+        : Boolean(currentSnapshot && currentSnapshot.selectionVerified);
+      const prevVersion = continuing
+        ? previousUndo.previousDraftVersionId
+        : (currentSnapshot && currentSnapshot.draftVersionId) ||
+          (typeof fallbackVersionId === 'string' && fallbackVersionId ? fallbackVersionId : null);
+      const prevHash = continuing
+        ? previousUndo.previousHash
+        : currentSnapshot
+          ? currentSnapshot.draftHash
+          : clientContentHash('');
+      const prevLedger = continuing
+        ? cloneConstraintLedgerSafe(previousUndo.previousLedgerSnapshot)
+        : cloneConstraintLedgerSafe(activeLedger);
+      const rid =
+        typeof recordId === 'string' && recordId.length > 0
+          ? recordId
+          : continuing && typeof previousUndo.recordId === 'string'
+            ? previousUndo.recordId
+            : '';
+      return {
+        text: continuing ? previousUndo.text : beforeText,
+        value,
+        recordId: rid,
+        previousDraftVersionId: prevVersion || null,
+        previousHash: prevHash,
+        previousSelection: prevSelection,
+        selectionVerified: prevSelectionVerified,
+        previousLedgerSnapshot: prevLedger,
+      };
+    }
     // D06：能力预查与操作状态分支（纯函数，便于本地 stub 验证）。
     function canUseRewriteCapabilities(value) {
       return Boolean(
@@ -156,6 +366,20 @@ window.__ModuleLoader__.load({
     const WINDOW_TRACE = { enabled: false };
     const RETENTION_NOTICE_KEY = 'pe.retentionNoticeSeen';
     const REWRITE_VERSION_PREFIX = 'pe.rewriteVersions.';
+    // E6a/A-94：项目级场景偏好只存模板选择标识，不含原文；随清理一并删除
+    const SCENARIO_PREF_PREFIX = 'pe.scenarioPrefs.';
+    const SCENARIO_PACK_IDS = ['ad_review', 'listing_fact_check', 'buyer_reply_boundary'];
+    const FEEDBACK_REASON_CODES = [
+      'inaccurate',
+      'missing_requirement',
+      'unsupported_fact',
+      'wrong_language',
+      'wrong_length',
+      'wrong_format',
+      'too_verbose',
+      'not_useful',
+      'other',
+    ];
     // C08：清理版本时写入的清除时间戳（非正文），存在时旧 savedAt 的版本一律拒读
     const REWRITE_VERSIONS_CLEARED_KEY = 'pe.rewriteVersionsClearedAt';
     // C08：清除全部插件文本的默认范围与保留项（预览接口不可用时仍能在确认框列出）
@@ -382,6 +606,69 @@ window.__ModuleLoader__.load({
       baseMissing: '基线未就绪',
       generateNotice: '生成约束',
       generateFull: '生成扩写',
+      adReviewToggle: '广告复盘模板（试点）',
+      adReviewChangedHint: '模板选择已变更，重新生成后生效',
+      adReviewTitle: '广告复盘要素',
+      adReviewMissing: '数据缺口 / 未提供',
+      adReviewAmbiguous: '数据缺口（歧义）',
+      adReviewGaps: '数据缺口',
+      adReviewNoGaps: '本次输入未发现数据缺口',
+      adReviewAllowed: '允许建议（须附本次输入证据）',
+      adReviewForbidden: '禁止建议（只分析不建议）',
+      adReviewNumericGuard: '数值支持性校验',
+      adReviewNumericPassed: '通过',
+      adReviewNumericFailed: '未通过',
+      adReviewFieldSite: '站点',
+      adReviewFieldPeriod: '周期',
+      adReviewFieldCurrency: '币种',
+      adReviewFieldCampaignLevel: '活动层级',
+      adReviewFieldInventoryFlag: '库存标记',
+      adReviewFieldRecommendationPermission: '建议权限',
+      adReviewFieldAmount: '金额',
+      adReviewFieldThreshold: '阈值',
+      adReviewGapCodeMissing: '缺失',
+      adReviewGapCodeAmbiguous: '歧义',
+      listingFactToggle: 'Listing 事实核对（试点）',
+      listingFactChangedHint: 'Listing 事实核对选择已变更，重新生成后生效',
+      listingFactTitle: 'Listing 事实核对',
+      listingFactConfirmed: '已确认属性',
+      listingFactUnknown: '未知属性',
+      listingFactForbidden: '禁用表达',
+      listingFactTraceTitle: '卖点追溯',
+      listingFactNoConfirmed: '无已确认属性（不生成卖点）',
+      listingFactNoUnknown: '无未知属性',
+      listingFactNoForbidden: '无禁用表达',
+      listingFactMissing: '数据缺口 / 缺失',
+      listingFactAmbiguous: '数据缺口 / 歧义（单位缺失或量词不明）',
+      listingFactConflict: '数据缺口 / 冲突',
+      listingFactAttributeQuantity: '件数/数量',
+      listingFactAttributeDimensions: '尺寸',
+      listingFactAttributeMaterial: '材质',
+      listingFactAttributeColor: '颜色',
+      listingFactQuote: '原文',
+      listingFactSourceField: '字段',
+      listingFactReason: '理由',
+      buyerReplyToggle: '买家回复边界（试点）',
+      buyerReplyChangedHint: '买家回复边界选择已变更，重新生成后生效',
+      buyerReplyTitle: '买家回复边界',
+      buyerReplyRecipient: '收件对象',
+      buyerReplyFacts: '事实',
+      buyerReplyAllowedOptions: '允许方案',
+      buyerReplyAllowedOptionsNote: '可讨论、未执行',
+      buyerReplyForbiddenPromises: '禁止承诺',
+      buyerReplyLanguage: '目标语言',
+      buyerReplyWordLimit: '长度上限',
+      buyerReplyGaps: '数据缺口',
+      buyerReplyNoGaps: '本次输入未发现数据缺口',
+      buyerReplyMissing: '数据缺口 / 未提供',
+      buyerReplyQuote: '原文',
+      buyerReplySourceField: '字段',
+      buyerReplyGapCodeMissing: '缺失',
+      buyerReplyGapCodeAmbiguous: '歧义',
+      buyerReplyGapCodeConflict: '冲突',
+      buyerReplyWordUnitWord: '词',
+      buyerReplyWordUnitCharacter: '字符',
+      buyerReplyWordUnitHanzi: '汉字',
       resultReady: '扩写完成',
       composedTitle: '组合后提示词',
       copyComposed: '复制组合提示词',
@@ -433,6 +720,42 @@ window.__ModuleLoader__.load({
       rawTitle: '实际插入内容（边界声明）',
       tokensEstimate: '≈ {n} tokens',
       applyHint: '替换输入框当前内容，写入后可撤销',
+      writeGuardTitle: '写回前确认',
+      writeGuardCompareTitle: '写回比较',
+      writeGuardReasonLabel: '原因',
+      writeGuardReasonBaselineMissing: '缺少写回基线',
+      writeGuardReasonDraftChanged: '当前草案已变化',
+      writeGuardReasonVersionChanged: '草稿版本已变化',
+      writeGuardReasonSelectionChanged: '光标范围已变化',
+      writeGuardReasonSelectionUnavailable: '选区未提供或未验证',
+      writeGuardReasonSnapshotChanged: '输入快照已变化',
+      writeGuardReasonMatch: '一致',
+      writeGuardTarget: '待写回文本',
+      writeGuardBaseDraft: '原草案',
+      writeGuardCurrentDraft: '当前草案',
+      writeGuardBaseSelection: '原光标范围',
+      writeGuardCurrentSelection: '当前光标范围',
+      writeGuardBaseVersion: '原草稿版本',
+      writeGuardCurrentVersion: '当前草稿版本',
+      writeGuardBaseHash: '原草稿哈希',
+      writeGuardCurrentHash: '当前草稿哈希',
+      writeGuardUnavailable: '未提供/未验证',
+      writeGuardConfirm: '确认写回',
+      writeGuardCancel: '取消',
+      writeGuardChanged: '输入已变化，请重新确认',
+      selectionNotRestored: '选区未恢复',
+      undoUnavailable: '输入已变化，撤销已失效',
+      liveGenerating: '开始生成',
+      liveGenerated: '生成完成',
+      liveGenerateFailed: '生成失败',
+      liveGenerateCancelled: '已取消生成',
+      liveConfirmOpened: '写回确认已打开',
+      liveConfirmRefreshed: '输入已变化，请重新确认',
+      liveWriteDone: '已写入聊天框',
+      liveUndoDone: '已撤销写入',
+      liveCopied: '复制成功',
+      moveModelUp: '上移模型',
+      moveModelDown: '下移模型',
       editResult: '编辑结果',
       saveEdit: '保存',
       cancelEdit: '取消',
@@ -594,6 +917,26 @@ window.__ModuleLoader__.load({
       fbThanksUp: '已记录：有帮助',
       fbThanksDown: '已记录：没帮助',
       fbStats: '反馈',
+      fbReasonTitle: '请选择原因（可多选）',
+      fbReason_inaccurate: '不准确',
+      fbReason_missing_requirement: '遗漏要求',
+      fbReason_unsupported_fact: '缺乏事实依据',
+      fbReason_wrong_language: '语言不对',
+      fbReason_wrong_length: '长度不合适',
+      fbReason_wrong_format: '格式不合适',
+      fbReason_too_verbose: '过于冗长',
+      fbReason_not_useful: '没有帮助',
+      fbReason_other: '其他',
+      fbShareLabel: '分享本次输入原文（可选）',
+      fbShareHint: '仅在勾选并提交后写入本机反馈文件，随清理一并删除',
+      fbShareUnavailable: '当前没有可分享的稳定原文',
+      fbSubmit: '提交反馈',
+      fbCancel: '取消',
+      fbSubmitFailed: '提交失败，请重试',
+      scenarioPrefSave: '将当前选择保存为本项目偏好',
+      scenarioPrefClear: '清除本项目偏好',
+      scenarioPrefSaved: '已保存本项目偏好',
+      scenarioPrefLocalOnly: '仅本次生效，未保存',
       stale: '文本已变更，请重新生成约束',
       actionSeeFull: '查看改写结果',
       actionBackNotice: '返回追加内容',
@@ -842,6 +1185,71 @@ window.__ModuleLoader__.load({
       outcomeDeltaUnverifiedHint: '旧记录或缺少证明数据，不能确认修改已落实',
       outcomeDeltaStale: '修改证明已失效',
       outcomeDeltaStaleHint: '当前稿与证明记录的指纹不一致，修改是否落实不可信',
+      keyReqTitle: '关键要求（预览顶部）',
+      keyReqGoal: '目标',
+      keyReqHard: '硬要求',
+      keyReqPending: '待确认项',
+      keyReqSuggestions: '新增建议',
+      keyReqMissing: '未提供/未验证',
+      keyReqMissingHint: '旧响应或旧记录未提供关键要求，未推断、未补造',
+      keyReqEmpty: '无',
+      keyReqQuoteMissing: '原文未明确',
+      keyReqQuoteLabel: '引用原文：',
+      keyReqSourceOriginal: '用户原话',
+      keyReqSourceConstraint: '本次补充要求',
+      keyReqSourceTemplate: '自动建议（非原话）',
+      keyReqTemplateQuestion: '模板待确认项（非原话）',
+      keyReqAuto: '自动补充',
+      keyReqVerified: '已验证',
+      keyReqUnverified: '未验证',
+      keyReqJumpHint: '定位到输入框对应原文',
+      keyReqNoLocate: '无法定位，仅展开引用',
+      taskBookTitle: '任务书视图',
+      taskBookShort: '短版任务书',
+      taskBookFull: '完整任务书',
+      taskBookCopyCurrent: '复制当前视图',
+      taskBookSourceLocal: '本地确定性生成',
+      taskBookSourceResult: '完整结果原文',
+      taskBookMissing: '短版未提供/未验证',
+      taskBookMissingHint: '旧响应或旧记录未提供任务书视图；保持旧完整结果展示，未本地猜测补齐',
+      taskBookCharCount: '{n} 字符',
+      taskBookDefaultFull: '检测到显式复杂结构，默认显示完整任务书',
+      taskBookDefaultShort: '普通任务，默认显示短版任务书',
+      diffTitle: '语义差异（风险优先）',
+      diffViewRisks: '仅看风险',
+      diffViewAll: '全部改动',
+      diffViewOriginal: '原文',
+      diffMissing: '差异视图未提供/未验证',
+      diffMissingHint: '旧响应或旧记录未提供差异视图；未本地推断或补造',
+      diffNoRisks: '未识别到五类关键变化（不替代交付检查）',
+      diffPriority: '优先级：金额 → 否定 → 日期 → 对象 → 单位',
+      diffCompareSource: '改前引用：本轮改前',
+      diffCompareRefineBase: '改前引用：本轮改前 · refine 改前',
+      diffRiskAmount: '金额/数值',
+      diffRiskNegation: '否定',
+      diffRiskDate: '日期/时间',
+      diffRiskObject: '受保护对象',
+      diffRiskUnit: '单位/计量',
+      diffGuardedTitle: '交付保护项（非五类语义差异）',
+      diffGuardedEmpty: '无交付保护项',
+      diffBefore: '改前',
+      diffAfter: '改后',
+      diffBeforeQuote: '改前引文',
+      diffAfterQuote: '改后引文',
+      diffEvidence: '证据',
+      diffOriginalTitle: '原文（sourceText，精确）',
+      diffSentenceChanges: '句子级变化',
+      diffNoSentenceChanges: '无句子级变化',
+      diffRiskMark: '风险',
+      diffOpEqual: '未变',
+      diffOpReplace: '替换',
+      diffOpAdd: '新增',
+      diffOpRemove: '删除',
+      diffRiskSourceSemantic: '本地语义差异',
+      diffGuardedSourceDelivery: '交付检查',
+      diffGuardedSourceContent: '内容检查',
+      diffGuardedSourceDelta: '增量落实',
+      diffOriginalEmpty: '原文为空',
       traceEnable: '开启隐私模式',
       traceDisable: '关闭隐私模式',
       traceOn: '本窗口隐私模式已开启',
@@ -930,6 +1338,69 @@ window.__ModuleLoader__.load({
       baseMissing: 'Base not ready',
       generateNotice: 'Generate constraints',
       generateFull: 'Generate expansion',
+      adReviewToggle: 'Ad review template (pilot)',
+      adReviewChangedHint: 'Template selection changed; regenerate to apply it',
+      adReviewTitle: 'Ad review elements',
+      adReviewMissing: 'Data gap / not provided',
+      adReviewAmbiguous: 'Data gap (ambiguous)',
+      adReviewGaps: 'Data gaps',
+      adReviewNoGaps: 'No data gaps found in this input',
+      adReviewAllowed: 'Suggestions allowed (must cite this input as evidence)',
+      adReviewForbidden: 'Suggestions forbidden (analysis only)',
+      adReviewNumericGuard: 'Numeric support check',
+      adReviewNumericPassed: 'Passed',
+      adReviewNumericFailed: 'Failed',
+      adReviewFieldSite: 'Site',
+      adReviewFieldPeriod: 'Period',
+      adReviewFieldCurrency: 'Currency',
+      adReviewFieldCampaignLevel: 'Campaign level',
+      adReviewFieldInventoryFlag: 'Inventory status',
+      adReviewFieldRecommendationPermission: 'Recommendation permission',
+      adReviewFieldAmount: 'Amount',
+      adReviewFieldThreshold: 'Threshold',
+      adReviewGapCodeMissing: 'Missing',
+      adReviewGapCodeAmbiguous: 'Ambiguous',
+      listingFactToggle: 'Listing fact check (pilot)',
+      listingFactChangedHint: 'Listing fact check selection changed; regenerate to apply it',
+      listingFactTitle: 'Listing fact check',
+      listingFactConfirmed: 'Confirmed attributes',
+      listingFactUnknown: 'Unknown attributes',
+      listingFactForbidden: 'Forbidden expressions',
+      listingFactTraceTitle: 'Selling point trace',
+      listingFactNoConfirmed: 'No confirmed attributes (no selling points generated)',
+      listingFactNoUnknown: 'No unknown attributes',
+      listingFactNoForbidden: 'No forbidden expressions',
+      listingFactMissing: 'Data gap / missing',
+      listingFactAmbiguous: 'Data gap / ambiguous (missing or unclear unit)',
+      listingFactConflict: 'Data gap / conflict',
+      listingFactAttributeQuantity: 'Quantity',
+      listingFactAttributeDimensions: 'Dimensions',
+      listingFactAttributeMaterial: 'Material',
+      listingFactAttributeColor: 'Color',
+      listingFactQuote: 'Quote',
+      listingFactSourceField: 'Field',
+      listingFactReason: 'Reason',
+      buyerReplyToggle: 'Buyer reply boundary (pilot)',
+      buyerReplyChangedHint: 'Buyer reply boundary selection changed; regenerate to apply it',
+      buyerReplyTitle: 'Buyer reply boundary',
+      buyerReplyRecipient: 'Recipient',
+      buyerReplyFacts: 'Facts',
+      buyerReplyAllowedOptions: 'Allowed options',
+      buyerReplyAllowedOptionsNote: 'discussable, not executed',
+      buyerReplyForbiddenPromises: 'Forbidden promises',
+      buyerReplyLanguage: 'Target language',
+      buyerReplyWordLimit: 'Length limit',
+      buyerReplyGaps: 'Data gaps',
+      buyerReplyNoGaps: 'No data gaps found in this input',
+      buyerReplyMissing: 'Data gap / not provided',
+      buyerReplyQuote: 'Quote',
+      buyerReplySourceField: 'Field',
+      buyerReplyGapCodeMissing: 'Missing',
+      buyerReplyGapCodeAmbiguous: 'Ambiguous',
+      buyerReplyGapCodeConflict: 'Conflict',
+      buyerReplyWordUnitWord: 'words',
+      buyerReplyWordUnitCharacter: 'characters',
+      buyerReplyWordUnitHanzi: 'hanzi',
       resultReady: 'Expanded',
       composedTitle: 'Combined prompt',
       copyComposed: 'Copy combined prompt',
@@ -981,6 +1452,42 @@ window.__ModuleLoader__.load({
       rawTitle: 'Actual inserted content (guardrail)',
       tokensEstimate: '≈ {n} tokens',
       applyHint: 'Replaces the composer content; undo is available after writing',
+      writeGuardTitle: 'Confirm before writing',
+      writeGuardCompareTitle: 'Write comparison',
+      writeGuardReasonLabel: 'Reason',
+      writeGuardReasonBaselineMissing: 'Write baseline missing',
+      writeGuardReasonDraftChanged: 'Current draft changed',
+      writeGuardReasonVersionChanged: 'Draft version changed',
+      writeGuardReasonSelectionChanged: 'Selection changed',
+      writeGuardReasonSelectionUnavailable: 'Selection not provided or unverified',
+      writeGuardReasonSnapshotChanged: 'Input snapshot changed',
+      writeGuardReasonMatch: 'Matched',
+      writeGuardTarget: 'Text to write',
+      writeGuardBaseDraft: 'Original draft',
+      writeGuardCurrentDraft: 'Current draft',
+      writeGuardBaseSelection: 'Original selection',
+      writeGuardCurrentSelection: 'Current selection',
+      writeGuardBaseVersion: 'Original draft version',
+      writeGuardCurrentVersion: 'Current draft version',
+      writeGuardBaseHash: 'Original draft hash',
+      writeGuardCurrentHash: 'Current draft hash',
+      writeGuardUnavailable: 'Not provided / unverified',
+      writeGuardConfirm: 'Confirm write',
+      writeGuardCancel: 'Cancel',
+      writeGuardChanged: 'Input changed; please confirm again',
+      selectionNotRestored: 'selection not restored',
+      undoUnavailable: 'Input changed; undo is no longer valid',
+      liveGenerating: 'Generation started',
+      liveGenerated: 'Generation complete',
+      liveGenerateFailed: 'Generation failed',
+      liveGenerateCancelled: 'Generation cancelled',
+      liveConfirmOpened: 'Write confirmation opened',
+      liveConfirmRefreshed: 'Input changed; please confirm again',
+      liveWriteDone: 'Written to chat box',
+      liveUndoDone: 'Write reverted',
+      liveCopied: 'Copied',
+      moveModelUp: 'Move model up',
+      moveModelDown: 'Move model down',
       editResult: 'Edit result',
       saveEdit: 'Save',
       cancelEdit: 'Cancel',
@@ -1142,6 +1649,26 @@ window.__ModuleLoader__.load({
       fbThanksUp: 'Saved: helpful',
       fbThanksDown: 'Saved: not helpful',
       fbStats: 'feedback',
+      fbReasonTitle: 'What went wrong? (select any)',
+      fbReason_inaccurate: 'Inaccurate',
+      fbReason_missing_requirement: 'Missed a requirement',
+      fbReason_unsupported_fact: 'Unsupported fact',
+      fbReason_wrong_language: 'Wrong language',
+      fbReason_wrong_length: 'Wrong length',
+      fbReason_wrong_format: 'Wrong format',
+      fbReason_too_verbose: 'Too verbose',
+      fbReason_not_useful: 'Not useful',
+      fbReason_other: 'Other',
+      fbShareLabel: 'Share this input’s original text (optional)',
+      fbShareHint: 'Written to the local feedback file only when opted in and submitted; removed with cleanup',
+      fbShareUnavailable: 'No stable original text is available to share',
+      fbSubmit: 'Submit feedback',
+      fbCancel: 'Cancel',
+      fbSubmitFailed: 'Could not submit — try again',
+      scenarioPrefSave: 'Save current choice as this project’s preference',
+      scenarioPrefClear: 'Clear this project’s preference',
+      scenarioPrefSaved: 'Saved as this project’s preference',
+      scenarioPrefLocalOnly: 'This session only — not saved',
       stale: 'Text changed — regenerated for the new text',
       actionSeeFull: 'View the final prompt',
       actionBackNotice: 'Back to added content',
@@ -1390,6 +1917,71 @@ window.__ModuleLoader__.load({
       outcomeDeltaUnverifiedHint: 'Old record or missing proof; cannot confirm the refinement was applied',
       outcomeDeltaStale: 'Refine proof expired',
       outcomeDeltaStaleHint: 'Current draft hash differs from the proof; applied status cannot be trusted',
+      keyReqTitle: 'Key requirements (top of preview)',
+      keyReqGoal: 'Goal',
+      keyReqHard: 'Hard requirements',
+      keyReqPending: 'Pending questions',
+      keyReqSuggestions: 'Suggestions',
+      keyReqMissing: 'Not provided / unverified',
+      keyReqMissingHint: 'Old response or record has no key requirements; nothing inferred or fabricated',
+      keyReqEmpty: 'None',
+      keyReqQuoteMissing: 'Not stated in source',
+      keyReqQuoteLabel: 'Quoted source: ',
+      keyReqSourceOriginal: 'Original wording',
+      keyReqSourceConstraint: 'Added this time',
+      keyReqSourceTemplate: 'Auto suggestion (not original wording)',
+      keyReqTemplateQuestion: 'Template question (not original wording)',
+      keyReqAuto: 'Auto-added',
+      keyReqVerified: 'Verified',
+      keyReqUnverified: 'Unverified',
+      keyReqJumpHint: 'Locate matching text in the input',
+      keyReqNoLocate: 'Cannot locate; expand quote only',
+      taskBookTitle: 'Task brief view',
+      taskBookShort: 'Short task brief',
+      taskBookFull: 'Full task brief',
+      taskBookCopyCurrent: 'Copy current view',
+      taskBookSourceLocal: 'Deterministic local projection',
+      taskBookSourceResult: 'Exact result text',
+      taskBookMissing: 'Short brief not provided / unverified',
+      taskBookMissingHint: 'Old response or record has no task brief view; the old full result stays visible and nothing is fabricated locally',
+      taskBookCharCount: '{n} chars',
+      taskBookDefaultFull: 'Explicit complex structure detected; showing the full task brief by default',
+      taskBookDefaultShort: 'Regular task; showing the short task brief by default',
+      diffTitle: 'Semantic diff (risk first)',
+      diffViewRisks: 'Risks only',
+      diffViewAll: 'All changes',
+      diffViewOriginal: 'Original',
+      diffMissing: 'Diff view not provided / unverified',
+      diffMissingHint: 'Old response or record has no diff view; nothing inferred or fabricated locally',
+      diffNoRisks: 'No key changes detected in the five classes (does not replace delivery checks)',
+      diffPriority: 'Priority: amount → negation → date → object → unit',
+      diffCompareSource: 'Before reference: current-round baseline',
+      diffCompareRefineBase: 'Before reference: current-round baseline · refine baseline',
+      diffRiskAmount: 'Amount / numeric',
+      diffRiskNegation: 'Negation',
+      diffRiskDate: 'Date / time',
+      diffRiskObject: 'Protected object',
+      diffRiskUnit: 'Unit / measure',
+      diffGuardedTitle: 'Delivery guard items (not semantic diffs)',
+      diffGuardedEmpty: 'No delivery guard items',
+      diffBefore: 'Before',
+      diffAfter: 'After',
+      diffBeforeQuote: 'Before quote',
+      diffAfterQuote: 'After quote',
+      diffEvidence: 'Evidence',
+      diffOriginalTitle: 'Original (sourceText, exact)',
+      diffSentenceChanges: 'Sentence changes',
+      diffNoSentenceChanges: 'No sentence changes',
+      diffRiskMark: 'Risk',
+      diffOpEqual: 'Unchanged',
+      diffOpReplace: 'Replace',
+      diffOpAdd: 'Added',
+      diffOpRemove: 'Removed',
+      diffRiskSourceSemantic: 'Local semantic diff',
+      diffGuardedSourceDelivery: 'Delivery check',
+      diffGuardedSourceContent: 'Content check',
+      diffGuardedSourceDelta: 'Refine delta',
+      diffOriginalEmpty: 'Original text is empty',
       traceEnable: 'Enable private mode',
       traceDisable: 'Disable private mode',
       traceOn: 'Private mode is on for this window',
@@ -2226,6 +2818,74 @@ font-weight: var(--pe-fw-medium);
 color: var(--pe-ok-text)
 }
 
+.pe-feedback-down-panel {
+flex: 1 1 100%;
+display: flex;
+flex-direction: column;
+gap: 6px;
+min-width: 0;
+max-width: 100%;
+box-sizing: border-box;
+padding: 8px;
+border: 1px solid var(--pe-border-1);
+border-radius: var(--pe-radius-container)
+}
+
+.pe-feedback-reason-title {
+font-size: var(--pe-font-nano);
+color: var(--pe-text-2)
+}
+
+.pe-feedback-reasons {
+display: flex;
+flex-wrap: wrap;
+gap: 6px 10px;
+min-width: 0;
+max-width: 100%
+}
+
+.pe-feedback-reason,
+.pe-feedback-share {
+display: inline-flex;
+align-items: center;
+gap: 6px;
+min-width: 0;
+max-width: 100%;
+font-size: var(--pe-font-nano);
+color: var(--pe-text-1);
+overflow-wrap: anywhere;
+cursor: pointer
+}
+
+.pe-feedback-reason input,
+.pe-feedback-share input {
+width: 16px;
+height: 16px;
+margin: 0;
+flex: 0 0 auto
+}
+
+.pe-feedback-reason input:focus-visible,
+.pe-feedback-share input:focus-visible,
+.pe-feedback-actions button:focus-visible {
+outline: 2px solid currentColor;
+outline-offset: 2px
+}
+
+.pe-feedback-share input:disabled {
+cursor: not-allowed
+}
+
+.pe-feedback-share-hint {
+overflow-wrap: anywhere
+}
+
+.pe-feedback-actions {
+display: flex;
+flex-wrap: wrap;
+gap: 6px
+}
+
 .pe-foot-note.is-warn {
 color: var(--pe-warn-text)
 }
@@ -2233,8 +2893,11 @@ color: var(--pe-warn-text)
 .pe-foot-acts {
 display: flex;
 align-items: center;
+flex-wrap: wrap;
 gap: var(--pe-space-2);
-flex: none
+flex: none;
+min-width: 0;
+max-width: 100%
 }
 
 .pe-kv-key {
@@ -2682,9 +3345,11 @@ z-index: 3;
 flex: none;
 display: flex;
 align-items: center;
+flex-wrap: wrap;
+min-width: 0;
 border-bottom: 1px solid var(--pe-border-1);
 background: var(--pe-surface-0);
-height: 44px;
+min-height: 44px;
 padding: 0 var(--pe-space-3) 0 var(--pe-space-4);
 gap: var(--pe-space-2);
 border-bottom-color: var(--pe-border-1)
@@ -2808,7 +3473,8 @@ letter-spacing: 0.01em
 .pe-textarea:focus-visible {
 border-color: var(--pe-accent);
 box-shadow: 0 0 0 3px var(--pe-accent-weak);
-outline: none
+outline: var(--pe-focus-ring-width) solid var(--pe-focus-ring);
+outline-offset: var(--pe-focus-ring-offset)
 }
 
 .pe-controls {
@@ -3942,7 +4608,8 @@ font-size: var(--pe-font-nano)
 
 .pe-q-input:focus-visible {
 border-color: var(--pe-accent);
-outline: none
+outline: var(--pe-focus-ring-width) solid var(--pe-focus-ring);
+outline-offset: var(--pe-focus-ring-offset)
 }
 
 .pe-q-fill {
@@ -3997,7 +4664,8 @@ padding-top: var(--pe-space-1)
 .pe-edit-area:focus-visible {
 border-color: var(--pe-accent);
 box-shadow: 0 0 0 3px var(--pe-accent-weak);
-outline: none
+outline: var(--pe-focus-ring-width) solid var(--pe-focus-ring);
+outline-offset: var(--pe-focus-ring-offset)
 }
 
 .pe-toast {
@@ -4060,10 +4728,11 @@ font-weight: var(--pe-fw-strong)
 flex: none;
 display: flex;
 align-items: center;
+flex-wrap: wrap;
 gap: var(--pe-space-3);
 background: var(--pe-surface-1);
 min-width: 0;
-height: 32px;
+min-height: 32px;
 padding: 0 var(--pe-space-4) var(--pe-space-2)
 }
 
@@ -4090,6 +4759,8 @@ z-index: 3;
 flex: none;
 display: flex;
 align-items: center;
+flex-wrap: wrap;
+min-width: 0;
 border-top: 1px solid var(--pe-border-1);
 background: var(--pe-surface-0);
 gap: var(--pe-space-2);
@@ -4140,6 +4811,39 @@ justify-content: flex-end;
 gap: var(--pe-space-2);
 margin-left: auto
 }
+
+.pe-ad-review-option { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; max-width: 100%; margin: 6px 0; }
+.pe-ad-review-toggle { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; cursor: pointer; font-size: inherit; overflow-wrap: anywhere; }
+.pe-ad-review-toggle input { width: 16px; height: 16px; margin: 0; flex: 0 0 auto; }
+.pe-ad-review-toggle input:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.pe-ad-review-card { margin-top: 10px; min-width: 0; max-width: 100%; box-sizing: border-box; }
+.pe-ad-review-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; min-width: 0; }
+.pe-ad-review-row { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.pe-ad-review-key { font-weight: 600; flex: 0 0 auto; max-width: 100%; }
+.pe-ad-review-val { min-width: 0; max-width: 100%; overflow-wrap: anywhere; word-break: break-word; }
+.pe-ad-review-gaps { margin: 4px 0 0; padding-left: 18px; min-width: 0; overflow-wrap: anywhere; }
+.pe-listing-fact-toggle { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; cursor: pointer; font-size: inherit; overflow-wrap: anywhere; }
+.pe-listing-fact-toggle input { width: 16px; height: 16px; margin: 0; flex: 0 0 auto; }
+.pe-listing-fact-toggle input:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.pe-scenario-pref { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; max-width: 100%; margin-top: 2px; }
+.pe-scenario-pref button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.pe-scenario-pref button:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.pe-scenario-pref-status { overflow-wrap: anywhere; }
+.pe-listing-fact-card { margin-top: 10px; min-width: 0; max-width: 100%; box-sizing: border-box; overflow-wrap: anywhere; }
+.pe-listing-fact-section { margin-top: 8px; min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.pe-listing-fact-list { margin: 4px 0 0; padding-left: 18px; min-width: 0; max-width: 100%; overflow-wrap: anywhere; word-break: break-word; }
+.pe-listing-fact-row { display: flex; flex-wrap: wrap; gap: 4px 8px; min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.pe-listing-fact-key { font-weight: 600; flex: 0 0 auto; max-width: 100%; }
+.pe-listing-fact-val { min-width: 0; max-width: 100%; overflow-wrap: anywhere; word-break: break-word; }
+.pe-buyer-reply-toggle { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; cursor: pointer; font-size: inherit; overflow-wrap: anywhere; }
+.pe-buyer-reply-toggle input { width: 16px; height: 16px; margin: 0; flex: 0 0 auto; }
+.pe-buyer-reply-toggle input:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.pe-buyer-reply-card { margin-top: 10px; min-width: 0; max-width: 100%; box-sizing: border-box; overflow-wrap: anywhere; }
+.pe-buyer-reply-section { margin-top: 8px; min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.pe-buyer-reply-list { margin: 4px 0 0; padding-left: 18px; min-width: 0; max-width: 100%; overflow-wrap: anywhere; word-break: break-word; }
+.pe-buyer-reply-row { display: flex; flex-wrap: wrap; gap: 4px 8px; min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.pe-buyer-reply-key { font-weight: 600; flex: 0 0 auto; max-width: 100%; }
+.pe-buyer-reply-val { min-width: 0; max-width: 100%; overflow-wrap: anywhere; word-break: break-word; }
 
 .pe-card {
 min-width: 0;
@@ -4515,7 +5219,11 @@ z-index: 9001;
 display: flex;
 flex-direction: column;
 width: var(--pe-drawer-default);
+max-width: 100vw;
 max-width: 100%;
+box-sizing: border-box;
+min-width: 0;
+overflow-x: hidden;
 background: var(--pe-surface-1);
 color: var(--pe-text-1);
 font-family: inherit;
@@ -4527,11 +5235,394 @@ box-shadow: var(--pe-shadow-3)
 }
 
 .pe-overlay {
-display: block
+display: block;
+max-width: 100vw;
+box-sizing: border-box
+}
+
+.pe-body > * {
+min-width: 0
 }
 
 .pe-result {
 min-width: 0
+}
+
+.pe-keyreq {
+margin: 0 0 var(--pe-space-2);
+padding: var(--pe-space-2);
+border: 1px solid var(--pe-border-1);
+border-radius: 8px;
+background: var(--pe-surface-1);
+max-height: 360px;
+overflow-y: auto;
+overflow-x: hidden;
+min-width: 0
+}
+
+.pe-keyreq-head {
+display: flex;
+align-items: center;
+gap: var(--pe-space-2);
+margin-bottom: var(--pe-space-1);
+font-size: var(--pe-font-ui);
+font-weight: 600;
+color: var(--pe-text-1)
+}
+
+.pe-keyreq-missing,
+.pe-keyreq-empty {
+padding: var(--pe-space-1) 0;
+font-size: var(--pe-font-ui);
+color: var(--pe-text-3)
+}
+
+.pe-keyreq-section {
+margin-top: var(--pe-space-2);
+min-width: 0
+}
+
+.pe-keyreq-section:first-of-type {
+margin-top: 0
+}
+
+.pe-keyreq-section-title {
+margin-bottom: var(--pe-space-1);
+font-size: var(--pe-font-ui);
+font-weight: 600;
+color: var(--pe-text-2)
+}
+
+.pe-keyreq-list {
+display: flex;
+flex-direction: column;
+gap: var(--pe-space-1);
+min-width: 0
+}
+
+.pe-keyreq-item {
+display: flex;
+flex-direction: column;
+gap: 3px;
+width: 100%;
+min-width: 0;
+padding: 6px 8px;
+border: 1px solid var(--pe-border-1);
+border-radius: 6px;
+background: transparent;
+color: inherit;
+font: inherit;
+text-align: left;
+cursor: pointer
+}
+
+.pe-keyreq-item:focus-visible {
+outline: var(--pe-focus-ring-width) solid var(--pe-focus-ring);
+outline-offset: var(--pe-focus-ring-offset);
+box-shadow: none
+}
+
+.pe-keyreq-item-main {
+font-size: var(--pe-font-ui);
+color: var(--pe-text-1);
+overflow-wrap: anywhere
+}
+
+.pe-keyreq-meta {
+display: flex;
+flex-wrap: wrap;
+align-items: center;
+gap: 4px;
+font-size: var(--pe-font-nano);
+color: var(--pe-text-3)
+}
+
+.pe-keyreq-badge {
+display: inline-block;
+padding: 0 5px;
+border: 1px solid var(--pe-border-1);
+border-radius: 4px
+}
+
+.pe-keyreq-hint {
+color: var(--pe-text-3)
+}
+
+.pe-keyreq-template,
+.pe-keyreq-quote {
+margin-top: 2px;
+padding: 4px 6px;
+border-left: 2px solid var(--pe-border-1);
+font-size: var(--pe-font-nano);
+color: var(--pe-text-2);
+white-space: pre-wrap;
+overflow-wrap: anywhere
+}
+
+.pe-writeguard {
+display: flex;
+flex-direction: column;
+gap: var(--pe-space-2);
+margin: 0 var(--pe-space-3) var(--pe-space-2);
+padding: var(--pe-space-2);
+border: 1px solid var(--pe-border-1);
+border-radius: 8px;
+background: var(--pe-bg-2, var(--pe-surface-2, transparent));
+max-height: 46vh;
+overflow-y: auto;
+overflow-x: hidden;
+min-width: 0;
+max-width: 100%;
+box-sizing: border-box
+}
+
+.pe-writeguard-head {
+display: flex;
+flex-wrap: wrap;
+align-items: baseline;
+gap: var(--pe-space-1);
+font-size: var(--pe-font-ui);
+font-weight: 600;
+color: var(--pe-text-1)
+}
+
+.pe-writeguard-reason,
+.pe-writeguard-message {
+font-size: var(--pe-font-sm);
+color: var(--pe-text-2)
+}
+
+.pe-writeguard-message {
+color: var(--pe-warn, var(--pe-text-1));
+font-weight: 600
+}
+
+.pe-write-compare {
+display: grid;
+grid-template-columns: repeat(2, minmax(0, 1fr));
+gap: 6px;
+max-height: 28vh;
+overflow-y: auto;
+overflow-x: hidden;
+min-width: 0
+}
+
+.pe-write-compare-row {
+display: flex;
+flex-direction: column;
+gap: 2px;
+min-width: 0
+}
+
+.pe-write-compare-row.is-wide {
+grid-column: 1 / -1
+}
+
+.pe-write-compare-label {
+font-size: var(--pe-font-xs);
+color: var(--pe-text-2)
+}
+
+.pe-write-compare-value {
+margin: 0;
+padding: 4px 6px;
+border: 1px solid var(--pe-border-1);
+border-radius: 5px;
+background: transparent;
+color: var(--pe-text-1);
+font: inherit;
+font-size: var(--pe-font-sm);
+white-space: pre-wrap;
+word-break: break-word;
+overflow-wrap: anywhere;
+max-height: 9em;
+overflow-y: auto;
+overflow-x: hidden;
+min-width: 0
+}
+
+.pe-writeguard-acts {
+display: flex;
+flex-wrap: wrap;
+justify-content: flex-end;
+gap: 6px;
+min-width: 0
+}
+
+.pe-taskbook,
+.pe-meandiff {
+margin: 0 0 var(--pe-space-2);
+padding: var(--pe-space-2);
+border: 1px solid var(--pe-border-1);
+border-radius: 8px;
+background: var(--pe-surface-1);
+max-height: 420px;
+overflow-y: auto;
+min-width: 0
+}
+
+.pe-taskbook-head,
+.pe-meandiff-head {
+display: flex;
+flex-wrap: wrap;
+align-items: center;
+gap: var(--pe-space-1);
+margin-bottom: var(--pe-space-1);
+font-size: var(--pe-font-ui);
+font-weight: 600;
+color: var(--pe-text-1)
+}
+
+.pe-taskbook-tabs,
+.pe-meandiff-tabs {
+display: flex;
+flex-wrap: wrap;
+gap: 4px;
+margin-bottom: var(--pe-space-1)
+}
+
+.pe-taskbook-tab,
+.pe-meandiff-tab {
+padding: 3px 8px;
+border: 1px solid var(--pe-border-1);
+border-radius: 5px;
+background: transparent;
+color: var(--pe-text-2);
+font: inherit;
+cursor: pointer
+}
+
+.pe-taskbook-tab.is-active,
+.pe-meandiff-tab.is-active {
+border-color: var(--pe-accent, var(--pe-border-1));
+color: var(--pe-text-1);
+font-weight: 600
+}
+
+.pe-taskbook-tab:focus-visible,
+.pe-meandiff-tab:focus-visible,
+.pe-taskbook-text:focus-visible,
+.pe-meandiff-body:focus-visible,
+.pe-meandiff-item:focus-visible {
+outline: var(--pe-focus-ring-width) solid var(--pe-focus-ring);
+outline-offset: var(--pe-focus-ring-offset);
+box-shadow: none
+}
+
+.pe-taskbook-missing,
+.pe-meandiff-missing,
+.pe-taskbook-meta,
+.pe-meandiff-note,
+.pe-taskbook-empty,
+.pe-meandiff-empty {
+padding: var(--pe-space-1) 0;
+font-size: var(--pe-font-ui);
+color: var(--pe-text-3);
+overflow-wrap: anywhere
+}
+
+.pe-taskbook-text,
+.pe-meandiff-original {
+padding: var(--pe-space-1);
+border: 1px solid var(--pe-border-1);
+border-radius: 6px;
+background: var(--pe-surface-2, transparent);
+font-size: var(--pe-font-ui);
+color: var(--pe-text-1);
+white-space: pre-wrap;
+overflow-wrap: anywhere
+}
+
+.pe-meandiff-body {
+max-height: 320px;
+overflow-y: auto;
+overflow-x: hidden;
+min-width: 0
+}
+
+.pe-meandiff-section-title {
+margin-top: var(--pe-space-2);
+margin-bottom: var(--pe-space-1);
+font-size: var(--pe-font-ui);
+font-weight: 600;
+color: var(--pe-text-2)
+}
+
+.pe-meandiff-list {
+display: flex;
+flex-direction: column;
+gap: var(--pe-space-1);
+min-width: 0
+}
+
+.pe-meandiff-item {
+display: flex;
+flex-direction: column;
+gap: 3px;
+min-width: 0;
+padding: 6px 8px;
+border: 1px solid var(--pe-border-1);
+border-radius: 6px;
+background: transparent;
+font-size: var(--pe-font-ui);
+color: var(--pe-text-1);
+overflow-wrap: anywhere
+}
+
+.pe-meandiff-item-meta {
+display: flex;
+flex-wrap: wrap;
+align-items: center;
+gap: 4px;
+font-size: var(--pe-font-nano);
+color: var(--pe-text-3)
+}
+
+.pe-meandiff-badge {
+display: inline-block;
+padding: 0 5px;
+border: 1px solid var(--pe-border-1);
+border-radius: 4px
+}
+
+.pe-meandiff-quote {
+margin-top: 2px;
+padding: 4px 6px;
+border-left: 2px solid var(--pe-border-1);
+font-size: var(--pe-font-nano);
+color: var(--pe-text-2);
+white-space: pre-wrap;
+overflow-wrap: anywhere
+}
+
+.pe-meandiff-sentence {
+display: flex;
+flex-direction: column;
+gap: 3px;
+padding: 5px 7px;
+border: 1px solid var(--pe-border-1);
+border-radius: 6px;
+font-size: var(--pe-font-ui);
+overflow-wrap: anywhere
+}
+
+.pe-meandiff-sentence.is-add {
+border-left: 3px solid var(--pe-success, var(--pe-border-1))
+}
+
+.pe-meandiff-sentence.is-remove {
+border-left: 3px solid var(--pe-danger, var(--pe-border-1))
+}
+
+.pe-meandiff-sentence.is-replace {
+border-left: 3px solid var(--pe-warn, var(--pe-border-1))
+}
+
+.pe-meandiff-mark {
+padding: 0 2px;
+border-radius: 3px;
+background: var(--pe-warn-bg, rgba(255, 196, 0, 0.25));
+color: inherit
 }
 
 .pe-rich-p {
@@ -4589,7 +5680,22 @@ box-shadow: none
 .pe-q-input:focus-visible {
 outline: var(--pe-focus-ring-width) solid var(--pe-focus-ring);
 outline-offset: var(--pe-focus-ring-offset);
-box-shadow: none
+box-shadow: 0 0 0 3px var(--pe-accent-weak)
+}
+
+@media (forced-colors: active) {
+.pe-root :focus-visible,
+.pe-drawer :focus-visible,
+.pe-body:focus-visible,
+.pe-textarea:focus-visible,
+.pe-input:focus-visible,
+.pe-edit-area:focus-visible,
+.pe-q-input:focus-visible,
+.pe-writeguard :focus-visible {
+outline: 2px solid Highlight !important;
+outline-offset: 2px !important;
+forced-color-adjust: auto
+}
 }
 
 @media (max-width: 520px) {
@@ -4598,6 +5704,8 @@ top: auto;
 left: 0;
 right: 0;
 width: 100% !important;
+max-width: 100vw;
+box-sizing: border-box;
 height: 72dvh;
 border-left: 0;
 border-top: 1px solid var(--pe-border-1);
@@ -4611,6 +5719,146 @@ display: none
 
 .pe-inline .pe-drawer {
 border-radius: var(--pe-radius-container)
+}
+
+.pe-head,
+.pe-head-row2,
+.pe-foot,
+.pe-refine,
+.pe-writeguard-acts,
+.pe-guardbar-acts,
+.pe-controls {
+flex-wrap: wrap;
+height: auto;
+min-width: 0
+}
+
+.pe-foot-note {
+flex: 1 1 100%
+}
+
+.pe-foot-acts {
+flex: 1 1 100%;
+justify-content: flex-end;
+min-width: 0
+}
+
+.pe-foot-acts .pe-btn,
+.pe-guardbar-acts .pe-btn,
+.pe-writeguard-acts .pe-btn {
+flex: 0 1 auto;
+min-width: 0;
+max-width: 100%;
+white-space: normal;
+overflow-wrap: anywhere;
+height: auto;
+min-height: var(--pe-control-md)
+}
+}
+
+@media (max-width: 480px) {
+.pe-drawer {
+max-width: 100vw;
+box-sizing: border-box;
+overflow-x: hidden
+}
+
+.pe-write-compare {
+grid-template-columns: minmax(0, 1fr)
+}
+
+.pe-write-compare-value,
+.pe-taskbook-text,
+.pe-meandiff-original,
+.pe-meandiff-item,
+.pe-meandiff-quote,
+.pe-keyreq-item-main,
+.pe-foot-note {
+overflow-wrap: anywhere;
+word-break: break-word
+}
+}
+
+@media (max-width: 360px) {
+.pe-drawer {
+max-width: 100vw;
+width: 100% !important;
+box-sizing: border-box;
+overflow-x: hidden
+}
+
+.pe-head,
+.pe-head-row2,
+.pe-foot {
+flex-wrap: wrap;
+min-width: 0;
+height: auto
+}
+
+.pe-title,
+.pe-status,
+.pe-subview-name {
+min-width: 0;
+white-space: normal;
+overflow-wrap: anywhere
+}
+
+.pe-foot-acts .pe-btn,
+.pe-writeguard-acts .pe-btn,
+.pe-refine .pe-btn {
+flex: 1 1 auto;
+max-width: 100%;
+white-space: normal;
+overflow-wrap: anywhere
+}
+}
+
+@media (max-width: 320px) {
+.pe-drawer {
+max-width: 100vw;
+box-sizing: border-box;
+overflow-x: hidden;
+min-width: 0
+}
+
+.pe-body {
+padding-left: var(--pe-space-3);
+padding-right: var(--pe-space-3)
+}
+
+.pe-write-compare {
+grid-template-columns: minmax(0, 1fr)
+}
+
+.pe-write-compare-value,
+.pe-taskbook-text,
+.pe-meandiff-original,
+.pe-meandiff-item,
+.pe-meandiff-quote,
+.pe-keyreq-item-main,
+.pe-writeguard-message,
+.pe-foot-note {
+overflow-wrap: anywhere;
+word-break: break-word
+}
+
+.pe-writeguard-acts,
+.pe-guardbar-acts,
+.pe-foot-acts {
+flex-wrap: wrap;
+min-width: 0
+}
+
+.pe-writeguard-acts .pe-btn,
+.pe-guardbar-acts .pe-btn,
+.pe-foot-acts .pe-btn {
+flex: 1 1 auto;
+min-width: 0;
+max-width: 100%;
+white-space: normal;
+overflow-wrap: anywhere;
+height: auto;
+min-height: var(--pe-control-md)
 }
 }
 
@@ -5151,6 +6399,273 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           'data-pe-delta-total': String(total),
         },
       };
+    }
+
+    /** E01：校验并规范化 keyRequirements；缺失或畸形返回 null，由 UI 展示“未提供/未验证”。 */
+    function normalizeClientKeyRequirements(value) {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+      if (value.schemaVersion !== 1) return null;
+      const rawGoal = value.goal;
+      if (!rawGoal || typeof rawGoal !== 'object' || Array.isArray(rawGoal)) return null;
+      if (
+        !Array.isArray(value.hardRequirements) ||
+        !Array.isArray(value.pendingQuestions) ||
+        !Array.isArray(value.suggestions)
+      ) {
+        return null;
+      }
+      const normalizePos = (start, end, quote) => {
+        if (!quote) return { start: null, end: null };
+        if (typeof start !== 'number' || typeof end !== 'number') return { start: null, end: null };
+        if (!Number.isFinite(start) || !Number.isFinite(end)) return { start: null, end: null };
+        if (!Number.isInteger(start) || !Number.isInteger(end)) return { start: null, end: null };
+        if (start < 0 || end <= start || end - start !== quote.length) return { start: null, end: null };
+        return { start, end };
+      };
+      const normalizeItem = (raw, index, prefix) => {
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+        const quote = typeof raw.quote === 'string' && raw.quote.length > 0 ? raw.quote : null;
+        const pos = normalizePos(raw.quoteStart, raw.quoteEnd, quote);
+        const source = raw.source === 'constraint' ? 'constraint' : raw.source === 'template' ? 'template' : 'original';
+        const quoteTarget = raw.quoteTarget === 'constraint' ? 'constraint' : 'source';
+        const autoAdded = raw.autoAdded === true;
+        const verified = typeof raw.verified === 'boolean' ? raw.verified : quote !== null && source !== 'template';
+        return {
+          ...raw,
+          id: typeof raw.id === 'string' && raw.id.length > 0 ? raw.id : `${prefix}-${index + 1}`,
+          source,
+          quoteTarget,
+          autoAdded,
+          quote,
+          quoteStart: pos.start,
+          quoteEnd: pos.end,
+          verified,
+        };
+      };
+      const goal = normalizeItem(rawGoal, 0, 'goal');
+      if (!goal) return null;
+      const hardRequirements = value.hardRequirements
+        .map((item, index) => normalizeItem(item, index, 'hard'))
+        .filter(Boolean);
+      const pendingQuestions = value.pendingQuestions
+        .map((item, index) => normalizeItem(item, index, 'pending'))
+        .filter(Boolean);
+      const suggestions = value.suggestions
+        .map((item, index) => normalizeItem(item, index, 'suggestion'))
+        .filter(Boolean);
+      return { schemaVersion: 1, goal, hardRequirements, pendingQuestions, suggestions };
+    }
+
+    /**
+     * E01：在当前输入框中定位 quote 范围。只认 quoteTarget=source、verified!==false 且 exact 命中的引文；
+     * 有位置时必须边界与精确命中二次校验，失败返回 null（不伪造跳转）。
+     */
+    function locateClientKeyQuoteRange(sourceText, item) {
+      if (typeof sourceText !== 'string' || !item || typeof item !== 'object') return null;
+      if (typeof item.quote !== 'string' || item.quote.length === 0) return null;
+      if (item.quoteTarget !== 'source') return null;
+      if (item.verified === false) return null;
+      const quote = item.quote;
+      const hasStart = typeof item.quoteStart === 'number' && Number.isFinite(item.quoteStart);
+      const hasEnd = typeof item.quoteEnd === 'number' && Number.isFinite(item.quoteEnd);
+      if (hasStart || hasEnd) {
+        if (!hasStart || !hasEnd) return null;
+        const start = item.quoteStart;
+        const end = item.quoteEnd;
+        if (!Number.isInteger(start) || !Number.isInteger(end)) return null;
+        if (start < 0 || end <= start || end > sourceText.length) return null;
+        if (end - start !== quote.length) return null;
+        if (sourceText.slice(start, end) !== quote) return null;
+        return { start, end };
+      }
+      const start = sourceText.indexOf(quote);
+      if (start < 0) return null;
+      const end = start + quote.length;
+      if (end > sourceText.length || sourceText.slice(start, end) !== quote) return null;
+      return { start, end };
+    }
+
+    function clientKeyRequirementVerified(item) {
+      if (!item || typeof item !== 'object') return false;
+      if (typeof item.verified === 'boolean') return item.verified;
+      return typeof item.quote === 'string' && item.quote.length > 0 && item.source !== 'template';
+    }
+
+    function clientKeyRequirementSourceKey(item, section) {
+      if (!item) return 'keyReqMissing';
+      if (item.source === 'constraint') return 'keyReqSourceConstraint';
+      if (item.source === 'template') return section === 'suggestions' ? 'keyReqSourceTemplate' : 'keyReqTemplateQuestion';
+      return 'keyReqSourceOriginal';
+    }
+
+    /** E02：严格校验任务书响应；缺失或畸形返回 null，由 UI 展示“短版未提供/未验证”。 */
+    function normalizeClientTaskBook(value) {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+      if (value.schemaVersion !== 1) return null;
+      if (value.defaultView !== 'short' && value.defaultView !== 'full') return null;
+      if (typeof value.complexStructure !== 'boolean') return null;
+      if (value.verified !== true) return null;
+      const shortView = value.short;
+      const fullView = value.full;
+      if (!shortView || typeof shortView !== 'object' || Array.isArray(shortView)) return null;
+      if (!fullView || typeof fullView !== 'object' || Array.isArray(fullView)) return null;
+      if (typeof shortView.text !== 'string' || typeof fullView.text !== 'string') return null;
+      if (!Number.isInteger(shortView.charCount) || shortView.charCount !== shortView.text.length) return null;
+      if (!Number.isInteger(fullView.charCount) || fullView.charCount !== fullView.text.length) return null;
+      if (shortView.source !== 'local' || fullView.source !== 'result') return null;
+      return {
+        schemaVersion: 1,
+        defaultView: value.defaultView,
+        complexStructure: value.complexStructure,
+        short: { text: shortView.text, charCount: shortView.charCount, source: 'local' },
+        full: { text: fullView.text, charCount: fullView.charCount, source: 'result' },
+        verified: true,
+      };
+    }
+
+    function resolveClientTaskBookView(taskBook, requestedView, requestedKey, identity) {
+      if (!taskBook) return '';
+      if (
+        requestedKey &&
+        identity &&
+        requestedKey === identity &&
+        (requestedView === 'short' || requestedView === 'full')
+      ) {
+        return requestedView;
+      }
+      return taskBook.defaultView;
+    }
+
+    function clientTaskBookTextForView(taskBook, view) {
+      if (!taskBook) return '';
+      return view === 'full' ? taskBook.full.text : taskBook.short.text;
+    }
+
+    function normalizeClientTaskBookView(view) {
+      return view === 'short' || view === 'full' ? view : 'short';
+    }
+
+    /** E03：严格校验语义差异响应；缺失或畸形返回 null，由 UI 展示“差异视图未提供/未验证”。 */
+    function normalizeClientMeaningfulDiff(value) {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+      if (value.schemaVersion !== 1) return null;
+      if (typeof value.originalText !== 'string') return null;
+      if (value.compareBase !== 'source' && value.compareBase !== 'refineBase') return null;
+      if (!Array.isArray(value.priority) || !Array.isArray(value.riskItems) || !Array.isArray(value.guardedItems)) {
+        return null;
+      }
+      if (!Array.isArray(value.sentenceChanges) || typeof value.unverified !== 'boolean') return null;
+      const validClasses = new Set(['amount', 'negation', 'date', 'object', 'unit']);
+      const priority = value.priority.filter((item) => validClasses.has(item));
+      if (priority.length !== value.priority.length) return null;
+      const riskItems = [];
+      for (const raw of value.riskItems) {
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+        if (typeof raw.id !== 'string' || !validClasses.has(raw.class)) continue;
+        if (typeof raw.before !== 'string' || typeof raw.after !== 'string') continue;
+        if (!raw.evidence || typeof raw.evidence !== 'object' || Array.isArray(raw.evidence)) continue;
+        if (typeof raw.evidence.beforeQuote !== 'string' || typeof raw.evidence.afterQuote !== 'string') continue;
+        riskItems.push({
+          id: raw.id,
+          class: raw.class,
+          source: typeof raw.source === 'string' ? raw.source : 'semantic',
+          title: typeof raw.title === 'string' ? raw.title : raw.class,
+          before: raw.before,
+          after: raw.after,
+          evidence: {
+            beforeQuote: raw.evidence.beforeQuote,
+            afterQuote: raw.evidence.afterQuote,
+            ...(typeof raw.evidence.requirementId === 'string' && raw.evidence.requirementId
+              ? { requirementId: raw.evidence.requirementId }
+              : {}),
+          },
+          verified: raw.verified === true,
+        });
+      }
+      const guardedItems = [];
+      for (const raw of value.guardedItems) {
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+        if (typeof raw.id !== 'string' || typeof raw.source !== 'string') continue;
+        guardedItems.push({
+          id: raw.id,
+          source: raw.source,
+          kind: typeof raw.kind === 'string' ? raw.kind : '',
+          title: typeof raw.title === 'string' ? raw.title : raw.kind || raw.source,
+          evidence: typeof raw.evidence === 'string' ? raw.evidence : '',
+          verified: raw.verified !== false,
+          ...(typeof raw.detail === 'string' && raw.detail ? { detail: raw.detail } : {}),
+        });
+      }
+      const sentenceChanges = [];
+      for (const raw of value.sentenceChanges) {
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+        if (typeof raw.id !== 'string') continue;
+        if (!['equal', 'replace', 'add', 'remove'].includes(raw.op)) continue;
+        const riskClasses = Array.isArray(raw.riskClasses)
+          ? raw.riskClasses.filter((item) => validClasses.has(item))
+          : [];
+        sentenceChanges.push({
+          id: raw.id,
+          op: raw.op,
+          before: typeof raw.before === 'string' ? raw.before : null,
+          after: typeof raw.after === 'string' ? raw.after : null,
+          beforeQuote: typeof raw.beforeQuote === 'string' ? raw.beforeQuote : null,
+          afterQuote: typeof raw.afterQuote === 'string' ? raw.afterQuote : null,
+          beforeStart: Number.isInteger(raw.beforeStart) ? raw.beforeStart : null,
+          beforeEnd: Number.isInteger(raw.beforeEnd) ? raw.beforeEnd : null,
+          afterStart: Number.isInteger(raw.afterStart) ? raw.afterStart : null,
+          afterEnd: Number.isInteger(raw.afterEnd) ? raw.afterEnd : null,
+          segments: raw.segments && typeof raw.segments === 'object' ? raw.segments : null,
+          riskIds: Array.isArray(raw.riskIds) ? raw.riskIds.filter((item) => typeof item === 'string') : [],
+          riskClasses,
+          verified: raw.verified === true,
+        });
+      }
+      return {
+        schemaVersion: 1,
+        originalText: value.originalText,
+        compareBase: value.compareBase,
+        priority,
+        riskItems,
+        guardedItems,
+        sentenceChanges,
+        unverified: value.unverified,
+      };
+    }
+
+    function resolveClientMeaningfulDiffView(diff, requestedView, requestedKey, identity) {
+      if (!diff) return 'risks';
+      if (
+        requestedKey &&
+        identity &&
+        requestedKey === identity &&
+        (requestedView === 'risks' || requestedView === 'all' || requestedView === 'original')
+      ) {
+        return requestedView;
+      }
+      return 'risks';
+    }
+
+    function normalizeClientMeaningfulDiffView(view) {
+      return view === 'risks' || view === 'all' || view === 'original' ? view : 'risks';
+    }
+
+    function clientMeaningfulDiffClassKey(value) {
+      if (value === 'amount') return 'diffRiskAmount';
+      if (value === 'negation') return 'diffRiskNegation';
+      if (value === 'date') return 'diffRiskDate';
+      if (value === 'object') return 'diffRiskObject';
+      return 'diffRiskUnit';
+    }
+
+    function clientMeaningfulDiffGuardSourceKey(value) {
+      if (value === 'deliveryCheck') return 'diffGuardedSourceDelivery';
+      if (value === 'contentIssues') return 'diffGuardedSourceContent';
+      return 'diffGuardedSourceDelta';
+    }
+
+    function clientMeaningfulDiffCompareKey(compareBase) {
+      return compareBase === 'refineBase' ? 'diffCompareRefineBase' : 'diffCompareSource';
     }
 
     /** 响应归一：保留全部旧字段，只在顶层补/规范 outcome、contentIssues、delta。 */
@@ -5820,6 +7335,64 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
       }
     }
 
+    /** E6a/A-94：项目级场景偏好键与 fail-closed 解析；无 projectId / trace / 禁止持久化时不读写 */
+    function scenarioPreferenceKey(projectId) {
+      const id = typeof projectId === 'string' ? projectId.trim() : '';
+      return id.length > 0 ? `${SCENARIO_PREF_PREFIX}${id}` : '';
+    }
+
+    function parseScenarioPreference(raw) {
+      if (typeof raw !== 'string' || raw.trim().length === 0) return null;
+      try {
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+        if (parsed.v !== 1) return null;
+        if (typeof parsed.template !== 'string') return null;
+        if (parsed.template !== 'none' && SCENARIO_PACK_IDS.indexOf(parsed.template) < 0) return null;
+        if (typeof parsed.savedAt !== 'string' || parsed.savedAt.trim().length === 0) return null;
+        return { v: 1, template: parsed.template, savedAt: parsed.savedAt };
+      } catch {
+        return null;
+      }
+    }
+
+    function readProjectScenarioPreference(projectId, trace, persistenceAllowed) {
+      if (trace === true || persistenceAllowed === false) return null;
+      const key = scenarioPreferenceKey(projectId);
+      if (key.length === 0) return null;
+      try {
+        return parseScenarioPreference(window.localStorage.getItem(key));
+      } catch {
+        return null;
+      }
+    }
+
+    function writeProjectScenarioPreference(projectId, template, trace, persistenceAllowed) {
+      if (trace === true || persistenceAllowed === false) return false;
+      const key = scenarioPreferenceKey(projectId);
+      if (key.length === 0) return false;
+      if (template !== 'none' && SCENARIO_PACK_IDS.indexOf(template) < 0) return false;
+      try {
+        const record = { v: 1, template, savedAt: new Date().toISOString() };
+        window.localStorage.setItem(key, JSON.stringify(record));
+        return true;
+      } catch {
+        return false;
+      }
+    }
+
+    function clearProjectScenarioPreference(projectId, trace, persistenceAllowed) {
+      if (trace === true || persistenceAllowed === false) return false;
+      const key = scenarioPreferenceKey(projectId);
+      if (key.length === 0) return false;
+      try {
+        window.localStorage.removeItem(key);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+
     /** C08/C4-fix-1：用户确认清理后一律删除全部项目命名空间版本；仅全部键删除成功后才写入 clearedAt 使旧版本拒读（trace/persistenceAllowed 保留为兼容占位，不改写运行时策略） */
     function clearClientRewriteVersions(trace, persistenceAllowed) {
       // trace / persistenceAllowed 仅为兼容既有函数签名；清理是显式确认动作，不受 trace 或持久化开关限制。
@@ -5830,7 +7403,9 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         const keys = [];
         for (let index = 0; index < window.localStorage.length; index += 1) {
           const key = window.localStorage.key(index);
-          if (typeof key === 'string' && key.indexOf(REWRITE_VERSION_PREFIX) === 0) keys.push(key);
+          if (typeof key === 'string' && (key.indexOf(REWRITE_VERSION_PREFIX) === 0 || key.indexOf(SCENARIO_PREF_PREFIX) === 0)) {
+            keys.push(key);
+          }
         }
         let failedKeys = 0;
         for (const key of keys) {
@@ -5999,11 +7574,101 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
       return narrow;
     }
 
+    /** E05：焦点/输入法纯辅助；任何宿主环境缺字段时安全退化为无操作。 */
+    function safeActiveElement() {
+      try {
+        if (typeof document !== 'undefined' && document) return document.activeElement || null;
+      } catch {
+        // 宿主不提供 document 时安全跳过
+      }
+      return null;
+    }
+
+    function isDocumentBodyElement(el) {
+      if (!el) return true;
+      try {
+        if (typeof document !== 'undefined' && document && (el === document.body || el === document.documentElement)) return true;
+      } catch {
+        // 忽略比较异常
+      }
+      return false;
+    }
+
+    function isVisibleFocusableElement(el) {
+      if (!el || typeof el !== 'object' || typeof el.focus !== 'function') return false;
+      if (el.isConnected === false) return false;
+      if (el.disabled === true || el.hidden === true) return false;
+      if (el.offsetParent === null) return false;
+      try {
+        if (typeof el.getAttribute === 'function') {
+          if (el.getAttribute('disabled') !== null) return false;
+          if (el.getAttribute('aria-hidden') === 'true') return false;
+        }
+      } catch {
+        // 忽略属性读取异常
+      }
+      return true;
+    }
+
+    function focusElementSafely(el) {
+      if (!el || typeof el.focus !== 'function') return false;
+      try {
+        el.focus();
+        return true;
+      } catch {
+        return false;
+      }
+    }
+
+    function isImeComposingEvent(event) {
+      if (!event) return false;
+      const native = event.nativeEvent;
+      return Boolean(
+        (native && native.isComposing === true) ||
+          event.isComposing === true ||
+          event.keyCode === 229 ||
+          (native && native.keyCode === 229),
+      );
+    }
+
+    function isNodeInsideElement(node, root) {
+      if (!node || !root) return false;
+      if (node === root) return true;
+      try {
+        if (typeof root.contains === 'function' && root.contains(node)) return true;
+      } catch {
+        // 忽略 contains 异常
+      }
+      let cur = node;
+      let depth = 0;
+      while (cur && depth < 60) {
+        if (cur === root) return true;
+        cur = cur.parent || null;
+        depth += 1;
+      }
+      return false;
+    }
+
     function createDock(ctx) {
       const t = ctx.locale.bind(NS);
 
       return function EnhancerDock(props) {
-        const draft = props.useInput((snapshot) => (snapshot && typeof snapshot.draft === 'string' ? snapshot.draft : ''));
+        // E04：稳定 selector 只返回原始值并保存原快照 ref，避免在 selector 内新建对象引发重渲染。
+        const latestRawInputRef = React.useRef(null);
+        const latestDraftRef = React.useRef('');
+        const latestInputVersionTokenRef = React.useRef('');
+        const latestInputSelectionTokenRef = React.useRef('unavailable');
+        const captureInputDraft = React.useCallback((snapshot) => {
+          latestRawInputRef.current = snapshot && typeof snapshot === 'object' ? snapshot : null;
+          return selectClientInputDraft(snapshot);
+        }, []);
+        const draft = props.useInput(captureInputDraft);
+        const inputVersionToken = props.useInput(selectClientInputVersionToken);
+        const inputSelectionToken = props.useInput(selectClientInputSelectionToken);
+        latestDraftRef.current = typeof draft === 'string' ? draft : '';
+        latestInputVersionTokenRef.current = typeof inputVersionToken === 'string' ? inputVersionToken : '';
+        latestInputSelectionTokenRef.current =
+          typeof inputSelectionToken === 'string' ? inputSelectionToken : 'unavailable';
         const inputActions = props.inputActions;
         const narrow = useNarrow();
 
@@ -6020,12 +7685,47 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         const [stateRefreshing, setStateRefreshing] = React.useState(false);
         const [notice, setNotice] = React.useState(null);
         const [full, setFull] = React.useState(null);
+        // E5a（E06）：试点广告复盘模板，必须用户主动勾选；默认关闭，仅内存态，不读写 localStorage。
+        const [adReviewEnabled, setAdReviewEnabled] = React.useState(false);
+        // E5b（E07）：试点 Listing 事实核对，必须用户主动勾选；默认关闭，仅内存态，不读写 localStorage。
+        const [listingFactEnabled, setListingFactEnabled] = React.useState(false);
+        // E5c（E08）：试点买家回复边界（主动选择，默认关闭，仅内存态，不读写 localStorage）。
+        const [buyerReplyEnabled, setBuyerReplyEnabled] = React.useState(false);
         const [error, setError] = React.useState('');
         const [errorDetailOpen, setErrorDetailOpen] = React.useState(false);
         const [noticeAt, setNoticeAt] = React.useState(0);
         const [rewriteAt, setRewriteAt] = React.useState(0);
         const [toast, setToast] = React.useState('');
+        const [liveMessage, setLiveMessage] = React.useState('');
         const [undo, setUndo] = React.useState(null);
+        const [writeGuard, setWriteGuard] = React.useState(null);
+        const [writeBusy, setWriteBusy] = React.useState(false);
+        const undoRef = React.useRef(null);
+        const writeGuardRef = React.useRef(null);
+        const writeLockRef = React.useRef(false);
+        const revertLockRef = React.useRef(false);
+        const inputBaselinesRef = React.useRef(new Map());
+        const writeCancelRef = React.useRef(null);
+        const writeConfirmRef = React.useRef(null);
+        const undoButtonRef = React.useRef(null);
+        const dockMainRef = React.useRef(null);
+        const drawerRef = React.useRef(null);
+        const preOpenFocusRef = React.useRef(null);
+        const lastInternalFocusRef = React.useRef(null);
+        const writeGuardTriggerRef = React.useRef(null);
+        const leaveTriggerRef = React.useRef(null);
+        const restoreTriggerRef = React.useRef(null);
+        const pendingFocusIntentRef = React.useRef('');
+        const openRef = React.useRef(false);
+        const lastLiveRef = React.useRef({ key: '', message: '' });
+        const writeGuardFocusLastRef = React.useRef('');
+        const writeGuardFocusRedirectRef = React.useRef(false);
+        const composingRef = React.useRef(false);
+        const compositionJustEndedRef = React.useRef(false);
+        const compositionEndTimerRef = React.useRef(null);
+        const resultDetailReturnIdRef = React.useRef('');
+        undoRef.current = undo;
+        writeGuardRef.current = writeGuard;
         const [stale, setStale] = React.useState(false);
         const [rewriteStale, setRewriteStale] = React.useState(false);
         const [tag, setTag] = React.useState('all');
@@ -6056,6 +7756,12 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         const [confirmingId, setConfirmingId] = React.useState(null);
         const [applied, setApplied] = React.useState(false);
         const [fbDone, setFbDone] = React.useState(false);
+        // E6a/A-94：纠错反馈原因多选、显式分享原文 opt-in 与本项目场景偏好提示
+        const [fbDownOpen, setFbDownOpen] = React.useState(false);
+        const [fbReasons, setFbReasons] = React.useState([]);
+        const [fbShareOriginal, setFbShareOriginal] = React.useState(false);
+        const [fbSubmitting, setFbSubmitting] = React.useState(false);
+        const [scenarioPrefSaved, setScenarioPrefSaved] = React.useState('');
         const dockRef = React.useRef(null);
         const menuBtnRef = React.useRef(null);
         const hintShown = React.useRef(false);
@@ -6251,6 +7957,12 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           }
         });
         const [sourceFoldOpen, setSourceFoldOpen] = React.useState(false);
+        const [keyReqExpanded, setKeyReqExpanded] = React.useState(null);
+        const keyReqJumpRef = React.useRef(null);
+        const [taskBookView, setTaskBookView] = React.useState('');
+        const [taskBookViewKey, setTaskBookViewKey] = React.useState('');
+        const [meaningfulDiffView, setMeaningfulDiffView] = React.useState('');
+        const [meaningfulDiffViewKey, setMeaningfulDiffViewKey] = React.useState('');
         const [topOffset, setTopOffset] = React.useState(40);
 
         const toastTimer = React.useRef(null);
@@ -6442,8 +8154,13 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                 setTraceHostBound(Boolean(traceState && traceState.hostBound) && !rebindPlan.needed);
                 hostSessionIdRef.current = observedHost || null;
                 if (projectSwitched || hostSessionSwitched) {
+                  // E5a（E06）：切换项目/会话重置模板主动选择态（默认关闭）。
+                  setAdReviewEnabled(false);
                   // D05：切换项目/会话时立即废弃在途请求并提升草稿版本序号（旧会话响应不得落到新会话）。
                   invalidateRewriteForDraftChange(activeDraftTextRef.current);
+                  setListingFactEnabled(false);
+                  setBuyerReplyEnabled(false);
+                  setScenarioPrefSaved('');
                   // D04：切换项目/会话清空独立内存约束台账（不推断、不补造）
                   constraintLedgerMemoryRef.current.clear();
                   activeConstraintLedgerRef.current = null;
@@ -6457,6 +8174,11 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                       ? []
                       : readRewriteVersions(nextProject, traceEnabled, persistenceEnabled),
                   );
+                  const restoredPref = readProjectScenarioPreference(nextProject, traceEnabled, persistenceEnabled);
+                  setAdReviewEnabled(Boolean(restoredPref && restoredPref.template === 'ad_review'));
+                  setListingFactEnabled(Boolean(restoredPref && restoredPref.template === 'listing_fact_check'));
+                  setBuyerReplyEnabled(Boolean(restoredPref && restoredPref.template === 'buyer_reply_boundary'));
+                  setScenarioPrefSaved(restoredPref ? 'saved' : '');
                 } else if (traceEnabled || !persistenceEnabled) {
                   setVersions([]);
                 }
@@ -6639,6 +8361,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           () => () => {
             if (toastTimer.current) clearTimeout(toastTimer.current);
             if (versionUndoTimer.current) clearTimeout(versionUndoTimer.current);
+            if (compositionEndTimerRef.current) clearTimeout(compositionEndTimerRef.current);
             if (gripCleanup.current) gripCleanup.current();
             if (sourceResizeCleanup.current) sourceResizeCleanup.current();
           },
@@ -6743,6 +8466,27 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           return () => clearTimeout(timer);
         }, [rewriteCancel]);
 
+        // E04：full 结果成为当前可写回候选时记录输入基线；无 full 时不动作。
+        React.useEffect(() => {
+          if (!full) return;
+          recordInputBaseline('full', typeof full.id === 'string' ? full.id : '');
+        }, [full]);
+
+        // E04/E05：写回确认层打开/刷新时默认聚焦取消按钮（Esc 取消、Tab 不劫持、Enter 不自动确认）。
+        React.useEffect(() => {
+          if (!writeGuard) return;
+          const el = writeCancelRef.current;
+          if (el && typeof el.focus === 'function') {
+            try {
+              el.focus();
+            } catch {
+              // 测试环境无布局实现时忽略
+            }
+          }
+          writeGuardFocusLastRef.current = 'cancel';
+          rememberInternalFocus(el);
+        }, [writeGuard]);
+
         function clearVersionUndo() {
           if (versionUndoTimer.current) {
             clearTimeout(versionUndoTimer.current);
@@ -6771,6 +8515,281 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
             setVersionUndo(null);
           }, 5000);
         }
+
+        /** E05：仅播报离散状态；相同 key+文案不因父级重渲染重复触发。 */
+        function announceLive(key, message) {
+          if (typeof message !== 'string' || message.length === 0) return;
+          const last = lastLiveRef.current;
+          if (last && last.key === key && last.message === message) return;
+          lastLiveRef.current = { key: key || message, message };
+          setLiveMessage(message);
+        }
+
+        function rememberInternalFocus(node) {
+          if (!node || isDocumentBodyElement(node)) return;
+          if (node && typeof node === 'object') lastInternalFocusRef.current = node;
+        }
+
+        function captureTriggerTarget() {
+          const active = safeActiveElement();
+          if (active && !isDocumentBodyElement(active)) return active;
+          return lastInternalFocusRef.current || null;
+        }
+
+        function findDockMainTrigger() {
+          if (dockMainRef.current && typeof dockMainRef.current.focus === 'function') return dockMainRef.current;
+          try {
+            if (dockRef.current && typeof dockRef.current.querySelector === 'function') {
+              const found = dockRef.current.querySelector('.pe-dock-main');
+              if (found) return found;
+            }
+            if (typeof document !== 'undefined' && document && typeof document.querySelector === 'function') {
+              return document.querySelector('.pe-dock-main') || null;
+            }
+          } catch {
+            // 忽略查询异常
+          }
+          return null;
+        }
+
+        function findFocusableInDrawer(selector) {
+          const drawer = drawerRef.current;
+          if (!drawer || typeof drawer.querySelector !== 'function') return null;
+          try {
+            const node = selector ? drawer.querySelector(selector) : null;
+            if (node && isVisibleFocusableElement(node)) return node;
+          } catch {
+            // 忽略选择器异常
+          }
+          return null;
+        }
+
+        function focusBodyOrNextVisible() {
+          const body = bodyRef.current;
+          if (body && isVisibleFocusableElement(body)) {
+            focusElementSafely(body);
+            lastInternalFocusRef.current = body;
+            return true;
+          }
+          if (drawerRef.current && typeof drawerRef.current.querySelectorAll === 'function') {
+            try {
+              const candidates = Array.from(
+                drawerRef.current.querySelectorAll('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])') || [],
+              );
+              for (const candidate of candidates) {
+                if (isVisibleFocusableElement(candidate)) {
+                  focusElementSafely(candidate);
+                  lastInternalFocusRef.current = candidate;
+                  return true;
+                }
+              }
+            } catch {
+              // 忽略列表查询异常
+            }
+          }
+          return false;
+        }
+
+        function restoreLayerTrigger(el, fallbackPending) {
+          if (el && isVisibleFocusableElement(el)) {
+            focusElementSafely(el);
+            lastInternalFocusRef.current = el;
+            return true;
+          }
+          if (fallbackPending) {
+            pendingFocusIntentRef.current = fallbackPending;
+            return true;
+          }
+          focusBodyOrNextVisible();
+          return false;
+        }
+
+        function restorePanelFocus() {
+          const previous = preOpenFocusRef.current;
+          preOpenFocusRef.current = null;
+          if (previous && !isDocumentBodyElement(previous) && isVisibleFocusableElement(previous)) {
+            if (focusElementSafely(previous)) {
+              lastInternalFocusRef.current = previous;
+              return;
+            }
+          }
+          const trigger = findDockMainTrigger();
+          if (trigger && isVisibleFocusableElement(trigger)) {
+            if (focusElementSafely(trigger)) {
+              lastInternalFocusRef.current = trigger;
+              return;
+            }
+          }
+          const body = bodyRef.current;
+          if (body) focusElementSafely(body);
+        }
+
+        function compositionShortcutBlocked(event) {
+          if (!event) return false;
+          const key = event.key;
+          const composing = composingRef.current === true || isImeComposingEvent(event);
+          const postCompositionEnter = compositionJustEndedRef.current === true && key === 'Enter';
+          if (!composing && !postCompositionEnter) return false;
+          if (typeof event.stopPropagation === 'function') {
+            if (key === 'Escape' || key === 'Enter' || (event.altKey && key === 'ArrowLeft')) {
+              try {
+                event.stopPropagation();
+              } catch {
+                // 忽略事件异常
+              }
+            }
+          }
+          return true;
+        }
+
+        function handleCompositionStart() {
+          composingRef.current = true;
+          compositionJustEndedRef.current = false;
+          if (compositionEndTimerRef.current) {
+            clearTimeout(compositionEndTimerRef.current);
+            compositionEndTimerRef.current = null;
+          }
+        }
+
+        function handleCompositionEnd() {
+          composingRef.current = false;
+          compositionJustEndedRef.current = true;
+          if (compositionEndTimerRef.current) clearTimeout(compositionEndTimerRef.current);
+          compositionEndTimerRef.current = setTimeout(() => {
+            compositionJustEndedRef.current = false;
+            compositionEndTimerRef.current = null;
+          }, 0);
+        }
+
+        function handleDrawerFocus(event) {
+          rememberInternalFocus(event && event.target);
+        }
+
+        /** E05：控件卸载/禁用或窗口失焦后的焦点恢复。 */
+        React.useEffect(() => {
+          openRef.current = open;
+          if (!open) return;
+          const active = safeActiveElement();
+          const last = lastInternalFocusRef.current;
+          const activeInvalid = Boolean(
+            active &&
+              !isDocumentBodyElement(active) &&
+              (active.isConnected === false || active.disabled === true),
+          );
+          const lastInvalid = Boolean(last && (last.isConnected === false || last.disabled === true));
+          const activeMissing = !active || isDocumentBodyElement(active);
+          if (activeInvalid || (lastInvalid && activeMissing)) {
+            focusBodyOrNextVisible();
+          }
+        });
+
+        React.useEffect(() => {
+          const intent = pendingFocusIntentRef.current;
+          if (!intent) return;
+          pendingFocusIntentRef.current = '';
+          if (!open) return;
+          if (intent === 'undo-or-body') {
+            const undoBtn = undoButtonRef.current;
+            if (undoBtn && isVisibleFocusableElement(undoBtn)) {
+              focusElementSafely(undoBtn);
+              lastInternalFocusRef.current = undoBtn;
+              return;
+            }
+          } else if (intent === 'edit-start-or-body') {
+            const editStart = findFocusableInDrawer('[data-pe-action="edit-start"]');
+            if (editStart) {
+              focusElementSafely(editStart);
+              lastInternalFocusRef.current = editStart;
+              return;
+            }
+          } else if (intent === 'clear-results-or-body') {
+            const clearBtn = findFocusableInDrawer('[data-pe-action="clear-results"]');
+            if (clearBtn) {
+              focusElementSafely(clearBtn);
+              lastInternalFocusRef.current = clearBtn;
+              return;
+            }
+          } else if (intent === 'result-detail-or-body') {
+            const returnId = resultDetailReturnIdRef.current;
+            const sel = returnId ? `[data-pe-result-id="${String(returnId).replace(/"/g, '')}"]` : '';
+            const item = sel ? findFocusableInDrawer(sel) : null;
+            if (item) {
+              focusElementSafely(item);
+              lastInternalFocusRef.current = item;
+              return;
+            }
+          }
+          focusBodyOrNextVisible();
+        });
+
+        React.useEffect(() => {
+          if (!open) return undefined;
+          if (typeof window === 'undefined' || !window || typeof window.addEventListener !== 'function') return undefined;
+          const recoverWindowFocus = () => {
+            if (!openRef.current) return;
+            const active = safeActiveElement();
+            if (active && !isDocumentBodyElement(active)) return;
+            const last = lastInternalFocusRef.current;
+            if (last && isVisibleFocusableElement(last)) {
+              if (focusElementSafely(last)) return;
+            }
+            focusBodyOrNextVisible();
+          };
+          window.addEventListener('blur', recoverWindowFocus);
+          window.addEventListener('focus', recoverWindowFocus);
+          return () => {
+            window.removeEventListener('blur', recoverWindowFocus);
+            window.removeEventListener('focus', recoverWindowFocus);
+          };
+        }, [open]);
+
+        React.useEffect(() => {
+          if (!open) return undefined;
+          if (typeof document === 'undefined' || !document || typeof document.addEventListener !== 'function') return undefined;
+          const onFocusIn = (event) => {
+            const target = event && event.target;
+            if (target && isNodeInsideElement(target, drawerRef.current) && !isDocumentBodyElement(target)) {
+              rememberInternalFocus(target);
+            }
+          };
+          document.addEventListener('focusin', onFocusIn, true);
+          return () => document.removeEventListener('focusin', onFocusIn, true);
+        }, [open]);
+
+        React.useEffect(() => {
+          if (!writeGuard) return undefined;
+          if (typeof document === 'undefined' || !document || typeof document.addEventListener !== 'function') return undefined;
+          const onFocusIn = (event) => {
+            if (!writeGuardRef.current) return;
+            const target = event && event.target;
+            const cancelEl = writeCancelRef.current;
+            const confirmEl = writeConfirmRef.current;
+            if (target && target === cancelEl) {
+              writeGuardFocusLastRef.current = 'cancel';
+              return;
+            }
+            if (target && target === confirmEl) {
+              writeGuardFocusLastRef.current = 'confirm';
+              return;
+            }
+            if (writeGuardFocusRedirectRef.current) return;
+            let nextEl;
+            if (writeGuardFocusLastRef.current === 'cancel') nextEl = confirmEl;
+            else if (writeGuardFocusLastRef.current === 'confirm') nextEl = cancelEl;
+            else nextEl = cancelEl;
+            if (!nextEl || typeof nextEl.focus !== 'function') return;
+            writeGuardFocusRedirectRef.current = true;
+            try {
+              nextEl.focus();
+            } catch {
+              // 忽略聚焦异常
+            }
+            writeGuardFocusRedirectRef.current = false;
+            writeGuardFocusLastRef.current = nextEl === confirmEl ? 'confirm' : 'cancel';
+          };
+          document.addEventListener('focusin', onFocusIn, true);
+          return () => document.removeEventListener('focusin', onFocusIn, true);
+        }, [writeGuard]);
 
         /** C07：切换窗口 trace：先取 /state.hostSessionId，再登记 /session/trace；状态仅内存，不写 localStorage。 */
         async function toggleWindowTrace(next) {
@@ -6859,6 +8878,9 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
               view: view === 'full' ? 'full' : 'notice',
               tier: OUTPUT_TIER,
               sessionId: WINDOW_SESSION_ID,
+              ...(adReviewEnabled ? { template: 'ad_review' } : {}),
+              ...(listingFactEnabled ? { template: 'listing_fact_check' } : {}),
+              ...(buyerReplyEnabled ? { template: 'buyer_reply_boundary' } : {}),
               ...(projectIdRef.current ? { projectId: projectIdRef.current } : {}),
             }),
           });
@@ -6876,26 +8898,51 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
             setError(t('empty'));
             return;
           }
+          announceLive('generate-start', t('liveGenerating'));
           setBusy(true);
           setError('');
           setErrorDetailOpen(false);
           setApplied(false);
           setFbDone(false);
+          resetFeedbackDraft();
           setRewriteStale(Boolean(rewrite));
           try {
-            const response = await fetch(`${API}/constraints${projectIdRef.current ? `?projectId=${encodeURIComponent(projectIdRef.current)}` : ''}`, {
-              method: 'POST',
-              headers: { 'content-type': 'application/json' },
-              body: JSON.stringify({ text: value, sessionId: WINDOW_SESSION_ID }),
-            });
+            const constraintsUrl = `${API}/constraints${projectIdRef.current ? `?projectId=${encodeURIComponent(projectIdRef.current)}` : ''}`;
+            const constraintsInit = buyerReplyEnabled
+              ? {
+                  method: 'POST',
+                  headers: { 'content-type': 'application/json' },
+                  body: JSON.stringify({ text: value, sessionId: WINDOW_SESSION_ID, template: 'buyer_reply_boundary' }),
+                }
+              : listingFactEnabled
+              ? {
+                  method: 'POST',
+                  headers: { 'content-type': 'application/json' },
+                  body: JSON.stringify({ text: value, sessionId: WINDOW_SESSION_ID, template: 'listing_fact_check' }),
+                }
+              : adReviewEnabled
+                ? {
+                    method: 'POST',
+                    headers: { 'content-type': 'application/json' },
+                    body: JSON.stringify({ text: value, sessionId: WINDOW_SESSION_ID, template: 'ad_review' }),
+                  }
+                : {
+                    method: 'POST',
+                    headers: { 'content-type': 'application/json' },
+                    body: JSON.stringify({ text: value, sessionId: WINDOW_SESSION_ID }),
+                  };
+            const response = await fetch(constraintsUrl, constraintsInit);
             const payload = await response.json();
             // C07：>16KiB 不截断、不保存，给出明确提示
             if (payload && (payload.code === 'result_too_large' || payload.persistError === 'result_too_large' || payload.error === 'result_too_large')) {
               setError(t('resultTooLargeUnsaved'));
+              announceLive('generate-failed', t('liveGenerateFailed'));
               return;
             }
             if (!payload || payload.ok === false) throw new Error((payload && payload.error) || t('failed'));
             setNotice(payload);
+            recordInputBaseline('notice', typeof payload.id === 'string' ? payload.id : '');
+            writeLockRef.current = false;
             setNoticeAt(Date.now());
             loadResults();
             noticeBasisRef.current = {
@@ -6904,8 +8951,10 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
             };
             setStale(false);
             if (rewrite) setRewriteStale(rewriteBaseRef.current !== String(payload.composedText || ''));
+            announceLive('generate-done', t('liveGenerated'));
           } catch (cause) {
             setError(String((cause && cause.message) || cause));
+            announceLive('generate-failed', t('liveGenerateFailed'));
           } finally {
             setBusy(false);
           }
@@ -6913,6 +8962,18 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
 
         function openPanel(nextTab) {
           const target = nextTab || 'notice';
+          preOpenFocusRef.current = safeActiveElement();
+          setAdReviewEnabled(false);
+          setListingFactEnabled(false);
+          setBuyerReplyEnabled(false);
+          lastInternalFocusRef.current = null;
+          pendingFocusIntentRef.current = '';
+          lastLiveRef.current = { key: '', message: '' };
+          setLiveMessage('');
+          clearInputBaselines();
+          cancelWriteGuard(true);
+          writeLockRef.current = false;
+          openRef.current = true;
           // 输入框仍是上一轮写入的结果时，保留撤销；否则清掉已经失配的旧快照。
           const stillApplied = Boolean(undo && undo.value === draft);
           setUndo(stillApplied ? undo : null);
@@ -6923,6 +8984,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           setProviderError('');
           setApplied(stillApplied);
           setFbDone(false);
+          resetFeedbackDraft();
           setError('');
           setErrorDetailOpen(false);
           setNotice(null);
@@ -6954,6 +9016,15 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           clearVersionUndo();
           noticeBasisRef.current = { source: '', composed: '' };
           rewriteBaseRef.current = '';
+          const restoredPref = readProjectScenarioPreference(
+            projectIdRef.current,
+            windowTraceRef.current,
+            persistenceAllowedRef.current,
+          );
+          setAdReviewEnabled(Boolean(restoredPref && restoredPref.template === 'ad_review'));
+          setListingFactEnabled(Boolean(restoredPref && restoredPref.template === 'listing_fact_check'));
+          setBuyerReplyEnabled(Boolean(restoredPref && restoredPref.template === 'buyer_reply_boundary'));
+          setScenarioPrefSaved(restoredPref ? 'saved' : '');
           loadState();
           const seed = draft || '';
           setText(seed);
@@ -6964,20 +9035,31 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           return Boolean(rewrite && editingRewrite && rewriteDraft !== activeRewriteText);
         }
 
-        /** 丢弃编辑态并关闭抽屉；焦点还给 dock 触发器 */
+        /** 丢弃编辑态并关闭抽屉；焦点还给打开前元素或 dock 触发器 */
         function commitClose() {
           setOpen(false);
+          setAdReviewEnabled(false);
+          setListingFactEnabled(false);
+          openRef.current = false;
+          lastLiveRef.current = { key: '', message: '' };
+          setLiveMessage('');
+          pendingFocusIntentRef.current = '';
           setMenuOpen(false);
           setEditing(null);
           setEditingRewrite(false);
           setRewriteDraft('');
           setStreamCancel(null);
+          setBuyerReplyEnabled(false);
+          setScenarioPrefSaved('');
+          resetFeedbackDraft();
           setStreamText('');
           streamTextRef.current = '';
+          cancelWriteGuard(true);
           setLeaveGuard(null);
           setRestoreCandidate(null);
-          const trigger = dockRef.current && dockRef.current.querySelector('.pe-dock-main');
-          if (trigger) trigger.focus();
+          leaveTriggerRef.current = null;
+          restoreTriggerRef.current = null;
+          restorePanelFocus();
         }
 
         function applyTab(next) {
@@ -6986,11 +9068,13 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           setEditing(null);
           setApplied(false);
           setFbDone(false);
+          resetFeedbackDraft();
           setError('');
           setErrorDetailOpen(false);
           setEditingRewrite(false);
           setRewriteDraft('');
           setShowOriginal(false);
+          pendingFocusIntentRef.current = 'body';
         }
 
         function applySource(next) {
@@ -7005,6 +9089,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
             performLeave(kind, next);
             return false;
           }
+          leaveTriggerRef.current = captureTriggerTarget();
           setRestoreCandidate(null);
           setLeaveGuard({ kind, next });
           return true;
@@ -7012,6 +9097,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
 
         function performLeave(kind, next) {
           setLeaveGuard(null);
+          leaveTriggerRef.current = null;
           if (kind === 'tab') applyTab(next);
           else if (kind === 'close') commitClose();
           else if (kind === 'source') applySource(next);
@@ -7019,7 +9105,10 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         }
 
         function cancelLeave() {
+          const trigger = leaveTriggerRef.current;
+          leaveTriggerRef.current = null;
           setLeaveGuard(null);
+          restoreLayerTrigger(trigger, 'body');
         }
 
         function confirmLeave() {
@@ -7031,24 +9120,31 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         /** 历史版本/落盘结果先出确认条，确认后才替换当前结果 */
         function requestRestore(item, origin = 'version') {
           if (!item || typeof item.text !== 'string') return;
+          restoreTriggerRef.current = captureTriggerTarget();
           setLeaveGuard(null);
           setRestoreCandidate({ ...item, origin: origin === 'result' ? 'result' : 'version' });
         }
 
         function cancelRestore() {
+          const trigger = restoreTriggerRef.current;
+          restoreTriggerRef.current = null;
           setRestoreCandidate(null);
+          restoreLayerTrigger(trigger, 'body');
         }
 
         function confirmRestore() {
           const item = restoreCandidate;
           if (!item) return;
+          restoreTriggerRef.current = null;
           setRestoreCandidate(null);
           useRewriteVersion(item);
+          pendingFocusIntentRef.current = 'body';
         }
 
         function cancelRewriteEdit() {
           setRewriteDraft('');
           setEditingRewrite(false);
+          pendingFocusIntentRef.current = 'edit-start-or-body';
         }
 
         function saveRewriteEdit() {
@@ -7065,6 +9161,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           setEdited(Boolean(edited || changed));
           setEditingRewrite(false);
           setRewriteDraft('');
+          pendingFocusIntentRef.current = 'edit-start-or-body';
           flash(t('saveEdit'));
         }
 
@@ -7084,6 +9181,11 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           setRewrite(snapshot.rewrite);
           setRewriteText(snapshot.rewriteText);
           setRewriteAt(snapshot.rewriteAt);
+          recordInputBaseline(
+            'history',
+            snapshot.rewrite && typeof snapshot.rewrite.id === 'string' ? snapshot.rewrite.id : '',
+          );
+          writeLockRef.current = false;
           setEdited(snapshot.edited);
           setRestoredAt(snapshot.restoredAt);
           setRestoredKind(snapshot.restoredKind || '');
@@ -7111,33 +9213,166 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           }
         }
 
-        /**
-         * 统一入口：写入聊天框。
-         * 撤销保存的是「本轮第一次写入前的原文」，不是上一段结果：
-         * 先写约束、再写扩写时，一次撤销应回到原始输入，而不是回到约束稿。
-         * 入口保持到撤销、抽屉重开或输入框被手动改写，不再用倒计时抢走后悔机会。
-         */
-        function applyText(value, recordId) {
-          if (typeof value !== 'string' || value.length === 0) {
-            setError(t('failed'));
-            return;
+        /** E04：读取最新输入快照并规范化；任何缺失字段不猜测。 */
+        function readCurrentInputSnapshot() {
+          const raw = latestRawInputRef.current;
+          let snapshot;
+          if (raw && typeof raw === 'object') {
+            snapshot = normalizeClientInputSnapshot(raw);
+          } else {
+            const fallbackDraft = typeof latestDraftRef.current === 'string' ? latestDraftRef.current : '';
+            snapshot = {
+              draft: fallbackDraft,
+              draftVersionId: null,
+              draftHash: clientContentHash(fallbackDraft),
+              selection: null,
+              selectionVerified: false,
+            };
           }
+          if (!snapshot.draftVersionId && latestInputVersionTokenRef.current) {
+            snapshot.draftVersionId = latestInputVersionTokenRef.current;
+          }
+          if (!snapshot.selectionVerified) {
+            const parsed = parseClientInputSelectionToken(latestInputSelectionTokenRef.current);
+            if (
+              parsed.selectionVerified &&
+              parsed.selection &&
+              parsed.selection.start >= 0 &&
+              parsed.selection.end >= parsed.selection.start &&
+              parsed.selection.end <= snapshot.draft.length
+            ) {
+              snapshot.selection = { ...parsed.selection };
+              snapshot.selectionVerified = true;
+            }
+          }
+          return snapshot;
+        }
+
+        /** E04：候选成为当前可写回对象时，只在内存记录输入快照基线。 */
+        function recordInputBaseline(kind, recordId) {
+          const raw = latestRawInputRef.current;
+          if (!raw || typeof raw !== 'object') return;
+          const normalizedKind = kind === 'history' ? 'rewrite' : kind;
+          const rid = typeof recordId === 'string' && recordId.length > 0 ? recordId : '';
+          const baseline = createClientInputBaseline(kind, rid, readCurrentInputSnapshot());
+          inputBaselinesRef.current.set(`${normalizedKind}:${rid}`, baseline);
+          if (rid) inputBaselinesRef.current.set(`record:${rid}`, baseline);
+        }
+
+        function findInputBaseline(kind, recordId) {
+          const normalizedKind = kind === 'history' ? 'rewrite' : kind;
+          const rid = typeof recordId === 'string' ? recordId : recordId != null ? String(recordId) : '';
+          const map = inputBaselinesRef.current;
+          const exact = map.get(`${normalizedKind}:${rid}`);
+          if (exact) return exact;
+          if (rid) {
+            const byRecord = map.get(`record:${rid}`);
+            if (byRecord) return byRecord;
+          }
+          return null;
+        }
+
+        function clearInputBaselines() {
+          inputBaselinesRef.current.clear();
+        }
+
+        function writeGuardReasonLabel(reason) {
+          const keyOf = {
+            baseline_missing: 'writeGuardReasonBaselineMissing',
+            draft_changed: 'writeGuardReasonDraftChanged',
+            version_changed: 'writeGuardReasonVersionChanged',
+            selection_changed: 'writeGuardReasonSelectionChanged',
+            selection_unavailable: 'writeGuardReasonSelectionUnavailable',
+            snapshot_changed: 'writeGuardReasonSnapshotChanged',
+            match: 'writeGuardReasonMatch',
+          };
+          return t(keyOf[reason] || 'writeGuardReasonSnapshotChanged');
+        }
+
+        function formatWriteGuardSelection(selection, verified) {
+          if (!verified || !selection || !Number.isSafeInteger(selection.start) || !Number.isSafeInteger(selection.end)) {
+            return t('writeGuardUnavailable');
+          }
+          return `[${selection.start}, ${selection.end}]`;
+        }
+
+        function openWriteGuard(value, recordId, candidateKind, baseline, currentSnapshot, reason, message) {
+          if (!writeGuardRef.current) writeGuardTriggerRef.current = captureTriggerTarget();
+          const next = {
+            value,
+            recordId: typeof recordId === 'string' ? recordId : '',
+            candidateKind,
+            reason: reason || 'snapshot_changed',
+            baseline: baseline
+              ? {
+                  ...baseline,
+                  baseSelection: baseline.baseSelection ? { ...baseline.baseSelection } : null,
+                }
+              : null,
+            shownSnapshot: {
+              ...currentSnapshot,
+              selection: currentSnapshot.selection ? { ...currentSnapshot.selection } : null,
+            },
+            message: typeof message === 'string' ? message : '',
+          };
+          writeGuardRef.current = next;
+          setWriteGuard(next);
+          announceLive(`confirm-open:${next.reason}:${next.shownSnapshot.draftHash || ''}`, t('liveConfirmOpened'));
+        }
+
+        function cancelWriteGuard() {
+          if (!writeGuardRef.current) return;
+          const skipRestore = arguments[0] === true;
+          writeGuardRef.current = null;
+          setWriteGuard(null);
+          setWriteBusy(false);
+          if (skipRestore) {
+            writeGuardTriggerRef.current = null;
+          } else {
+            const trigger = writeGuardTriggerRef.current;
+            writeGuardTriggerRef.current = null;
+            restoreLayerTrigger(trigger, 'body');
+          }
+        }
+
+        /**
+         * 统一写入提交：仅由门禁命中或确认层二次复核一致后调用；只 setDraft(value) 一次。
+         * 撤销保存的是「本轮第一次写入前的原文」，不是上一段结果。
+         */
+        function commitWrite(value, recordId, currentSnapshot) {
           if (!inputActions || typeof inputActions.setDraft !== 'function') {
             setError(t('applyFailed'));
-            return;
+            return false;
           }
-          const previous = undo && undo.value === draft ? undo.text : draft;
-          inputActions.setDraft(value);
-          const appliedRecordId =
-            typeof recordId === 'string' && recordId.length > 0
-              ? recordId
-              : undo && typeof undo.recordId === 'string'
-                ? undo.recordId
-                : '';
-          setUndo({ text: previous, value, recordId: appliedRecordId });
+          const nextUndo = buildClientUndoSnapshot(
+            value,
+            recordId,
+            currentSnapshot,
+            undoRef.current,
+            activeConstraintLedgerRef.current,
+            draftVersionRef.current,
+          );
+          try {
+            inputActions.setDraft(value);
+          } catch (cause) {
+            setError(t('applyFailed'));
+            return false;
+          }
+          // D05：写回使旧在途请求失效并推进/公告草稿版本。
+          invalidateRewriteForDraftChange(value);
+          // D04：写回改变草稿，活动台账失效并清空（仅内存，不写 localStorage）。
+          activeConstraintLedgerRef.current = null;
+          setConstraintLedgerState(null);
+          setPendingConflict(null);
+          undoRef.current = nextUndo;
+          setUndo(nextUndo);
           setApplied(true);   // 替换成功后 primary 立即消失，避免重复点击
+          pendingFocusIntentRef.current = 'undo-or-body';
+          writeGuardTriggerRef.current = null;
           flash(t('applied'));
+          const appliedRecordId = nextUndo.recordId || '';
           if (appliedRecordId.length > 0 && !windowTraceRef.current) {
+            if (persistenceAllowedRef.current === false) return true;
             fetch(
               `${API}/results/${encodeURIComponent(appliedRecordId)}/applied?viewerSessionId=${encodeURIComponent(WINDOW_SESSION_ID)}`,
               {
@@ -7159,6 +9394,91 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
               })
               .catch(() => {});
           }
+          return true;
+        }
+
+        /** A-89：确认点击时必须再次采集输入快照并与 shownSnapshot 逐项核对。A-90：多击 detail>=2 直接忽略。 */
+        function confirmWriteGuard() {
+          const clickEvent = arguments.length > 0 ? arguments[0] : undefined;
+          if (Number(clickEvent && clickEvent.detail) >= 2) return;
+          const guard = writeGuardRef.current;
+          if (!guard || writeLockRef.current) return;
+          const current = readCurrentInputSnapshot();
+          if (!clientInputSnapshotsEqual(current, guard.shownSnapshot)) {
+            const decision = compareClientInputToBaseline(guard.baseline, current);
+            const next = {
+              ...guard,
+              reason: decision.direct ? 'snapshot_changed' : decision.reason,
+              shownSnapshot: {
+                ...current,
+                selection: current.selection ? { ...current.selection } : null,
+              },
+              message: t('writeGuardChanged'),
+            };
+            writeGuardRef.current = next;
+            setWriteGuard(next);
+            announceLive(
+              `confirm-refresh:${current.draftVersionId || ''}:${current.draftHash}|${current.draft}`,
+              t('liveConfirmRefreshed'),
+            );
+            return;
+          }
+          writeLockRef.current = true;
+          setWriteBusy(true);
+          let ok = false;
+          try {
+            ok = commitWrite(guard.value, guard.recordId, current);
+          } catch {
+            setError(t('applyFailed'));
+            ok = false;
+          }
+          if (ok) {
+            writeGuardRef.current = null;
+            setWriteGuard(null);
+            setWriteBusy(false);
+          } else {
+            setWriteBusy(false);
+            writeLockRef.current = false;
+          }
+        }
+
+        /**
+         * 统一入口：写入聊天框。所有写回入口统一走门禁。
+         * 基线/当前快照完整一致（版本、hash、文本、选区）才可直接 setDraft；
+         * 任一不一致/缺失都先打开确认层，确认前不 setDraft。
+         */
+        function applyText(value, recordId, candidateKind) {
+          if (typeof value !== 'string' || value.length === 0) {
+            setError(t('failed'));
+            return;
+          }
+          if (!inputActions || typeof inputActions.setDraft !== 'function') {
+            setError(t('applyFailed'));
+            return;
+          }
+          if (writeLockRef.current) return;
+          const kind = candidateKind || (tab === 'full' ? 'rewrite' : 'notice');
+          const baseline = findInputBaseline(kind, recordId);
+          const current = readCurrentInputSnapshot();
+          const decision = compareClientInputToBaseline(baseline, current);
+          if (!decision.direct) {
+            openWriteGuard(value, recordId, kind, baseline, current, decision.reason, '');
+            return;
+          }
+          writeLockRef.current = true;
+          let ok = false;
+          try {
+            ok = commitWrite(value, recordId, current);
+          } catch {
+            setError(t('applyFailed'));
+            ok = false;
+          }
+          if (ok) {
+            writeGuardRef.current = null;
+            setWriteGuard(null);
+          } else {
+            writeLockRef.current = false;
+          }
         }
 
         function applyFull() {
@@ -7166,7 +9486,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
             setError(t('failed'));
             return;
           }
-          applyText(full.enhancedText);
+          applyText(full.enhancedText, typeof full.id === 'string' ? full.id : '', 'full');
         }
 
         /** 第二段：显式扩写；基线必须是第一段的 composedText */
@@ -7188,7 +9508,9 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
             response = await fetch(`${API}/rewrite/stream`, {
               method: 'POST',
               headers: { 'content-type': 'application/json', accept: 'application/x-ndjson' },
-              body: JSON.stringify(requestBody),
+              body: buyerReplyEnabled
+                ? JSON.stringify({ ...requestBody, template: 'buyer_reply_boundary' })
+                : JSON.stringify(requestBody),
               signal: controller.signal,
             });
           } catch (cause) {
@@ -7532,6 +9854,9 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
             requestId,
             draftVersionId,
             baseDraftHash,
+            ...(adReviewEnabled ? { template: 'ad_review' } : {}),
+            ...(listingFactEnabled ? { template: 'listing_fact_check' } : {}),
+            ...(buyerReplyEnabled ? { template: 'buyer_reply_boundary' } : {}),
             sessionId: WINDOW_SESSION_ID,
           };
           activeRewriteRequestRef.current = {
@@ -7545,6 +9870,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           abortRef.current = controller;
           cancelRequestedRef.current = false;
           const startedAt = Date.now();
+          announceLive('generate-start', t('liveGenerating'));
           setRewriting(true);
           setRewriteCancel(null);
           setStreamCancel(null);
@@ -7558,6 +9884,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           setErrorDetailOpen(false);
           setApplied(false);
           setFbDone(false);
+          resetFeedbackDraft();
           setRewriteStartedAt(startedAt);
           setElapsed(0);
           setEditingRewrite(false);
@@ -7621,6 +9948,8 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
 
             setRewriteAt(Date.now());
             setRewriteText(typeof payload.text === 'string' ? payload.text : '');
+            recordInputBaseline('rewrite', typeof payload.id === 'string' ? payload.id : '');
+            writeLockRef.current = false;
             // C07：>16KiB 不截断、不保存，保留本次生成文本并明确提示
             if (payload && (payload.persistError === 'result_too_large' || payload.code === 'result_too_large')) {
               setRewriteError(t('resultTooLargeUnsaved'));
@@ -7660,6 +9989,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
             } else if (windowTraceRef.current || persistenceAllowedRef.current === false) {
               setVersions([]);
             }
+            announceLive('generate-done', t('liveGenerated'));
             return true;
           };
 
@@ -7757,6 +10087,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                 }),
               );
               setRewriteError('');
+              announceLive('generate-failed', t('liveGenerateFailed'));
               return;
             }
             // 主动取消不是错误：保留已出的增量文本，不弹红字；不落盘由 host 保证。
@@ -7781,6 +10112,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                   // 非流式取消或首段前取消：保留上一份完整稿，不伪造半成品草稿。
                   setRewriteCancel({ at: Date.now(), durationMs });
                 }
+                announceLive('generate-cancelled', t('liveGenerateCancelled'));
               }
               return;
             }
@@ -7790,6 +10122,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
             setStreamText('');
             streamTextRef.current = '';
             setRewriteError(message);
+            announceLive('generate-failed', t('liveGenerateFailed'));
           } finally {
             const active = activeRewriteRequestRef.current;
             const isActiveRequest = Boolean(
@@ -7844,6 +10177,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           } catch {
             // 已结束的请求忽略
           }
+          announceLive('generate-cancelled', t('liveGenerateCancelled'));
           // D05：取消后提升本地草稿版本并 best-effort 公告，旧响应即使到达也因三元组不匹配被丢弃。
           const draftVersionId = nextDraftVersionId();
           draftVersionRef.current = draftVersionId;
@@ -8410,6 +10744,29 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
          */
         const taRef = React.useRef(null);
 
+        // E01：源输入框折叠时，先展开并在渲染后聚焦/选中待定位的 quote 范围。
+        React.useEffect(() => {
+          const pending = keyReqJumpRef.current;
+          if (!pending) return;
+          const el = taRef.current;
+          if (!el) return;
+          const range = locateClientKeyQuoteRange(text, pending);
+          if (!range) {
+            keyReqJumpRef.current = null;
+            return;
+          }
+          keyReqJumpRef.current = null;
+          if (typeof el.focus === 'function') el.focus();
+          if (typeof el.setSelectionRange === 'function') el.setSelectionRange(range.start, range.end);
+          if (typeof el.scrollIntoView === 'function') {
+            try {
+              el.scrollIntoView({ block: 'center' });
+            } catch {
+              // 测试环境无布局实现时忽略
+            }
+          }
+        }, [sourceFoldOpen, text, rewrite]);
+
         function lastUsedAtForProfile(item) {
           let latest = 0;
           results.forEach((record) => {
@@ -8533,8 +10890,14 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
          * 宿主输入框里的 Cmd+Enter 发送因此不会被吃掉。
          */
         function onDrawerKey(event) {
+          // E05：IME 组合期间（含 compositionend 后同一次 Enter）不触发送出/关闭/导航快捷键。
+          if (compositionShortcutBlocked(event)) return;
           if (event.key === 'Escape') {
             event.stopPropagation();
+            if (writeGuardRef.current) {
+              cancelWriteGuard();
+              return;
+            }
             if (restoreCandidate) {
               cancelRestore();
               return;
@@ -8545,10 +10908,12 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
             }
             if (menuOpen) {
               setMenuOpen(false);
+              const menuTrigger = menuBtnRef.current;
+              if (menuTrigger && isVisibleFocusableElement(menuTrigger)) focusElementSafely(menuTrigger);
               return;
             }
             if (clearResultsArmed) {
-              setClearResultsArmed(false);
+              cancelClearResultsArmed();
               return;
             }
             if (overlay === 'history' && resultDetail) {
@@ -8616,6 +10981,11 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           setConfirmingId(id);
         }
 
+        function cancelClearResultsArmed() {
+          setClearResultsArmed(false);
+          pendingFocusIntentRef.current = 'clear-results-or-body';
+        }
+
         /** 结果列表只拿摘要；点开时再取全文，避免一次渲染 16KB × 20。 */
         function openResultDetail(item) {
           if (!item || typeof item.id !== 'string') return;
@@ -8625,6 +10995,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
             setResultDetailLoading(false);
             return;
           }
+          resultDetailReturnIdRef.current = item.id;
           setResultDetail(null);
           setResultDetailView('sections');
           setResultDetailLoading(true);
@@ -8643,9 +11014,11 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         }
 
         function closeResultDetail() {
+          const hadDetail = Boolean(resultDetail);
           setResultDetail(null);
           setResultDetailView('sections');
           setResultDetailLoading(false);
+          if (hadDetail) pendingFocusIntentRef.current = 'result-detail-or-body';
         }
 
         function clearResultsNow() {
@@ -8726,6 +11099,13 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
               activeConstraintLedgerRef.current = null;
               setConstraintLedgerState(null);
               setPendingConflict(null);
+              clearInputBaselines();
+              cancelWriteGuard();
+              // E6a/A-94：清理删除 pe.scenarioPrefs.* 后同步重置内存场景选择
+              setAdReviewEnabled(false);
+              setListingFactEnabled(false);
+              setBuyerReplyEnabled(false);
+              setScenarioPrefSaved('');
             }
             if (merged.ok === true && merged.partial !== true) {
               setVersions([]);
@@ -8812,6 +11192,8 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           setRestoredAt(at);
           setRestoredKind(origin);
           setRewriteText(item.text);
+          recordInputBaseline('history', typeof item.id === 'string' ? item.id : '');
+          writeLockRef.current = false;
           setRefineSource(typeof item.sourceText === 'string' ? item.sourceText : '');
           setRefineDraft('');
           setRewriteDraft('');
@@ -8990,42 +11372,659 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           setSourceFoldOpen((prev) => !prev);
         }
 
-        function revert() {
-          if (!undo || !inputActions || typeof inputActions.setDraft !== 'function') return;
-          const recordId = typeof undo.recordId === 'string' ? undo.recordId : '';
-          inputActions.setDraft(undo.text);
-          setUndo(null);
-          setApplied(false);
-          flash(t('undo'));
-          if (recordId.length > 0 && !windowTraceRef.current) {
-            // 撤销不只改本地按钮：把结果记录同步回“未写入”，否则记录页会继续显示旧徽标；trace 窗口不发写标记请求。
-            fetch(
-              `${API}/results/${encodeURIComponent(recordId)}/applied?viewerSessionId=${encodeURIComponent(WINDOW_SESSION_ID)}`,
-              {
-                method: 'POST',
-                headers: { 'content-type': 'application/json' },
-                body: JSON.stringify({ applied: false }),
-              },
-            )
-              .then((response) => response.json())
-              .then((payload) => {
-                if (payload && payload.ok) {
-                  setResults((items) =>
-                    items.map((item) => (item.id === recordId ? { ...item, applied: false } : item)),
-                  );
-                  setResultDetail((item) => (item && item.id === recordId ? { ...item, applied: false } : item));
+        function activateKeyRequirement(section, item) {
+          const expandedId = `${section}:${item && item.id ? item.id : ''}`;
+          const range = locateClientKeyQuoteRange(text, item);
+          if (range) {
+            setKeyReqExpanded(expandedId);
+            const el = taRef.current;
+            if (el) {
+              if (typeof el.focus === 'function') el.focus();
+              if (typeof el.setSelectionRange === 'function') el.setSelectionRange(range.start, range.end);
+              if (typeof el.scrollIntoView === 'function') {
+                try {
+                  el.scrollIntoView({ block: 'center' });
+                } catch {
+                  // 测试环境无布局实现时忽略
                 }
-              })
-              .catch((cause) => {
-                // 撤销已经本地完成；网络失败只影响记录页徽标，不能让撤销回滚或卡住。
-                console.warn('[prompt-enhancer] 撤销写入同步失败', cause);
-              });
+              }
+            } else {
+              keyReqJumpRef.current = item;
+              setSourceFoldOpen(true);
+            }
+            return;
+          }
+          // 无法定位（constraint / 旧响应 / quote 缺失）：只展开或收起引用，不伪造跳转。
+          setKeyReqExpanded((prev) => (prev === expandedId ? null : expandedId));
+        }
+
+        function renderKeyRequirementItem(section, item) {
+          const expandedId = `${section}:${item.id}`;
+          const open = keyReqExpanded === expandedId;
+          const quote = typeof item.quote === 'string' && item.quote.length > 0 ? item.quote : null;
+          const range = locateClientKeyQuoteRange(text, item);
+          const jumpable = Boolean(range);
+          const sourceKey = clientKeyRequirementSourceKey(item, section);
+          const autoAdded = item.autoAdded === true;
+          const verified = clientKeyRequirementVerified(item);
+          const mainText =
+            section === 'goal'
+              ? item.text || ''
+              : section === 'suggestions'
+                ? `${item.label || ''}${item.hint ? `：${item.hint}` : ''}`
+                : item.label || item.text || '';
+          const hint = jumpable ? t('keyReqJumpHint') : quote ? t('keyReqNoLocate') : t('keyReqQuoteMissing');
+          const metaLabel = [
+            t(sourceKey),
+            ...(autoAdded ? [t('keyReqAuto')] : []),
+            verified ? t('keyReqVerified') : t('keyReqUnverified'),
+          ].join(' · ');
+          return h(
+            'button',
+            {
+              type: 'button',
+              key: expandedId,
+              className: `pe-keyreq-item${jumpable ? ' is-jump' : ''}`,
+              'data-pe-key-id': item.id,
+              'data-pe-key-source': item.source || 'original',
+              'data-pe-key-auto': autoAdded ? 'true' : 'false',
+              'data-pe-key-verified': verified ? 'true' : 'false',
+              'data-pe-key-action': jumpable ? 'jump' : 'quote',
+              'aria-expanded': open ? 'true' : 'false',
+              'aria-label': `${mainText} · ${metaLabel} · ${hint}`,
+              onClick: () => activateKeyRequirement(section, item),
+            },
+            h('span', { className: 'pe-keyreq-item-main' }, mainText),
+            h(
+              'span',
+              { className: 'pe-keyreq-meta' },
+              h('span', { className: 'pe-keyreq-badge', 'data-pe-key-source-label': 'true' }, t(sourceKey)),
+              autoAdded
+                ? h('span', { className: 'pe-keyreq-badge', 'data-pe-key-auto-label': 'true' }, t('keyReqAuto'))
+                : null,
+              h(
+                'span',
+                { className: 'pe-keyreq-badge', 'data-pe-key-verified-label': 'true' },
+                verified ? t('keyReqVerified') : t('keyReqUnverified'),
+              ),
+              h('span', { className: 'pe-keyreq-hint' }, hint),
+            ),
+            section === 'suggestions' && item.template
+              ? h('span', { className: 'pe-keyreq-template', 'data-pe-key-template': 'true' }, item.template)
+              : null,
+            open
+              ? h(
+                  'span',
+                  { className: 'pe-keyreq-quote', 'data-pe-key-quote': 'true' },
+                  `${t('keyReqQuoteLabel')}${quote || t('keyReqQuoteMissing')}`,
+                )
+              : null,
+          );
+        }
+
+        function renderKeyRequirementsPanel() {
+          const normalized = normalizeClientKeyRequirements(rewrite && rewrite.keyRequirements);
+          const missing = !normalized;
+          const sections = [
+            { key: 'goal', title: t('keyReqGoal'), items: missing ? [] : [normalized.goal] },
+            { key: 'hard', title: t('keyReqHard'), items: missing ? [] : normalized.hardRequirements },
+            { key: 'pending', title: t('keyReqPending'), items: missing ? [] : normalized.pendingQuestions },
+            { key: 'suggestions', title: t('keyReqSuggestions'), items: missing ? [] : normalized.suggestions },
+          ];
+          return h(
+            'section',
+            {
+              className: 'pe-keyreq',
+              key: 'key-requirements',
+              'data-pe-key-requirements': 'true',
+              ...(missing ? { 'data-pe-key-missing': 'true' } : {}),
+              'aria-label': t('keyReqTitle'),
+            },
+            h('div', { className: 'pe-keyreq-head' }, h('span', null, t('keyReqTitle'))),
+            missing
+              ? h(
+                  'div',
+                  { className: 'pe-keyreq-missing', 'data-pe-key-missing-banner': 'true' },
+                  `${t('keyReqMissing')} · ${t('keyReqMissingHint')}`,
+                )
+              : null,
+            sections.map((section) =>
+              h(
+                'div',
+                {
+                  className: 'pe-keyreq-section',
+                  key: section.key,
+                  'data-pe-key-section': section.key,
+                  'data-pe-key-count': String(section.items.length),
+                },
+                h('div', { className: 'pe-keyreq-section-title' }, `${section.title} (${section.items.length})`),
+                missing
+                  ? h(
+                      'div',
+                      { className: 'pe-keyreq-missing', 'data-pe-key-section-missing': 'true' },
+                      t('keyReqMissing'),
+                    )
+                  : section.items.length === 0
+                    ? h('div', { className: 'pe-keyreq-empty' }, t('keyReqEmpty'))
+                    : h(
+                        'div',
+                        { className: 'pe-keyreq-list' },
+                        section.items.map((item) => renderKeyRequirementItem(section.key, item)),
+                      ),
+              ),
+            ),
+          );
+        }
+
+        function activateTaskBookView(nextView) {
+          const normalized = normalizeClientTaskBookView(nextView);
+          setTaskBookViewKey(rewriteIdentity);
+          setTaskBookView(normalized);
+        }
+
+        function copyTaskBookCurrentView() {
+          if (!taskBookNormalized) return;
+          const view = taskBookEffectiveView || taskBookNormalized.defaultView;
+          copy(clientTaskBookTextForView(taskBookNormalized, view), t('copied'));
+        }
+
+        function renderTaskBookPanel() {
+          if (!taskBookNormalized) {
+            return h(
+              'section',
+              {
+                className: 'pe-taskbook is-missing',
+                key: 'task-book',
+                'data-pe-task-book': 'true',
+                'data-pe-task-book-view': 'none',
+                'data-pe-task-book-missing': 'true',
+                'aria-label': t('taskBookTitle'),
+              },
+              h('div', { className: 'pe-taskbook-head' }, h('span', null, t('taskBookTitle'))),
+              h(
+                'div',
+                { className: 'pe-taskbook-missing', 'data-pe-taskbook-missing-banner': 'true' },
+                `${t('taskBookMissing')} · ${t('taskBookMissingHint')}`,
+              ),
+            );
+          }
+          const view = taskBookEffectiveView || taskBookNormalized.defaultView;
+          const text = clientTaskBookTextForView(taskBookNormalized, view);
+          const sourceKey = view === 'full' ? 'taskBookSourceResult' : 'taskBookSourceLocal';
+          return h(
+            'section',
+            {
+              className: 'pe-taskbook',
+              key: 'task-book',
+              'data-pe-task-book': 'true',
+              'data-pe-task-book-view': view,
+              'data-pe-task-book-default': taskBookNormalized.defaultView,
+              'data-pe-task-book-complex': String(taskBookNormalized.complexStructure),
+              'aria-label': t('taskBookTitle'),
+            },
+            h(
+              'div',
+              { className: 'pe-taskbook-head' },
+              h('span', null, t('taskBookTitle')),
+              h('span', { className: 'pe-spacer' }),
+              h(
+                'span',
+                {
+                  className: 'pe-taskbook-meta',
+                  'data-pe-taskbook-source': view === 'full' ? 'result' : 'local',
+                },
+                `${t(sourceKey)} · ${t('taskBookCharCount').replace('{n}', String(text.length))}`,
+              ),
+            ),
+            h(
+              'div',
+              { className: 'pe-taskbook-tabs', role: 'tablist', 'aria-label': t('taskBookTitle') },
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: `pe-taskbook-tab${view === 'short' ? ' is-active' : ''}`,
+                  role: 'tab',
+                  'aria-selected': view === 'short' ? 'true' : 'false',
+                  'data-pe-taskbook-tab': 'short',
+                  'data-pe-action': 'taskbook-short',
+                  onClick: () => activateTaskBookView('short'),
+                },
+                t('taskBookShort'),
+              ),
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: `pe-taskbook-tab${view === 'full' ? ' is-active' : ''}`,
+                  role: 'tab',
+                  'aria-selected': view === 'full' ? 'true' : 'false',
+                  'data-pe-taskbook-tab': 'full',
+                  'data-pe-action': 'taskbook-full',
+                  onClick: () => activateTaskBookView('full'),
+                },
+                t('taskBookFull'),
+              ),
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'pe-btn pe-btn-ghost pe-btn-xs',
+                  'data-pe-action': 'taskbook-copy',
+                  'aria-label': t('taskBookCopyCurrent'),
+                  onClick: copyTaskBookCurrentView,
+                },
+                t('taskBookCopyCurrent'),
+              ),
+            ),
+            h(
+              'div',
+              { className: 'pe-taskbook-meta', 'data-pe-taskbook-default-note': 'true' },
+              taskBookNormalized.defaultView === 'full' ? t('taskBookDefaultFull') : t('taskBookDefaultShort'),
+            ),
+            h(
+              'div',
+              {
+                className: 'pe-taskbook-text',
+                'data-pe-taskbook-text': 'true',
+                'data-pe-taskbook-text-source': view === 'full' ? 'result' : 'local',
+                tabIndex: 0,
+                'aria-label': view === 'full' ? t('taskBookFull') : t('taskBookShort'),
+              },
+              text,
+            ),
+          );
+        }
+
+        function activateMeaningfulDiffView(nextView) {
+          const normalized = normalizeClientMeaningfulDiffView(nextView);
+          setMeaningfulDiffViewKey(rewriteIdentity);
+          setMeaningfulDiffView(normalized);
+        }
+
+        function renderDiffRiskItem(item, index) {
+          const classKey = clientMeaningfulDiffClassKey(item.class);
+          return h(
+            'article',
+            {
+              className: 'pe-meandiff-item',
+              key: item.id || `risk-${index}`,
+              'data-pe-diff-risk-id': item.id,
+              'data-pe-diff-risk-class': item.class,
+              'data-pe-diff-risk-verified': item.verified ? 'true' : 'false',
+              tabIndex: 0,
+              'aria-label': `${t(classKey)} · ${item.title}`,
+            },
+            h(
+              'div',
+              { className: 'pe-meandiff-item-meta' },
+              h('span', { className: 'pe-meandiff-badge' }, t(classKey)),
+              h('span', { className: 'pe-meandiff-badge' }, t('diffRiskSourceSemantic')),
+              h('span', { className: 'pe-meandiff-badge' }, item.verified ? t('keyReqVerified') : t('keyReqUnverified')),
+            ),
+            h('div', { className: 'pe-meandiff-item-main' }, item.title),
+            h(
+              'div',
+              { className: 'pe-meandiff-item-meta' },
+              `${t('diffBefore')}：${item.before} → ${t('diffAfter')}：${item.after}`,
+            ),
+            h(
+              'div',
+              { className: 'pe-meandiff-quote', 'data-pe-diff-before-quote': 'true' },
+              `${t('diffBeforeQuote')}：${item.evidence.beforeQuote}`,
+            ),
+            h(
+              'div',
+              { className: 'pe-meandiff-quote', 'data-pe-diff-after-quote': 'true' },
+              `${t('diffAfterQuote')}：${item.evidence.afterQuote}`,
+            ),
+            item.evidence.requirementId
+              ? h(
+                  'div',
+                  { className: 'pe-meandiff-item-meta', 'data-pe-diff-requirement-id': item.evidence.requirementId },
+                  `${t('diffEvidence')}：${item.evidence.requirementId}`,
+                )
+              : null,
+          );
+        }
+
+        function renderDiffGuardedItem(item, index) {
+          const sourceKey = clientMeaningfulDiffGuardSourceKey(item.source);
+          return h(
+            'article',
+            {
+              className: 'pe-meandiff-item',
+              key: item.id || `guard-${index}`,
+              'data-pe-diff-guard-id': item.id,
+              'data-pe-diff-guard-source': item.source,
+              'data-pe-diff-guard-kind': item.kind,
+              tabIndex: 0,
+              'aria-label': `${t(sourceKey)} · ${item.title}`,
+            },
+            h(
+              'div',
+              { className: 'pe-meandiff-item-meta' },
+              h('span', { className: 'pe-meandiff-badge' }, t(sourceKey)),
+              h('span', { className: 'pe-meandiff-badge' }, item.kind || '-'),
+              h('span', { className: 'pe-meandiff-badge' }, item.verified ? t('keyReqVerified') : t('keyReqUnverified')),
+            ),
+            h('div', { className: 'pe-meandiff-item-main' }, item.title),
+            h(
+              'div',
+              { className: 'pe-meandiff-quote', 'data-pe-diff-guard-evidence': 'true' },
+              `${t('diffEvidence')}：${item.evidence}`,
+            ),
+            item.detail ? h('div', { className: 'pe-meandiff-item-meta' }, item.detail) : null,
+          );
+        }
+
+        function renderDiffSegments(segments, fallbackText) {
+          if (!Array.isArray(segments) || segments.length === 0) return fallbackText;
+          return segments.map((segment, index) =>
+            segment && segment.changed === true
+              ? h('mark', { className: 'pe-meandiff-mark', key: index }, String(segment.text ?? ''))
+              : h('span', { key: index }, String(segment?.text ?? '')),
+          );
+        }
+
+        function renderMeaningfulDiffSentence(item, index) {
+          const opKey =
+            item.op === 'replace'
+              ? 'diffOpReplace'
+              : item.op === 'add'
+                ? 'diffOpAdd'
+                : item.op === 'remove'
+                  ? 'diffOpRemove'
+                  : 'diffOpEqual';
+          const hasRisk = item.riskIds.length > 0 || item.riskClasses.length > 0;
+          const beforeSegments = item.segments && Array.isArray(item.segments.before) ? item.segments.before : null;
+          const afterSegments = item.segments && Array.isArray(item.segments.after) ? item.segments.after : null;
+          return h(
+            'article',
+            {
+              className: `pe-meandiff-sentence is-${item.op}${hasRisk ? ' has-risk' : ''}`,
+              key: item.id || `sentence-${index}`,
+              'data-pe-diff-sentence': 'true',
+              'data-pe-diff-op': item.op,
+              'data-pe-diff-has-risk': hasRisk ? 'true' : 'false',
+              'data-pe-diff-risk-ids': item.riskIds.join(','),
+              'data-pe-diff-risk-classes': item.riskClasses.join(','),
+              'data-pe-diff-sentence-verified': item.verified ? 'true' : 'false',
+              tabIndex: 0,
+              'aria-label': `${t(opKey)}${hasRisk ? ` · ${t('diffRiskMark')}` : ''}`,
+            },
+            h(
+              'div',
+              { className: 'pe-meandiff-item-meta' },
+              h('span', { className: 'pe-meandiff-badge' }, t(opKey)),
+              ...item.riskClasses.map((cls, clsIndex) =>
+                h(
+                  'span',
+                  { className: 'pe-meandiff-badge', key: `risk-cls-${clsIndex}`, 'data-pe-diff-risk-mark': cls },
+                  `${t('diffRiskMark')} · ${t(clientMeaningfulDiffClassKey(cls))}`,
+                ),
+              ),
+              hasRisk ? null : h('span', { className: 'pe-meandiff-badge' }, t('keyReqVerified')),
+            ),
+            item.op === 'equal'
+              ? h('div', { className: 'pe-meandiff-main' }, item.after ?? item.before ?? '')
+              : [
+                  item.op === 'replace' || item.op === 'remove'
+                    ? h(
+                        'div',
+                        { className: 'pe-meandiff-route', key: 'before' },
+                        h('span', { className: 'pe-meandiff-badge' }, t('diffBefore')),
+                        ' ',
+                        item.before ? renderDiffSegments(beforeSegments, item.before) : '',
+                      )
+                    : null,
+                  item.op === 'replace' || item.op === 'add'
+                    ? h(
+                        'div',
+                        { className: 'pe-meandiff-route', key: 'after' },
+                        h('span', { className: 'pe-meandiff-badge' }, t('diffAfter')),
+                        ' ',
+                        item.after ? renderDiffSegments(afterSegments, item.after) : '',
+                      )
+                    : null,
+                ],
+          );
+        }
+
+        function renderMeaningfulDiffPanel() {
+          if (!meaningfulDiffNormalized) {
+            return h(
+              'section',
+              {
+                className: 'pe-meandiff is-missing',
+                key: 'meaningful-diff',
+                'data-pe-meaningful-diff': 'true',
+                'data-pe-diff-view': 'risks',
+                'data-pe-diff-missing': 'true',
+                'aria-label': t('diffTitle'),
+              },
+              h('div', { className: 'pe-meandiff-head' }, h('span', null, t('diffTitle'))),
+              h(
+                'div',
+                { className: 'pe-meandiff-missing', 'data-pe-diff-missing-banner': 'true' },
+                `${t('diffMissing')} · ${t('diffMissingHint')}`,
+              ),
+            );
+          }
+          const view = meaningfulDiffEffectiveView || 'risks';
+          const compareKey = clientMeaningfulDiffCompareKey(meaningfulDiffNormalized.compareBase);
+          let body = null;
+          if (view === 'risks') {
+            body = [
+              h(
+                'div',
+                { className: 'pe-meandiff-note', key: 'priority', 'data-pe-diff-priority': 'true' },
+                t('diffPriority'),
+              ),
+              h(
+                'div',
+                { className: 'pe-meandiff-section-title', key: 'risk-title' },
+                `${t('diffTitle')} · ${meaningfulDiffNormalized.riskItems.length}`,
+              ),
+              meaningfulDiffNormalized.riskItems.length === 0
+                ? h(
+                    'div',
+                    { className: 'pe-meandiff-empty', key: 'risk-empty', 'data-pe-diff-no-risks': 'true' },
+                    t('diffNoRisks'),
+                  )
+                : h(
+                    'div',
+                    { className: 'pe-meandiff-list', key: 'risk-list', 'data-pe-diff-risk-list': 'true' },
+                    ...meaningfulDiffNormalized.riskItems.map((item, index) => renderDiffRiskItem(item, index)),
+                  ),
+              h(
+                'div',
+                { className: 'pe-meandiff-section-title', key: 'guard-title', 'data-pe-diff-guard-title': 'true' },
+                t('diffGuardedTitle'),
+              ),
+              meaningfulDiffNormalized.guardedItems.length === 0
+                ? h('div', { className: 'pe-meandiff-empty', key: 'guard-empty' }, t('diffGuardedEmpty'))
+                : h(
+                    'div',
+                    { className: 'pe-meandiff-list', key: 'guard-list', 'data-pe-diff-guard-list': 'true' },
+                    ...meaningfulDiffNormalized.guardedItems.map((item, index) => renderDiffGuardedItem(item, index)),
+                  ),
+            ];
+          } else if (view === 'all') {
+            body = [
+              h(
+                'div',
+                { className: 'pe-meandiff-section-title', key: 'sentence-title' },
+                `${t('diffSentenceChanges')} · ${meaningfulDiffNormalized.sentenceChanges.length}`,
+              ),
+              meaningfulDiffNormalized.sentenceChanges.length === 0
+                ? h(
+                    'div',
+                    { className: 'pe-meandiff-empty', key: 'sentence-empty', 'data-pe-diff-no-sentences': 'true' },
+                    t('diffNoSentenceChanges'),
+                  )
+                : h(
+                    'div',
+                    { className: 'pe-meandiff-list', key: 'sentence-list', 'data-pe-diff-sentence-list': 'true' },
+                    ...meaningfulDiffNormalized.sentenceChanges.map((item, index) =>
+                      renderMeaningfulDiffSentence(item, index),
+                    ),
+                  ),
+            ];
+          } else {
+            body = h(
+              'div',
+              {
+                className: 'pe-meandiff-original',
+                key: 'original-text',
+                'data-pe-diff-original': 'true',
+                tabIndex: 0,
+              },
+              meaningfulDiffNormalized.originalText.length > 0
+                ? meaningfulDiffNormalized.originalText
+                : t('diffOriginalEmpty'),
+            );
+          }
+          return h(
+            'section',
+            {
+              className: 'pe-meandiff',
+              key: 'meaningful-diff',
+              'data-pe-meaningful-diff': 'true',
+              'data-pe-diff-view': view,
+              'data-pe-diff-compare-base': meaningfulDiffNormalized.compareBase,
+              'data-pe-diff-unverified': String(meaningfulDiffNormalized.unverified),
+              'aria-label': t('diffTitle'),
+            },
+            h(
+              'div',
+              { className: 'pe-meandiff-head' },
+              h('span', null, t('diffTitle')),
+              h('span', { className: 'pe-spacer' }),
+              h(
+                'span',
+                { className: 'pe-meandiff-badge', 'data-pe-diff-compare-label': 'true' },
+                t(compareKey),
+              ),
+            ),
+            h(
+              'div',
+              { className: 'pe-meandiff-tabs', role: 'tablist', 'aria-label': t('diffTitle') },
+              [
+                { key: 'risks', action: 'diff-risks', label: t('diffViewRisks') },
+                { key: 'all', action: 'diff-all', label: t('diffViewAll') },
+                { key: 'original', action: 'diff-original', label: t('diffViewOriginal') },
+              ].map((tab) =>
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    key: tab.key,
+                    className: `pe-meandiff-tab${view === tab.key ? ' is-active' : ''}`,
+                    role: 'tab',
+                    'aria-selected': view === tab.key ? 'true' : 'false',
+                    'data-pe-diff-tab': tab.key,
+                    'data-pe-action': tab.action,
+                    onClick: () => activateMeaningfulDiffView(tab.key),
+                  },
+                  tab.label,
+                ),
+              ),
+            ),
+            view === 'original'
+              ? h('div', { className: 'pe-meandiff-note', 'data-pe-diff-original-title': 'true' }, t('diffOriginalTitle'))
+              : h('div', { className: 'pe-meandiff-note', 'data-pe-diff-compare-note': 'true' }, t(compareKey)),
+            h('div', { className: 'pe-meandiff-body', 'data-pe-diff-body': 'true', tabIndex: 0 }, body),
+          );
+        }
+
+        function revert() {
+          const snapshot = undoRef.current;
+          if (!snapshot || !inputActions || typeof inputActions.setDraft !== 'function') return;
+          if (revertLockRef.current) return;
+          const current = readCurrentInputSnapshot();
+          if (current.draft !== snapshot.value) {
+            // 撤销前手改/替换：拒绝覆盖当前输入，清理失效 undo；不改版本/ledger、不发请求。
+            undoRef.current = null;
+            setUndo(null);
+            setApplied(false);
+            flash(t('undoUnavailable'));
+            return;
+          }
+          revertLockRef.current = true;
+          try {
+            const recordId = typeof snapshot.recordId === 'string' ? snapshot.recordId : '';
+            inputActions.setDraft(snapshot.text);
+            let selectionRestored = false;
+            if (
+              snapshot.selectionVerified === true &&
+              snapshot.previousSelection &&
+              typeof inputActions.setSelection === 'function'
+            ) {
+              try {
+                inputActions.setSelection({
+                  start: snapshot.previousSelection.start,
+                  end: snapshot.previousSelection.end,
+                });
+                selectionRestored = true;
+              } catch {
+                selectionRestored = false;
+              }
+            }
+            // D05：撤销使旧在途请求失效并推进/公告草稿版本。
+            invalidateRewriteForDraftChange(snapshot.text);
+            // D04：恢复写回前保存的台账内存快照（若写回时清空过）；仅本地内存。
+            const restoredLedger = cloneConstraintLedgerSafe(snapshot.previousLedgerSnapshot);
+            activeConstraintLedgerRef.current = restoredLedger;
+            setConstraintLedgerState(restoredLedger ? cloneConstraintLedgerSafe(restoredLedger) : null);
+            setPendingConflict(null);
+            undoRef.current = null;
+            setUndo(null);
+            setApplied(false);
+            flash(selectionRestored ? t('undo') : `${t('undo')} · ${t('selectionNotRestored')}`);
+            writeLockRef.current = false;
+            if (recordId.length > 0 && !windowTraceRef.current) {
+              if (persistenceAllowedRef.current === false) return;
+              // 撤销不只改本地按钮：把结果记录同步回“未写入”，否则记录页会继续显示旧徽标；trace 窗口不发写标记请求。
+              fetch(
+                `${API}/results/${encodeURIComponent(recordId)}/applied?viewerSessionId=${encodeURIComponent(WINDOW_SESSION_ID)}`,
+                {
+                  method: 'POST',
+                  headers: { 'content-type': 'application/json' },
+                  body: JSON.stringify({ applied: false }),
+                },
+              )
+                .then((response) => response.json())
+                .then((payload) => {
+                  if (payload && payload.ok) {
+                    setResults((items) =>
+                      items.map((item) => (item.id === recordId ? { ...item, applied: false } : item)),
+                    );
+                    setResultDetail((item) => (item && item.id === recordId ? { ...item, applied: false } : item));
+                  }
+                })
+                .catch((cause) => {
+                  // 撤销已经本地完成；网络失败只影响记录页徽标，不能让撤销回滚或卡住。
+                  console.warn('[prompt-enhancer] 撤销写入同步失败', cause);
+                });
+            }
+          } finally {
+            revertLockRef.current = false;
           }
         }
 
-        function sendFeedback(verdict) {
+        function sendFeedback(verdict, extra) {
           const source = tab === 'full' ? rewrite : notice;
-          fetch(`${API}/feedback`, {
+          const extras = extra && typeof extra === 'object' ? extra : {};
+          const reasonList = Array.isArray(extras.reasons)
+            ? FEEDBACK_REASON_CODES.filter((code) => extras.reasons.indexOf(code) >= 0)
+            : [];
+          const shareEligible =
+            extras.shareOriginal === true &&
+            typeof extras.sharedText === 'string' &&
+            extras.sharedText.trim().length > 0 &&
+            extras.sharedText.length <= 20000;
+          return fetch(`${API}/feedback`, {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify({
@@ -9036,6 +12035,8 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
               noop: Boolean(source && source.noop),
               sessionId: WINDOW_SESSION_ID,
               ...(projectIdRef.current ? { projectId: projectIdRef.current } : {}),
+              ...(reasonList.length > 0 ? { reasons: reasonList } : {}),
+              ...(shareEligible ? { shareOriginal: true, sharedText: extras.sharedText } : {}),
             }),
           })
             .then((response) => response.json())
@@ -9045,9 +12046,71 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                   currentRuntime ? { ...currentRuntime, feedback: value.feedback } : currentRuntime,
                 );
                 flash(verdict === 'up' ? t('fbThanksUp') : t('fbThanksDown'));
+                return true;
               }
+              return false;
             })
-            .catch(() => {});
+            .catch(() => false);
+        }
+
+        function resetFeedbackDraft() {
+          setFbDownOpen(false);
+          setFbReasons([]);
+          setFbShareOriginal(false);
+          setFbSubmitting(false);
+        }
+
+        function cancelDownFeedback() {
+          resetFeedbackDraft();
+        }
+
+        function submitDownFeedback() {
+          const reasons = FEEDBACK_REASON_CODES.filter((code) => fbReasons.indexOf(code) >= 0);
+          const extra = {};
+          if (reasons.length > 0) extra.reasons = reasons;
+          if (fbShareOriginal === true && feedbackShareAvailable) {
+            extra.shareOriginal = true;
+            extra.sharedText = feedbackOriginalText;
+          }
+          setFbSubmitting(true);
+          sendFeedback('down', extra).then((ok) => {
+            setFbSubmitting(false);
+            if (ok) {
+              setFbDone(true);
+              resetFeedbackDraft();
+            } else {
+              flash(t('fbSubmitFailed'));
+            }
+          });
+        }
+
+        function saveScenarioPreference() {
+          const template = adReviewEnabled
+            ? 'ad_review'
+            : listingFactEnabled
+              ? 'listing_fact_check'
+              : buyerReplyEnabled
+                ? 'buyer_reply_boundary'
+                : 'none';
+          const saved = writeProjectScenarioPreference(
+            projectIdRef.current,
+            template,
+            windowTraceRef.current,
+            persistenceAllowedRef.current,
+          );
+          setScenarioPrefSaved(saved ? 'saved' : 'local_only');
+        }
+
+        function clearScenarioPreference() {
+          const cleared = clearProjectScenarioPreference(
+            projectIdRef.current,
+            windowTraceRef.current,
+            persistenceAllowedRef.current,
+          );
+          setAdReviewEnabled(false);
+          setListingFactEnabled(false);
+          setBuyerReplyEnabled(false);
+          setScenarioPrefSaved(cleared ? '' : 'local_only');
         }
 
         function requestHistoryItem(item) {
@@ -9063,10 +12126,18 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         function useHistoryItem(item) {
           setOverlay(null);
           setTab('notice');
+          setAdReviewEnabled(false);
+          setListingFactEnabled(false);
+          setBuyerReplyEnabled(false);
+          setScenarioPrefSaved('');
+          resetFeedbackDraft();
           setText(item.text || '');
           setNotice(null);
           setFull(null);
           setRewrite(null);
+          clearInputBaselines();
+          cancelWriteGuard();
+          writeLockRef.current = false;
           noticeBasisRef.current = { source: '', composed: '' };
           rewriteBaseRef.current = '';
           setStale(false);
@@ -9081,6 +12152,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           setLeaveGuard(null);
           setRestoreCandidate(null);
           clearVersionUndo();
+          pendingFocusIntentRef.current = 'body';
           // 历史只回填文本；是否重新生成由用户点按钮决定
         }
 
@@ -9268,6 +12340,21 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         const buildVersion = runtime && runtime.buildVersion ? runtime.buildVersion : '';
         const apiDown = apiReady === false;
         const activeRewriteText = rewriteText || (rewrite && typeof rewrite.text === 'string' ? rewrite.text : '');
+        const rewriteIdentity = rewrite && typeof rewrite.id === 'string' ? rewrite.id : '';
+        const taskBookNormalized = rewrite ? normalizeClientTaskBook(rewrite.taskBook) : null;
+        const taskBookEffectiveView = resolveClientTaskBookView(
+          taskBookNormalized,
+          taskBookView,
+          taskBookViewKey,
+          rewriteIdentity,
+        );
+        const meaningfulDiffNormalized = rewrite ? normalizeClientMeaningfulDiff(rewrite.meaningfulDiff) : null;
+        const meaningfulDiffEffectiveView = resolveClientMeaningfulDiffView(
+          meaningfulDiffNormalized,
+          meaningfulDiffView,
+          meaningfulDiffViewKey,
+          rewriteIdentity,
+        );
         const structuredQuestions = rewrite && Array.isArray(rewrite.questions) ? rewrite.questions : null;
         const activeQuestions =
           structuredQuestions !== null
@@ -9305,6 +12392,19 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         const refineContextSource =
           (typeof refineSource === 'string' && refineSource.trim()) ||
           (!rewrite?.restored && notice && typeof notice.sourceText === 'string' ? notice.sourceText.trim() : '');
+        // E6a/A-94：纠错反馈分享的稳定原文与 refineContextSource 同源，但不使用 rewrite/notice 输出文本
+        const feedbackOriginalText =
+          tab === 'notice'
+            ? notice && typeof notice.sourceText === 'string'
+              ? notice.sourceText
+              : ''
+            : typeof refineSource === 'string' && refineSource.trim().length > 0
+              ? refineSource
+              : !rewrite?.restored && notice && typeof notice.sourceText === 'string'
+                ? notice.sourceText
+                : '';
+        const feedbackShareAvailable =
+          feedbackOriginalText.trim().length > 0 && feedbackOriginalText.length <= 20000;
         const refineAvailable = Boolean(
           rewrite && refineContextSource && activeRewriteText.trim() && viewState === 'ready' && !editingRewrite,
         );
@@ -9446,7 +12546,10 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                     placeholder: item.default ? `${t('reviewDefaultChip')}：${item.default}` : t('reviewInputPlaceholder'),
                     onChange: (event) =>
                       setAnswerDrafts((prev) => ({ ...prev, [item.id]: event.target.value })),
+                    onCompositionStart: handleCompositionStart,
+                    onCompositionEnd: handleCompositionEnd,
                     onKeyDown: (event) => {
+                      if (compositionShortcutBlocked(event)) return;
                       if (event.key === 'Enter') {
                         event.preventDefault();
                         applyTodo(item, draft.trim() || item.default || '');
@@ -9513,6 +12616,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
             {
               type: 'button',
               className: 'pe-dock-main',
+              ref: dockMainRef,
               'aria-expanded': open ? 'true' : 'false',
               onClick: () => (open ? closePanel() : openPanel('notice')),
             },
@@ -9540,6 +12644,589 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         }
 
         const body = [];
+        const adReviewFieldKeys = [
+          'site',
+          'period',
+          'currency',
+          'campaignLevel',
+          'inventoryFlag',
+          'recommendationPermission',
+        ];
+        const adReviewFieldLabel = (key) => {
+          const map = {
+            site: 'adReviewFieldSite',
+            period: 'adReviewFieldPeriod',
+            currency: 'adReviewFieldCurrency',
+            campaignLevel: 'adReviewFieldCampaignLevel',
+            inventoryFlag: 'adReviewFieldInventoryFlag',
+            recommendationPermission: 'adReviewFieldRecommendationPermission',
+            amount: 'adReviewFieldAmount',
+            threshold: 'adReviewFieldThreshold',
+          };
+          return map[key] ? t(map[key]) : String(key);
+        };
+        const adReviewFieldText = (key, field) => {
+          if (!field || field.status === 'missing') return t('adReviewMissing');
+          if (field.status === 'ambiguous') {
+            return `${field.value ? `${field.value} · ` : ''}${t('adReviewAmbiguous')}`;
+          }
+          if (key === 'recommendationPermission') {
+            if (field.value === 'allowed') return t('adReviewAllowed');
+            if (field.value === 'forbidden') return t('adReviewForbidden');
+          }
+          return typeof field.value === 'string' && field.value.length > 0 ? field.value : t('adReviewMissing');
+        };
+        const renderAdReviewCard = (adReview) => {
+          if (!adReview || typeof adReview !== 'object') return null;
+          const fields = adReview.fields && typeof adReview.fields === 'object' ? adReview.fields : {};
+          const gaps = Array.isArray(adReview.gaps) ? adReview.gaps : [];
+          const numericGuard =
+            adReview.numericGuard && typeof adReview.numericGuard === 'object' ? adReview.numericGuard : null;
+          return h(
+            'div',
+            {
+              className: 'pe-card pe-ad-review-card',
+              key: 'ad-review-card',
+              'data-pe-ad-review': 'true',
+            },
+            h('div', { className: 'pe-card-head', key: 'ad-review-head' }, h('span', { className: 'pe-card-title' }, t('adReviewTitle'))),
+            h(
+              'div',
+              { className: 'pe-ad-review-grid', key: 'ad-review-grid' },
+              ...adReviewFieldKeys.map((key) => {
+                const field = fields[key] || null;
+                const missing = !field || field.status === 'missing';
+                const text = adReviewFieldText(key, field);
+                return h(
+                  'div',
+                  {
+                    className: 'pe-ad-review-row',
+                    key: `ad-review-${key}`,
+                    'data-pe-ad-review-field': key,
+                    'data-pe-ad-review-status': missing ? 'missing' : field.status || 'explicit',
+                  },
+                  h('span', { className: 'pe-ad-review-key' }, `${adReviewFieldLabel(key)}：`),
+                  h('span', { className: 'pe-ad-review-val' }, text),
+                );
+              }),
+            ),
+            h(
+              'div',
+              { className: 'pe-ad-review-row', key: 'ad-review-gaps-row', 'data-pe-ad-review-gaps-row': 'true' },
+              h('span', { className: 'pe-ad-review-key' }, `${t('adReviewGaps')}：`),
+              gaps.length > 0
+                ? h(
+                    'ul',
+                    { className: 'pe-ad-review-gaps', key: 'ad-review-gaps' },
+                    ...gaps.map((gap) =>
+                      h(
+                        'li',
+                        {
+                          key: `ad-review-gap-${gap.field}`,
+                          'data-pe-ad-review-gap': gap.field,
+                          'data-pe-ad-review-gap-code': gap.code,
+                        },
+                        `${adReviewFieldLabel(gap.field)}：${gap.code === 'ambiguous' ? t('adReviewGapCodeAmbiguous') : t('adReviewGapCodeMissing')}`,
+                      ),
+                    ),
+                  )
+                : h('span', { className: 'pe-ad-review-val', key: 'ad-review-no-gaps' }, t('adReviewNoGaps')),
+            ),
+            h(
+              'div',
+              { className: 'pe-ad-review-row', key: 'ad-review-numeric-row', 'data-pe-ad-review-numeric': numericGuard ? String(numericGuard.passed === true) : 'missing' },
+              h('span', { className: 'pe-ad-review-key' }, `${t('adReviewNumericGuard')}：`),
+              h(
+                'span',
+                { className: 'pe-ad-review-val' },
+                numericGuard ? (numericGuard.passed === true ? t('adReviewNumericPassed') : t('adReviewNumericFailed')) : t('adReviewMissing'),
+              ),
+            ),
+          );
+        };
+        const listingAttributeLabel = (attribute) => {
+          const map = {
+            quantity: 'listingFactAttributeQuantity',
+            dimensions: 'listingFactAttributeDimensions',
+            material: 'listingFactAttributeMaterial',
+            color: 'listingFactAttributeColor',
+          };
+          return map[attribute] ? t(map[attribute]) : String(attribute || '');
+        };
+        const listingUnknownReasonLabel = (reason) => {
+          if (reason === 'ambiguous_unit') return t('listingFactAmbiguous');
+          if (reason === 'conflict') return t('listingFactConflict');
+          return t('listingFactMissing');
+        };
+        const renderListingFactCard = (listingFact) => {
+          if (!listingFact || typeof listingFact !== 'object') return null;
+          const confirmed = Array.isArray(listingFact.confirmed) ? listingFact.confirmed : [];
+          const unknown = Array.isArray(listingFact.unknown) ? listingFact.unknown : [];
+          const forbidden = Array.isArray(listingFact.forbiddenExpressions)
+            ? listingFact.forbiddenExpressions
+            : [];
+          return h(
+            'div',
+            {
+              className: 'pe-card pe-listing-fact-card',
+              key: 'listing-fact-card',
+              'data-pe-listing-fact': 'true',
+            },
+            h(
+              'div',
+              { className: 'pe-card-head', key: 'listing-fact-head' },
+              h('span', { className: 'pe-card-title' }, t('listingFactTitle')),
+            ),
+            h(
+              'div',
+              { className: 'pe-listing-fact-section', key: 'listing-fact-confirmed', 'data-pe-listing-fact-section': 'confirmed' },
+              h('div', { className: 'pe-listing-fact-key' }, t('listingFactConfirmed')),
+              confirmed.length > 0
+                ? h(
+                    'ul',
+                    { className: 'pe-listing-fact-list', key: 'listing-fact-confirmed-list' },
+                    ...confirmed.map((item, index) =>
+                      h(
+                        'li',
+                        {
+                          key: `listing-fact-confirmed-${index}`,
+                          className: 'pe-listing-fact-row',
+                          'data-pe-listing-fact-item': 'confirmed',
+                          'data-pe-listing-fact-attribute': item.attribute || '',
+                        },
+                        h('span', { className: 'pe-listing-fact-key' }, `${listingAttributeLabel(item.attribute)}：`),
+                        h(
+                          'span',
+                          { className: 'pe-listing-fact-val' },
+                          `${item.value}${item.unit ? ` ${item.unit}` : ''}｜${t('listingFactQuote')}：${item.quote}｜${t('listingFactSourceField')}：${item.sourceField}`,
+                        ),
+                      ),
+                    ),
+                  )
+                : h('span', { className: 'pe-listing-fact-val', key: 'listing-fact-no-confirmed' }, t('listingFactNoConfirmed')),
+            ),
+            h(
+              'div',
+              { className: 'pe-listing-fact-section', key: 'listing-fact-unknown', 'data-pe-listing-fact-section': 'unknown' },
+              h('div', { className: 'pe-listing-fact-key' }, t('listingFactUnknown')),
+              unknown.length > 0
+                ? h(
+                    'ul',
+                    { className: 'pe-listing-fact-list', key: 'listing-fact-unknown-list' },
+                    ...unknown.map((gap, index) =>
+                      h(
+                        'li',
+                        {
+                          key: `listing-fact-unknown-${index}`,
+                          className: 'pe-listing-fact-row',
+                          'data-pe-listing-fact-item': 'unknown',
+                          'data-pe-listing-fact-attribute': gap.attribute || '',
+                          'data-pe-listing-fact-reason': gap.reason || 'missing',
+                        },
+                        `${listingAttributeLabel(gap.attribute)}：${listingUnknownReasonLabel(gap.reason)}${gap.detail ? `（${gap.detail}）` : ''}`,
+                      ),
+                    ),
+                  )
+                : h('span', { className: 'pe-listing-fact-val', key: 'listing-fact-no-unknown' }, t('listingFactNoUnknown')),
+            ),
+            h(
+              'div',
+              { className: 'pe-listing-fact-section', key: 'listing-fact-forbidden', 'data-pe-listing-fact-section': 'forbidden' },
+              h('div', { className: 'pe-listing-fact-key' }, t('listingFactForbidden')),
+              forbidden.length > 0
+                ? h(
+                    'ul',
+                    { className: 'pe-listing-fact-list', key: 'listing-fact-forbidden-list' },
+                    ...forbidden.map((item, index) =>
+                      h(
+                        'li',
+                        {
+                          key: `listing-fact-forbidden-${index}`,
+                          className: 'pe-listing-fact-row',
+                          'data-pe-listing-fact-item': 'forbidden',
+                          'data-pe-listing-fact-forbidden-source': item.source || '',
+                        },
+                        `${item.text}（${t('listingFactReason')}：${item.reason}${item.quote ? `；${t('listingFactQuote')}：${item.quote}` : ''}）`,
+                      ),
+                    ),
+                  )
+                : h('span', { className: 'pe-listing-fact-val', key: 'listing-fact-no-forbidden' }, t('listingFactNoForbidden')),
+            ),
+            confirmed.length > 0
+              ? h(
+                  'div',
+                  { className: 'pe-listing-fact-section', key: 'listing-fact-trace', 'data-pe-listing-fact-section': 'trace' },
+                  h('div', { className: 'pe-listing-fact-key' }, t('listingFactTraceTitle')),
+                  h(
+                    'ul',
+                    { className: 'pe-listing-fact-list', key: 'listing-fact-trace-list' },
+                    ...confirmed.map((item, index) =>
+                      h(
+                        'li',
+                        {
+                          key: `listing-fact-trace-${index}`,
+                          className: 'pe-listing-fact-row',
+                          'data-pe-listing-fact-item': 'trace',
+                        },
+                        `${listingAttributeLabel(item.attribute)}：${item.value}${item.unit ? ` ${item.unit}` : ''} [依据: ${item.quote}, ${item.sourceField}]`,
+                      ),
+                    ),
+                  ),
+                )
+              : null,
+          );
+        };
+        const buyerReplyFieldLabel = (field) => {
+          const map = {
+            recipient: 'buyerReplyRecipient',
+            facts: 'buyerReplyFacts',
+            allowedOptions: 'buyerReplyAllowedOptions',
+            forbiddenPromises: 'buyerReplyForbiddenPromises',
+            language: 'buyerReplyLanguage',
+            wordLimit: 'buyerReplyWordLimit',
+          };
+          return map[field] ? t(map[field]) : String(field || '');
+        };
+        const buyerReplyGapCodeLabel = (code) => {
+          if (code === 'ambiguous') return t('buyerReplyGapCodeAmbiguous');
+          if (code === 'conflict') return t('buyerReplyGapCodeConflict');
+          return t('buyerReplyGapCodeMissing');
+        };
+        const buyerReplyWordUnitLabel = (unit) => {
+          if (unit === 'word') return t('buyerReplyWordUnitWord');
+          if (unit === 'character') return t('buyerReplyWordUnitCharacter');
+          return t('buyerReplyWordUnitHanzi');
+        };
+        const buyerReplyTrace = (quote, sourceField) =>
+          `${t('buyerReplyQuote')}：${typeof quote === 'string' ? quote : ''}｜${t('buyerReplySourceField')}：${typeof sourceField === 'string' ? sourceField : ''}`;
+        const buyerReplyMissingValue = (field) =>
+          h('span', { className: 'pe-buyer-reply-val', 'data-pe-buyer-reply-missing': field }, t('buyerReplyMissing'));
+        const renderBuyerReplyCard = (boundary) => {
+          if (!boundary || typeof boundary !== 'object') return null;
+          const recipient =
+            boundary.recipient && typeof boundary.recipient === 'object' ? boundary.recipient : null;
+          const facts = Array.isArray(boundary.facts) ? boundary.facts : [];
+          const allowedOptions = Array.isArray(boundary.allowedOptions) ? boundary.allowedOptions : [];
+          const forbiddenPromises = Array.isArray(boundary.forbiddenPromises) ? boundary.forbiddenPromises : [];
+          const language = boundary.language && typeof boundary.language === 'object' ? boundary.language : null;
+          const wordLimit = boundary.wordLimit && typeof boundary.wordLimit === 'object' ? boundary.wordLimit : null;
+          const gaps = Array.isArray(boundary.gaps) ? boundary.gaps : [];
+          const listOrMissing = (field, items, renderItem) =>
+            items.length > 0
+              ? h(
+                  'ul',
+                  { className: 'pe-buyer-reply-list', key: `buyer-reply-${field}-list` },
+                  ...items.map((item, index) => renderItem(item, index)),
+                )
+              : buyerReplyMissingValue(field);
+          const section = (field, key, label, content) =>
+            h(
+              'div',
+              {
+                className: 'pe-buyer-reply-section',
+                key: `buyer-reply-section-${key}`,
+                'data-pe-buyer-reply-section': key,
+              },
+              h('div', { className: 'pe-buyer-reply-key' }, label),
+              content,
+            );
+          return h(
+            'div',
+            {
+              className: 'pe-card pe-buyer-reply-card',
+              key: 'buyer-reply-card',
+              'data-pe-buyer-reply': 'true',
+            },
+            h(
+              'div',
+              { className: 'pe-card-head', key: 'buyer-reply-head' },
+              h('span', { className: 'pe-card-title' }, t('buyerReplyTitle')),
+            ),
+            section(
+              'recipient',
+              'recipient',
+              `${buyerReplyFieldLabel('recipient')}：`,
+              recipient && typeof recipient.value === 'string' && recipient.value.length > 0
+                ? h(
+                    'div',
+                    { className: 'pe-buyer-reply-row', key: 'buyer-reply-recipient-row', 'data-pe-buyer-reply-item': 'recipient' },
+                    h(
+                      'span',
+                      { className: 'pe-buyer-reply-val' },
+                      `${recipient.value}｜${buyerReplyTrace(recipient.quote, recipient.sourceField)}`,
+                    ),
+                  )
+                : buyerReplyMissingValue('recipient'),
+            ),
+            section(
+              'facts',
+              'facts',
+              `${buyerReplyFieldLabel('facts')}：`,
+              listOrMissing('facts', facts, (item, index) =>
+                h(
+                  'li',
+                  {
+                    key: `buyer-reply-fact-${index}`,
+                    className: 'pe-buyer-reply-row',
+                    'data-pe-buyer-reply-item': 'facts',
+                  },
+                  h(
+                    'span',
+                    { className: 'pe-buyer-reply-val' },
+                    `${item.text}｜${buyerReplyTrace(item.quote, item.sourceField)}`,
+                  ),
+                ),
+              ),
+            ),
+            section(
+              'allowedOptions',
+              'allowedOptions',
+              `${buyerReplyFieldLabel('allowedOptions')}（${t('buyerReplyAllowedOptionsNote')}）：`,
+              listOrMissing('allowedOptions', allowedOptions, (item, index) =>
+                h(
+                  'li',
+                  {
+                    key: `buyer-reply-option-${index}`,
+                    className: 'pe-buyer-reply-row',
+                    'data-pe-buyer-reply-item': 'allowedOptions',
+                    'data-pe-buyer-reply-semantics': 'discussable_unexecuted',
+                  },
+                  h(
+                    'span',
+                    { className: 'pe-buyer-reply-val' },
+                    `${item.text}（${t('buyerReplyAllowedOptionsNote')}）｜${buyerReplyTrace(item.quote, item.sourceField)}`,
+                  ),
+                ),
+              ),
+            ),
+            section(
+              'forbiddenPromises',
+              'forbiddenPromises',
+              `${buyerReplyFieldLabel('forbiddenPromises')}：`,
+              listOrMissing('forbiddenPromises', forbiddenPromises, (item, index) =>
+                h(
+                  'li',
+                  {
+                    key: `buyer-reply-forbidden-${index}`,
+                    className: 'pe-buyer-reply-row',
+                    'data-pe-buyer-reply-item': 'forbiddenPromises',
+                  },
+                  h(
+                    'span',
+                    { className: 'pe-buyer-reply-val' },
+                    `${item.text}｜${buyerReplyTrace(item.quote, item.sourceField)}`,
+                  ),
+                ),
+              ),
+            ),
+            section(
+              'language',
+              'language',
+              `${buyerReplyFieldLabel('language')}：`,
+              language && typeof language.value === 'string' && language.value.length > 0
+                ? h(
+                    'div',
+                    { className: 'pe-buyer-reply-row', key: 'buyer-reply-language-row', 'data-pe-buyer-reply-item': 'language' },
+                    h(
+                      'span',
+                      { className: 'pe-buyer-reply-val' },
+                      `${language.value}｜${buyerReplyTrace(language.quote, language.sourceField)}`,
+                    ),
+                  )
+                : buyerReplyMissingValue('language'),
+            ),
+            section(
+              'wordLimit',
+              'wordLimit',
+              `${buyerReplyFieldLabel('wordLimit')}：`,
+              wordLimit && Number.isFinite(Number(wordLimit.value))
+                ? h(
+                    'div',
+                    { className: 'pe-buyer-reply-row', key: 'buyer-reply-wordlimit-row', 'data-pe-buyer-reply-item': 'wordLimit' },
+                    h(
+                      'span',
+                      { className: 'pe-buyer-reply-val' },
+                      `${wordLimit.value} ${buyerReplyWordUnitLabel(wordLimit.unit)}｜${wordLimit.raw}｜${buyerReplyTrace(wordLimit.quote, wordLimit.sourceField)}`,
+                    ),
+                  )
+                : buyerReplyMissingValue('wordLimit'),
+            ),
+            section(
+              'gaps',
+              'gaps',
+              `${t('buyerReplyGaps')}：`,
+              gaps.length > 0
+                ? h(
+                    'ul',
+                    { className: 'pe-buyer-reply-list', key: 'buyer-reply-gaps-list' },
+                    ...gaps.map((gap, index) =>
+                      h(
+                        'li',
+                        {
+                          key: `buyer-reply-gap-${index}`,
+                          className: 'pe-buyer-reply-row',
+                          'data-pe-buyer-reply-gap': gap.field,
+                          'data-pe-buyer-reply-gap-code': gap.code,
+                        },
+                        h(
+                          'span',
+                          { className: 'pe-buyer-reply-val' },
+                          `${buyerReplyFieldLabel(gap.field)}：${buyerReplyGapCodeLabel(gap.code)}${gap.message ? ` · ${gap.message}` : ''}`,
+                        ),
+                      ),
+                    ),
+                  )
+                : h('span', { className: 'pe-buyer-reply-val', key: 'buyer-reply-no-gaps' }, t('buyerReplyNoGaps')),
+            ),
+          );
+        };
+        const templateChoiceChanged = Boolean(
+          (notice && Boolean(notice.adReview) !== adReviewEnabled) ||
+            (rewrite && Boolean(rewrite.adReview) !== adReviewEnabled) ||
+            (full && Boolean(full.adReview) !== adReviewEnabled),
+        );
+        const listingFactChoiceChanged = Boolean(
+          (notice && Boolean(notice.listingFactCheck) !== listingFactEnabled) ||
+            (rewrite && Boolean(rewrite.listingFactCheck) !== listingFactEnabled) ||
+            (full && Boolean(full.listingFactCheck) !== listingFactEnabled),
+        );
+        const buyerReplyChoiceChanged = Boolean(
+          (notice && Boolean(notice.buyerReplyBoundary) !== buyerReplyEnabled) ||
+            (rewrite && Boolean(rewrite.buyerReplyBoundary) !== buyerReplyEnabled) ||
+            (full && Boolean(full.buyerReplyBoundary) !== buyerReplyEnabled),
+        );
+        body.push(
+          h(
+            'div',
+            { className: 'pe-ad-review-option', key: 'ad-review-option' },
+            h(
+              'label',
+              { className: 'pe-ad-review-toggle' },
+              h('input', {
+                type: 'checkbox',
+                'data-pe-action': 'ad-review-toggle',
+                checked: adReviewEnabled,
+                'aria-label': t('adReviewToggle'),
+                onChange: (event) => {
+                  const checked = Boolean(event && event.target && event.target.checked);
+                  setAdReviewEnabled(checked);
+                  if (checked) setListingFactEnabled(false);
+                  if (checked) setBuyerReplyEnabled(false);
+                  setScenarioPrefSaved('local_only');
+                },
+              }),
+              h('span', null, t('adReviewToggle')),
+            ),
+            templateChoiceChanged
+              ? h(
+                  'span',
+                  {
+                    className: 'pe-hint pe-ad-review-hint',
+                    key: 'ad-review-hint',
+                    'data-pe-ad-review-hint': 'true',
+                    role: 'status',
+                  },
+                  t('adReviewChangedHint'),
+                )
+              : null,
+            h(
+              'label',
+              { className: 'pe-listing-fact-toggle' },
+              h('input', {
+                type: 'checkbox',
+                'data-pe-action': 'listing-fact-toggle',
+                checked: listingFactEnabled,
+                'aria-label': t('listingFactToggle'),
+                onChange: (event) => {
+                  const checked = Boolean(event && event.target && event.target.checked);
+                  setListingFactEnabled(checked);
+                  if (checked) setAdReviewEnabled(false);
+                  if (checked) setBuyerReplyEnabled(false);
+                  setScenarioPrefSaved('local_only');
+                },
+              }),
+              h('span', null, t('listingFactToggle')),
+            ),
+            listingFactChoiceChanged
+              ? h(
+                  'span',
+                  {
+                    className: 'pe-hint pe-listing-fact-hint',
+                    key: 'listing-fact-hint',
+                    'data-pe-listing-fact-hint': 'true',
+                    role: 'status',
+                  },
+                  t('listingFactChangedHint'),
+                )
+              : null,
+            h(
+              'label',
+              { className: 'pe-buyer-reply-toggle' },
+              h('input', {
+                type: 'checkbox',
+                'data-pe-action': 'buyer-reply-toggle',
+                checked: buyerReplyEnabled,
+                'aria-label': t('buyerReplyToggle'),
+                onChange: (event) => {
+                  const checked = Boolean(event && event.target && event.target.checked);
+                  setBuyerReplyEnabled(checked);
+                  if (checked) setAdReviewEnabled(false);
+                  if (checked) setListingFactEnabled(false);
+                  setScenarioPrefSaved('local_only');
+                },
+              }),
+              h('span', null, t('buyerReplyToggle')),
+            ),
+            buyerReplyChoiceChanged
+              ? h(
+                  'span',
+                  {
+                    className: 'pe-hint pe-buyer-reply-hint',
+                    key: 'buyer-reply-hint',
+                    'data-pe-buyer-reply-hint': 'true',
+                    role: 'status',
+                  },
+                  t('buyerReplyChangedHint'),
+                )
+              : null,
+            h(
+              'div',
+              { className: 'pe-scenario-pref', key: 'scenario-pref' },
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'pe-btn pe-btn-ghost pe-btn-sm',
+                  'data-pe-action': 'scenario-pref-save',
+                  onClick: saveScenarioPreference,
+                },
+                t('scenarioPrefSave'),
+              ),
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'pe-btn pe-btn-ghost pe-btn-sm',
+                  'data-pe-action': 'scenario-pref-clear',
+                  onClick: clearScenarioPreference,
+                },
+                t('scenarioPrefClear'),
+              ),
+              scenarioPrefSaved
+                ? h(
+                    'span',
+                    {
+                      className: 'pe-hint pe-scenario-pref-status',
+                      key: 'scenario-pref-status',
+                      'data-pe-scenario-pref': scenarioPrefSaved === 'saved' ? 'saved' : 'local_only',
+                      role: 'status',
+                    },
+                    scenarioPrefSaved === 'saved' ? t('scenarioPrefSaved') : t('scenarioPrefLocalOnly'),
+                  )
+                : null,
+            ),
+          ),
+        );
         if (policy) {
           body.push(
             h(
@@ -10082,7 +13769,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                           'data-pe-pool-index': String(index),
                           disabled: index === 0,
                           onClick: () => movePoolModel(index, -1),
-                          'aria-label': `上移 ${model}`,
+                          'aria-label': `${t('moveModelUp')} ${model}`,
                         }, '↑'),
                         h('button', {
                           type: 'button',
@@ -10091,7 +13778,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                           'data-pe-pool-index': String(index),
                           disabled: index === poolModels.length - 1,
                           onClick: () => movePoolModel(index, 1),
-                          'aria-label': `下移 ${model}`,
+                          'aria-label': `${t('moveModelDown')} ${model}`,
                         }, '↓'),
                       ),
                     ),
@@ -11039,7 +14726,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                         type: 'button',
                         className: 'pe-btn pe-btn-ghost pe-btn-sm',
                         'data-pe-action': 'clear-results-cancel',
-                        onClick: () => setClearResultsArmed(false),
+                        onClick: cancelClearResultsArmed,
                       },
                       t('cancel'),
                     ),
@@ -11537,6 +15224,11 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                         autoCorrect: 'off',
                         autoCapitalize: 'off',
                         onChange: (event) => onSourceChange(event.target.value),
+                        onCompositionStart: handleCompositionStart,
+                        onCompositionEnd: handleCompositionEnd,
+                        onKeyDown: (event) => {
+                          compositionShortcutBlocked(event);
+                        },
                       }),
                       h(
                         'div',
@@ -12088,6 +15780,9 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                             t('editResult'),
                           ),
                     ),
+                    renderKeyRequirementsPanel(),
+                    renderTaskBookPanel(),
+                    renderMeaningfulDiffPanel(),
                     fallbackView.visible
                       ? h(
                           'div',
@@ -12517,6 +16212,11 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                           autoCapitalize: 'off',
                           autoFocus: true,
                           onChange: (event) => setRewriteDraft(event.target.value),
+                          onCompositionStart: handleCompositionStart,
+                          onCompositionEnd: handleCompositionEnd,
+                          onKeyDown: (event) => {
+                            compositionShortcutBlocked(event);
+                          },
                         })
                       : h('div', { className: 'pe-rich' }, ...renderRewriteBody(activeRewriteText)),
                     refineAvailable
@@ -12533,8 +16233,11 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                             'aria-label': t('refineLabel'),
                             disabled: rewriting || !policyAllowed,
                             onChange: (event) => setRefineDraft(event.target.value),
+                            onCompositionStart: handleCompositionStart,
+                            onCompositionEnd: handleCompositionEnd,
                             onKeyDown: (event) => {
-                              if (event.key === 'Enter' && !event.nativeEvent?.isComposing) {
+                              if (event.key === 'Enter') {
+                                if (compositionShortcutBlocked(event)) return;
                                 event.preventDefault();
                                 submitRefine();
                               }
@@ -12648,6 +16351,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                         type: 'button',
                         className: 'pe-btn-ghost',
                         key: 'fb-u',
+                        'data-pe-action': 'feedback-up',
                         onClick: () => {
                           sendFeedback('up');
                           setFbDone(true);
@@ -12661,17 +16365,127 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                         type: 'button',
                         className: 'pe-btn-ghost',
                         key: 'fb-d',
+                        'data-pe-action': 'feedback-down',
+                        'aria-expanded': fbDownOpen ? 'true' : 'false',
                         onClick: () => {
-                          sendFeedback('down');
-                          setFbDone(true);
+                          setFbDownOpen(true);
+                          setFbReasons([]);
+                          setFbShareOriginal(false);
                         },
                       },
                       t('fbDown'),
                     ),
+                    fbDownOpen
+                      ? h(
+                          'div',
+                          {
+                            className: 'pe-feedback-down-panel',
+                            key: 'fb-down-panel',
+                            role: 'group',
+                            'aria-label': t('fbReasonTitle'),
+                          },
+                          h(
+                            'span',
+                            { className: 'pe-feedback-reason-title', key: 'fb-reason-title' },
+                            t('fbReasonTitle'),
+                          ),
+                          h(
+                            'div',
+                            { className: 'pe-feedback-reasons', key: 'fb-reasons' },
+                            ...FEEDBACK_REASON_CODES.map((code) =>
+                              h(
+                                'label',
+                                { className: 'pe-feedback-reason', key: `fb-reason-${code}` },
+                                h('input', {
+                                  type: 'checkbox',
+                                  'data-pe-action': 'feedback-reason',
+                                  'data-pe-reason': code,
+                                  checked: fbReasons.indexOf(code) >= 0,
+                                  'aria-label': t(`fbReason_${code}`),
+                                  onChange: (event) => {
+                                    const checked = Boolean(event && event.target && event.target.checked);
+                                    setFbReasons((previous) => {
+                                      const next = checked
+                                        ? previous.concat([code])
+                                        : previous.filter((item) => item !== code);
+                                      return FEEDBACK_REASON_CODES.filter(
+                                        (candidate) => next.indexOf(candidate) >= 0,
+                                      );
+                                    });
+                                  },
+                                }),
+                                h('span', null, t(`fbReason_${code}`)),
+                              ),
+                            ),
+                          ),
+                          h(
+                            'label',
+                            { className: 'pe-feedback-share', key: 'fb-share' },
+                            h('input', {
+                              type: 'checkbox',
+                              'data-pe-action': 'feedback-share-original',
+                              checked: Boolean(fbShareOriginal && feedbackShareAvailable),
+                              disabled: !feedbackShareAvailable,
+                              'aria-label': t('fbShareLabel'),
+                              onChange: (event) => {
+                                if (!feedbackShareAvailable) {
+                                  setFbShareOriginal(false);
+                                  return;
+                                }
+                                setFbShareOriginal(Boolean(event && event.target && event.target.checked));
+                              },
+                            }),
+                            h('span', null, t('fbShareLabel')),
+                          ),
+                          h(
+                            'span',
+                            {
+                              className: 'pe-hint pe-feedback-share-hint',
+                              key: 'fb-share-hint',
+                              ...(feedbackShareAvailable ? {} : { 'data-pe-feedback-share-disabled': 'true' }),
+                            },
+                            feedbackShareAvailable ? t('fbShareHint') : t('fbShareUnavailable'),
+                          ),
+                          h(
+                            'div',
+                            { className: 'pe-feedback-actions', key: 'fb-actions' },
+                            h(
+                              'button',
+                              {
+                                type: 'button',
+                                className: 'pe-btn pe-btn-ghost pe-btn-sm',
+                                key: 'fb-submit',
+                                'data-pe-action': 'feedback-submit',
+                                disabled: fbSubmitting,
+                                onClick: submitDownFeedback,
+                              },
+                              t('fbSubmit'),
+                            ),
+                            h(
+                              'button',
+                              {
+                                type: 'button',
+                                className: 'pe-btn pe-btn-ghost pe-btn-sm',
+                                key: 'fb-cancel',
+                                'data-pe-action': 'feedback-cancel',
+                                onClick: cancelDownFeedback,
+                              },
+                              t('fbCancel'),
+                            ),
+                          ),
+                        )
+                      : null,
                   ],
             ),
           );
         }
+
+        const activeAdReview = tab === 'full' ? rewrite && rewrite.adReview : notice && notice.adReview;
+        if (activeAdReview) body.push(renderAdReviewCard(activeAdReview));
+        const activeListingFact = tab === 'full' ? rewrite && rewrite.listingFactCheck : notice && notice.listingFactCheck;
+        if (activeListingFact) body.push(renderListingFactCard(activeListingFact));
+        const activeBuyerReply = tab === 'full' ? rewrite && rewrite.buyerReplyBoundary : notice && notice.buyerReplyBoundary;
+        if (activeBuyerReply) body.push(renderBuyerReplyCard(activeBuyerReply));
 
         // 页脚状态机：一句状态说明 + ≤1 个实心 primary + 撤销
         const stageOnePending =
@@ -12691,9 +16505,9 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           !(stageTwoPending && !stageTwoDelivery.canAutoAdopt) &&
           ((stageOnePending && !stale) || (stageTwoPending && !rewriteStale));
         const applyAction = stageOnePending
-          ? () => applyText(notice.composedText, notice.id)
+          ? () => applyText(notice.composedText, notice.id, 'notice')
           : stageTwoPending
-            ? () => applyText(resolveRewriteText(), rewrite.id)
+            ? () => applyText(resolveRewriteText(), rewrite.id, 'rewrite')
             : null;
         const copyAction = stageOnePending
           ? () => copy(notice.composedText, t('copied'))
@@ -12816,7 +16630,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                       )
                     : null,
                   undo && viewState !== 'error'
-                    ? h('button', { type: 'button', className: 'pe-btn-ghost', onClick: revert }, t('undo'))
+                    ? h('button', { type: 'button', className: 'pe-btn-ghost', ref: undoButtonRef, onClick: revert }, t('undo'))
                     : null,
                 ),
               );
@@ -12903,6 +16717,183 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
             ),
           ];
         }
+        const writeGuardBaseline = writeGuard ? writeGuard.baseline : null;
+        const writeGuardShown = writeGuard ? writeGuard.shownSnapshot : null;
+        const writeGuardUnavailable = t('writeGuardUnavailable');
+        const writeCompareRow = (key, label, value, attr, wide) =>
+          h(
+            'div',
+            { className: `pe-write-compare-row${wide ? ' is-wide' : ''}`, key },
+            h('span', { className: 'pe-write-compare-label' }, label),
+            h('pre', { className: 'pe-write-compare-value', [attr]: 'true' }, value),
+          );
+        const writeGuardNode = writeGuard
+          ? h(
+              'div',
+              {
+                className: 'pe-writeguard',
+                key: 'write-guard',
+                role: 'group',
+                'aria-label': t('writeGuardTitle'),
+                'aria-busy': writeBusy ? 'true' : 'false',
+                'data-pe-write-guard': 'true',
+                'data-pe-write-guard-reason': writeGuard.reason,
+                onKeyDown: (event) => {
+                  if (event.key === 'Escape') {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    cancelWriteGuard();
+                  }
+                },
+              },
+              h(
+                'div',
+                { className: 'pe-writeguard-head' },
+                h('span', null, t('writeGuardTitle')),
+                h(
+                  'span',
+                  { className: 'pe-writeguard-reason', 'data-pe-write-guard-reason-label': 'true' },
+                  `${t('writeGuardReasonLabel')}：${writeGuardReasonLabel(writeGuard.reason)}`,
+                ),
+              ),
+              writeGuard.message
+                ? h(
+                    'div',
+                    {
+                      className: 'pe-writeguard-message',
+                      'data-pe-write-guard-message': 'true',
+                      role: 'alert',
+                      'aria-live': 'assertive',
+                    },
+                    writeGuard.message,
+                  )
+                : null,
+              h(
+                'div',
+                { className: 'pe-write-compare', 'data-pe-write-compare': 'true' },
+                writeCompareRow(
+                  'target',
+                  t('writeGuardTarget'),
+                  writeGuard.value,
+                  'data-pe-write-compare-target',
+                  true,
+                ),
+                writeCompareRow(
+                  'base-draft',
+                  t('writeGuardBaseDraft'),
+                  writeGuardBaseline && typeof writeGuardBaseline.baseDraftText === 'string'
+                    ? writeGuardBaseline.baseDraftText
+                    : writeGuardUnavailable,
+                  'data-pe-write-compare-base-draft',
+                  true,
+                ),
+                writeCompareRow(
+                  'current-draft',
+                  t('writeGuardCurrentDraft'),
+                  writeGuardShown && typeof writeGuardShown.draft === 'string'
+                    ? writeGuardShown.draft
+                    : writeGuardUnavailable,
+                  'data-pe-write-compare-current-draft',
+                  true,
+                ),
+                writeCompareRow(
+                  'base-selection',
+                  t('writeGuardBaseSelection'),
+                  formatWriteGuardSelection(
+                    writeGuardBaseline && writeGuardBaseline.baseSelection,
+                    writeGuardBaseline && writeGuardBaseline.selectionVerified,
+                  ),
+                  'data-pe-write-compare-base-selection',
+                  false,
+                ),
+                writeCompareRow(
+                  'current-selection',
+                  t('writeGuardCurrentSelection'),
+                  formatWriteGuardSelection(
+                    writeGuardShown && writeGuardShown.selection,
+                    writeGuardShown && writeGuardShown.selectionVerified,
+                  ),
+                  'data-pe-write-compare-current-selection',
+                  false,
+                ),
+                writeCompareRow(
+                  'base-version',
+                  t('writeGuardBaseVersion'),
+                  writeGuardBaseline && writeGuardBaseline.baseDraftVersionId
+                    ? writeGuardBaseline.baseDraftVersionId
+                    : writeGuardUnavailable,
+                  'data-pe-write-compare-base-version',
+                  false,
+                ),
+                writeCompareRow(
+                  'current-version',
+                  t('writeGuardCurrentVersion'),
+                  writeGuardShown && writeGuardShown.draftVersionId
+                    ? writeGuardShown.draftVersionId
+                    : writeGuardUnavailable,
+                  'data-pe-write-compare-current-version',
+                  false,
+                ),
+                writeCompareRow(
+                  'base-hash',
+                  t('writeGuardBaseHash'),
+                  writeGuardBaseline && writeGuardBaseline.baseDraftHash
+                    ? writeGuardBaseline.baseDraftHash
+                    : writeGuardUnavailable,
+                  'data-pe-write-compare-base-hash',
+                  false,
+                ),
+                writeCompareRow(
+                  'current-hash',
+                  t('writeGuardCurrentHash'),
+                  writeGuardShown && writeGuardShown.draftHash
+                    ? writeGuardShown.draftHash
+                    : writeGuardUnavailable,
+                  'data-pe-write-compare-current-hash',
+                  false,
+                ),
+              ),
+              h(
+                'div',
+                { className: 'pe-writeguard-acts' },
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'pe-btn pe-btn-ghost pe-btn-xs',
+                    ref: writeCancelRef,
+                    autoFocus: true,
+                    'data-pe-action': 'write-cancel',
+                    onClick: cancelWriteGuard,
+                  },
+                  t('writeGuardCancel'),
+                ),
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'pe-btn pe-btn-primary pe-btn-xs',
+                    ref: writeConfirmRef,
+                    'data-pe-action': 'write-confirm',
+                    disabled: writeBusy,
+                    onClick: confirmWriteGuard,
+                    onKeyDown: (event) => {
+                      if (event.key === 'Enter') {
+                        event.preventDefault();
+                        event.stopPropagation();
+                      } else if (event.key === 'Escape') {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        cancelWriteGuard();
+                      }
+                    },
+                  },
+                  t('writeGuardConfirm'),
+                ),
+              ),
+            )
+          : null;
+
         const guardbar =
           guardKind === ''
             ? null
@@ -12911,6 +16902,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
                 {
                   className: 'pe-guardbar',
                   role: 'alert',
+                  'aria-label': guardTitle,
                   'data-pe-guard': guardKind,
                   'aria-live': 'assertive',
                 },
@@ -12971,11 +16963,16 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           'div',
           {
             className: `pe-drawer${!narrow && width < 460 ? ' is-compact' : ''}${width < 380 ? ' is-narrow' : ''}`,
+            ref: drawerRef,
             role: 'complementary',
             'aria-labelledby': 'pe-drawer-title',
             'data-pe-state': viewState,
             'data-pe-tab': tab,
-            'data-pe-source': source,            onKeyDown: onDrawerKey,
+            'data-pe-source': source,
+            onKeyDown: onDrawerKey,
+            onCompositionStart: handleCompositionStart,
+            onCompositionEnd: handleCompositionEnd,
+            onFocus: handleDrawerFocus,
             onClick: (event) => {
               const target = event.target;
               if (!target || !target.classList || !target.classList.contains('pe-todo')) return;
@@ -13045,7 +17042,7 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
             menuOpen
               ? h(
                   'div',
-                  { className: 'pe-menu', role: 'menu', onClick: (event) => event.stopPropagation() },
+                  { className: 'pe-menu', role: 'menu', 'aria-label': t('more'), onClick: (event) => event.stopPropagation() },
                   h(
                     'button',
                     {
@@ -13164,13 +17161,14 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
           ),
           detailFoot,
           errorShelf,
+          writeGuardNode,
           guardbar,
           foot,
-          // 常驻 live region：结果/跳过原因变化时朗读，不打断当前操作
+          // 常驻 live region：只播报离散状态；流式 token、计时秒数、滚动不进入
           h(
             'div',
-            { className: 'pe-live', role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true' },
-            viewState === 'busy' ? t('generating') : footNote,
+            { className: 'pe-live', role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true', 'data-pe-live': 'true' },
+            liveMessage,
           ),
         );
 
@@ -13249,9 +17247,28 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         createRewriteOperationState,
         markOperationGenerationSent,
         clearClientRewriteVersions,
+        scenarioPreferenceKey,
+        parseScenarioPreference,
+        readProjectScenarioPreference,
+        writeProjectScenarioPreference,
+        clearProjectScenarioPreference,
         mergeClientCleanupReceipt,
         cleanupLayerLabel,
         normalizeRewritePayload,
+        normalizeClientKeyRequirements,
+        locateClientKeyQuoteRange,
+        clientKeyRequirementVerified,
+        clientKeyRequirementSourceKey,
+        normalizeClientTaskBook,
+        resolveClientTaskBookView,
+        clientTaskBookTextForView,
+        normalizeClientTaskBookView,
+        normalizeClientMeaningfulDiff,
+        resolveClientMeaningfulDiffView,
+        normalizeClientMeaningfulDiffView,
+        clientMeaningfulDiffClassKey,
+        clientMeaningfulDiffGuardSourceKey,
+        clientMeaningfulDiffCompareKey,
         resolveClientOutcome,
         normalizeClientModelSource,
         resolveModelSourceView,
@@ -13271,6 +17288,18 @@ from { transform: translateX(12px); opacity: .6 } to { transform: none; opacity:
         normalizeClientDelta,
         applyClientDeltaStaleness,
         deltaStatusView,
+        normalizeClientDraftVersionId,
+        normalizeClientInputSelection,
+        normalizeClientInputSnapshot,
+        selectClientInputDraft,
+        selectClientInputVersionToken,
+        selectClientInputSelectionToken,
+        parseClientInputSelectionToken,
+        sameClientInputSelection,
+        clientInputSnapshotsEqual,
+        compareClientInputToBaseline,
+        createClientInputBaseline,
+        buildClientUndoSnapshot,
       },
       apply(ctx) {
         ctx.effect(() => {

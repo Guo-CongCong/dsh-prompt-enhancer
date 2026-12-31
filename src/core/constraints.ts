@@ -5,6 +5,20 @@
  * 得到一段可直接组合进提示词的文本。它不扩写需求，也不产生待确认问题。
  */
 import { selectTier, type TaskDecision } from './classify.js';
+import { buildAdReview, collectAdReviewInput, renderAdReviewTemplate, type AdReviewTemplate } from './ad-review.js';
+import {
+  buildListingFactCheck,
+  renderListingFactCheckTemplate,
+  type ListingFactCheck,
+  type ListingFactCheckTemplate,
+} from './listing-fact-check.js';
+import {
+  buildBuyerReplyBoundary,
+  collectBuyerReplyInput,
+  renderBuyerReplyBoundaryTemplate,
+  type BuyerReplyBoundary,
+  type BuyerReplyBoundaryTemplate,
+} from './buyer-reply-boundary.js';
 import { preprocess, type HardRequirement, type LengthLimits } from './preprocess.js';
 import { renderConstraintOnly, renderMinimalConstraint } from './render.js';
 import type { TaskScene } from './rewrite.js';
@@ -98,7 +112,15 @@ function classifyBullet(text: string): ConstraintItem {
  * 生成第一段约束包；输入为空返回 null。
  * 即使原提示词很短，也返回一组通用边界，避免“点生成却什么都没有”。
  */
-export function buildConstraintPack(rawText: string, config: ResolvedConfig): ConstraintPack | null {
+export function buildConstraintPack(
+  rawText: string,
+  config: ResolvedConfig,
+  opts?: {
+    template?: AdReviewTemplate | ListingFactCheckTemplate | BuyerReplyBoundaryTemplate | null;
+    listingFactCheck?: ListingFactCheck | null;
+    buyerReplyBoundary?: BuyerReplyBoundary | null;
+  },
+): ConstraintPack | null {
   const sourceText = rawText.trim();
   if (sourceText.length === 0) return null;
 
@@ -310,19 +332,45 @@ export function buildConstraintPack(rawText: string, config: ResolvedConfig): Co
   const header = language === 'en'
     ? `Prompt enhancer: ${items.length} boundaries and constraints added`
     : `提示词增强：追加 ${items.length} 条边界与约束`;
-  const noticeText = [
+
+  // E5a（E06）：只有显式 template:'ad_review' 才追加模板段；未启用时保持输出字节不变。
+  // E5c（E08）：只有显式 template:'buyer_reply_boundary' 才追加买家回复边界模板段；未启用/其他路径字节不变。
+  const buyerReplyBoundarySection =
+    opts && opts.template === 'buyer_reply_boundary'
+      ? renderBuyerReplyBoundaryTemplate(
+          opts.buyerReplyBoundary ??
+            buildBuyerReplyBoundary(collectBuyerReplyInput({ text: rawText })),
+          language,
+        )
+      : '';
+  const adReviewSection =
+    opts && opts.template === 'ad_review'
+      ? renderAdReviewTemplate(buildAdReview(collectAdReviewInput({ text: rawText })), language)
+      : '';
+  // E5b（E07）：只有显式 template:'listing_fact_check' 才追加 Listing 事实核对模板段；未启用/ad_review 路径字节不变。
+  const listingFactCheckSection =
+    opts && opts.template === 'listing_fact_check'
+      ? renderListingFactCheckTemplate(
+          opts.listingFactCheck ?? buildListingFactCheck(collectAdReviewInput({ text: rawText })),
+          language,
+        )
+      : '';
+  const templateSection = adReviewSection || listingFactCheckSection || buyerReplyBoundarySection;
+  const finalConstraintText = templateSection ? `${constraintText}\n\n${templateSection}` : constraintText;
+  const baseNoticeText = [
     header,
     ...items.map((item) => `- ${labelFor(item.kind, language)}：${item.text}`),
   ].join('\n');
+  const finalNoticeText = templateSection ? `${baseNoticeText}\n\n${templateSection}` : baseNoticeText;
 
   const originalLabel = language === 'en' ? '[Original task]' : '【原任务】';
-  const composedText = `${constraintText}\n\n${originalLabel}\n${sourceText}`;
+  const composedText = `${finalConstraintText}\n\n${originalLabel}\n${sourceText}`;
 
   return {
     sourceText,
-    constraintText,
+    constraintText: finalConstraintText,
     composedText,
-    noticeText,
+    noticeText: finalNoticeText,
     items,
     requirements: pre.requirements,
     lengthLimits: pre.lengthLimits,

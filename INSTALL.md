@@ -1,4 +1,4 @@
-# 安装说明（dsh-prompt-enhancer 0.55.0）
+# 安装说明（dsh-prompt-enhancer 0.56.0）
 
 本文与 `README.md` 的「三步安装」段一致；细节以此文为准，两处命令如无同步修改即视为 bug。
 
@@ -14,11 +14,11 @@
 
 ## 1. 安装
 
-从 [Releases](https://github.com/Guo-CongCong/dsh-prompt-enhancer/releases) 下载 `dsh-prompt-enhancer-0.55.0.tgz`，解包后运行安装脚本（脚本随包分发在 `scripts/`）：
+从 [Releases](https://github.com/Guo-CongCong/dsh-prompt-enhancer/releases) 下载 `dsh-prompt-enhancer-0.56.0.tgz`，解包后运行安装脚本（脚本随包分发在 `scripts/`）：
 
 ```bash
-tar -xzf dsh-prompt-enhancer-0.55.0.tgz
-node package/scripts/install-desktop.mjs dsh-prompt-enhancer-0.55.0.tgz
+tar -xzf dsh-prompt-enhancer-0.56.0.tgz
+node package/scripts/install-desktop.mjs dsh-prompt-enhancer-0.56.0.tgz
 ```
 
 脚本做三件事：
@@ -44,7 +44,7 @@ node package/scripts/install-desktop.mjs dsh-prompt-enhancer-0.55.0.tgz
   curl http://127.0.0.1:<port>/prompt-enhancer/state
   ```
 
-  期望 `buildVersion` 为 `0.55.0+<构建 sha>`；`provider` 在未配 BYOK 时为本地模板，配置后为 `profile`。
+  期望 `buildVersion` 为 `0.56.0+<构建 sha>`；`provider` 在未配 BYOK 时为本地模板，配置后为 `profile`。
 - 再核一次安装态：
 
   ```bash
@@ -52,7 +52,7 @@ node package/scripts/install-desktop.mjs dsh-prompt-enhancer-0.55.0.tgz
   cat ~/.dsh/profiles/desktop/node_modules/dsh-prompt-enhancer/package.json
   ```
 
-  版本应为 `0.55.0`，`build-info.json` 的 `version`/`buildVersion`/`gitSha`/`dirty` 应与 Release 说明一致。
+  版本应为 `0.56.0`，`build-info.json` 的 `version`/`buildVersion`/`gitSha`/`dirty` 应与 Release 说明一致。
 
 ## 4. BYOK（可选）
 
@@ -98,4 +98,12 @@ npm pack
 
 - **D01–D10 质量与契约**：统一响应/质量/保存 `outcome` 五段结构；细分内容失败并落实再次修改；维护多轮约束台账与冲突确认；防止迟到结果覆盖新稿；流式能力查询与操作编号；取消与半成品草稿；统一截止时间；失败分类与限次重试；`modelSource` 标注请求/实际模型、来源、回退原因与耗时。
 - **旧记录与降级显示**：`local-template`/`none` 实际模型为空串；旧记录不合成 `modelSource`，界面显示“未验证”；结果卡、历史卡与状态页透传统一口径。
-- **验证边界**：离线测试 704/704，0 真实模型调用、0 真实外连、0 真实等待；`engines.dsh` 保持 `>=0.2.0 <0.3.0` 不放宽。
+- **验证边界**：阶段 D 收官时离线测试 704/704；阶段 E 后总计 895/895，0 真实模型调用、0 真实外连、0 真实等待；`engines.dsh` 保持 `>=0.2.0 <0.3.0` 不放宽。
+
+## 10. 阶段 E 最新能力与兼容说明
+
+- **E01–E03 关键要求、任务书与差异**：成功改写响应附 `keyRequirements`（目标/硬要求/待确认项/新增建议，逐项引文校验）与 `taskBook`（短/全视图，显式结构信号默认短版，`full.text` 与最终文本一致，切换不请求）；`meaningfulDiff` 覆盖金额/否定/日期/对象/单位五类语义差异与句子级变更，`refine` 以 refineBase 比较；错误/敏感早退不携带不落盘，旧记录不补造。
+- **E04–E05 写回保护与可访问性**：写回前校验草稿/版本/选区/哈希并二次确认，比较层确认后写回，撤销拒绝覆盖手改，无自动 send/submit；焦点记录/恢复与圈定（不拦 Tab）、IME composition/229 期间不误提交、320–520px 窄视口可读可滚动、`pe-live` 状态播报。
+- **E06–E08 三个试点模板（默认关闭、主动选择、三选一互斥）**：`ad_review` 广告复盘七要素/数据缺口/数值校验；`listing_fact_check` 三态事实/单位绑定/卖点追溯/候选阻断；`buyer_reply_boundary` 六类字段与缺口、允许方案仅可讨论未执行、禁承诺/编造事实/词数语言阻断、模板不含触发短语与示例值；非法模板返回 400。
+- **E09 场景偏好与纠错反馈**：`pe.scenarioPrefs.<projectId>` 项目隔离、无项目标识 fail-closed、trace/persistence 不读写；feedback 默认仅原因枚举、不保存自由文本/原文，仅严格 `shareOriginal:true` 才逐字保存 `sharedOriginal`（≤20000 UTF-16 单元、不截断），旧反馈兼容并随清理层处置。
+- **验证边界**：离线测试 895/895（旧 704 + 新增 191），0 真实模型调用、0 真实外连、0 真实等待；`engines.dsh` 保持 `>=0.2.0 <0.3.0` 不放宽；确定性规则模板不等于通用语义推理/事实核查，E05 未做真实屏幕阅读器人工走查，项目偏好仅本机存储不跨设备同步。

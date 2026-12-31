@@ -22,6 +22,33 @@ import { detectSpecForm, schemaForScene, specFormLabel, specFormRule } from './s
 import { explicitSectionList, specHeadingTitles } from './outline.js';
 import { sliceGraphemes } from './text.js';
 import { extractRequirementContext, formatLengthLimit, type LengthLimit } from './preprocess.js';
+import {
+  buildAdReview,
+  collectAdReviewInput,
+  renderAdReviewTemplate,
+  type AdReview,
+  type AdReviewTemplate,
+} from './ad-review.js';
+import {
+  buildListingFactCheck,
+  renderListingFactCheckTemplate,
+  type ListingFactCheck,
+  type ListingFactCheckTemplate,
+} from './listing-fact-check.js';
+import {
+  buildBuyerReplyBoundary,
+  collectBuyerReplyInput,
+  renderBuyerReplyBoundaryTemplate,
+  type BuyerReplyBoundary,
+  type BuyerReplyBoundaryTemplate,
+} from './buyer-reply-boundary.js';
+
+export interface AdReviewPromptOptions {
+  template?: AdReviewTemplate | ListingFactCheckTemplate | BuyerReplyBoundaryTemplate | null;
+  adReview?: AdReview | null;
+  listingFactCheck?: ListingFactCheck | null;
+  buyerReplyBoundary?: BuyerReplyBoundary | null;
+}
 
 export { formatLengthLimit, parseLengthLimits } from './preprocess.js';
 export type { LengthLimit, LengthLimits, LengthUnit } from './preprocess.js';
@@ -1185,7 +1212,82 @@ export function buildRewriteMessages(
   constraintText = '',
   scene?: TaskScene,
   decision?: TaskDecision,
+  adReviewOptions?:
+    | AdReviewTemplate
+    | ListingFactCheckTemplate
+    | BuyerReplyBoundaryTemplate
+    | AdReview
+    | ListingFactCheck
+    | BuyerReplyBoundary
+    | AdReviewPromptOptions
+    | null,
 ): { system: string; user: string } {
+  let adReviewForPrompt: AdReview | null = null;
+  let listingFactForPrompt: ListingFactCheck | null = null;
+  let buyerReplyForPrompt: BuyerReplyBoundary | null = null;
+  if (adReviewOptions === 'ad_review') {
+    adReviewForPrompt = buildAdReview(
+      collectAdReviewInput({ sourceText, constraintText, baseText: rawText, text: rawText }),
+    );
+  } else if (adReviewOptions === 'listing_fact_check') {
+    listingFactForPrompt = buildListingFactCheck(
+      collectAdReviewInput({ sourceText, constraintText, baseText: rawText, text: rawText }),
+    );
+  } else if (adReviewOptions === 'buyer_reply_boundary') {
+    buyerReplyForPrompt = buildBuyerReplyBoundary(
+      collectBuyerReplyInput({ sourceText, constraintText, baseText: rawText, text: rawText }),
+    );
+  } else if (adReviewOptions && typeof adReviewOptions === 'object') {
+    if ('schemaVersion' in adReviewOptions && 'fields' in adReviewOptions) {
+      adReviewForPrompt = adReviewOptions as AdReview;
+    } else if (
+      'schemaVersion' in adReviewOptions &&
+      'confirmed' in adReviewOptions &&
+      'forbiddenExpressions' in adReviewOptions
+    ) {
+      listingFactForPrompt = adReviewOptions as ListingFactCheck;
+    } else if (
+      'schemaVersion' in adReviewOptions &&
+      'allowedOptions' in adReviewOptions &&
+      'forbiddenPromises' in adReviewOptions
+    ) {
+      buyerReplyForPrompt = adReviewOptions as BuyerReplyBoundary;
+    } else {
+      const promptOptions = adReviewOptions as AdReviewPromptOptions;
+      adReviewForPrompt =
+        promptOptions.adReview ??
+        (promptOptions.template === 'ad_review'
+          ? buildAdReview(collectAdReviewInput({ sourceText, constraintText, baseText: rawText, text: rawText }))
+          : null);
+      listingFactForPrompt =
+        promptOptions.listingFactCheck ??
+        (promptOptions.template === 'listing_fact_check'
+          ? buildListingFactCheck(
+              collectAdReviewInput({ sourceText, constraintText, baseText: rawText, text: rawText }),
+            )
+          : null);
+      buyerReplyForPrompt =
+        promptOptions.buyerReplyBoundary ??
+        (promptOptions.template === 'buyer_reply_boundary'
+          ? buildBuyerReplyBoundary(
+              collectBuyerReplyInput({ sourceText, constraintText, baseText: rawText, text: rawText }),
+            )
+          : null);
+    }
+  }
+  const adReviewBlock =
+    adReviewForPrompt && adReviewForPrompt.template === 'ad_review'
+      ? `\n\n${renderAdReviewTemplate(adReviewForPrompt, language)}`
+      : '';
+  const listingFactBlock =
+    listingFactForPrompt && listingFactForPrompt.template === 'listing_fact_check'
+      ? `\n\n${renderListingFactCheckTemplate(listingFactForPrompt, language)}`
+      : '';
+  const buyerReplyBlock =
+    buyerReplyForPrompt && buyerReplyForPrompt.template === 'buyer_reply_boundary'
+      ? `\n\n${renderBuyerReplyBoundaryTemplate(buyerReplyForPrompt, language)}`
+      : '';
+  const templateBlock = adReviewBlock || listingFactBlock || buyerReplyBlock;
   const resolvedScene = decision ? decision.scene : scene;
   const refine = stage === 'refine';
   const expand = stage === 'expand';
@@ -1227,7 +1329,7 @@ export function buildRewriteMessages(
     : '';
   if (resolvedScene === undefined) {
     if (language === 'en') {
-      return {
+      const legacyEnglishResult = {
         system: [
           refine
             ? 'You rewrite an existing spec according to an additional requirement.'
@@ -1264,8 +1366,10 @@ export function buildRewriteMessages(
         ].join('\n'),
         user,
       };
+      if (templateBlock) legacyEnglishResult.system = `${legacyEnglishResult.system}${templateBlock}`;
+      return legacyEnglishResult;
     }
-    return {
+    const legacyChineseResult = {
       system: [
         refine
           ? '你在现有规格的基础上，按补充要求重写一版完整规格。'
@@ -1302,6 +1406,8 @@ export function buildRewriteMessages(
       ].join('\n'),
       user,
     };
+    if (templateBlock) legacyChineseResult.system = `${legacyChineseResult.system}${templateBlock}`;
+    return legacyChineseResult;
   }
 
   const schema = schemaForScene(resolvedScene, language);
@@ -1340,7 +1446,7 @@ export function buildRewriteMessages(
       : `2g. 篇幅硬约束：邮件≤${emailMaxChars}，周报≤600，生活话术≤200，口播≤220，默认≤600；不得低于 200（生活 150，口播 180）。`
     : '';
   if (language === 'en') {
-    return {
+    const englishResult = {
       system: appendRules([
         refine
           ? 'You rewrite an existing spec according to an additional requirement.'
@@ -1407,8 +1513,10 @@ export function buildRewriteMessages(
       ].join('\n'), addRule, deleteRule, templateRule, templateStructure, formCapRule, refinePreserveRule),
       user,
     };
+    if (templateBlock) englishResult.system = `${englishResult.system}${templateBlock}`;
+    return englishResult;
   }
-  return {
+  const chineseResult = {
     system: appendRules([
       refine
         ? '你在现有规格的基础上，按补充要求重写一版完整规格。'
@@ -1477,6 +1585,8 @@ export function buildRewriteMessages(
     ].join('\n'), addRule, deleteRule, templateRule, templateStructure, formCapRule, refinePreserveRule),
     user,
   };
+  if (templateBlock) chineseResult.system = `${chineseResult.system}${templateBlock}`;
+  return chineseResult;
 }
 
 /* -------------------------------------------------------------------------- */

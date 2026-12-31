@@ -21,6 +21,29 @@
  * - 云端固定关闭：预览要快且免费，深度增强留给显式操作（0.6 之后）。
  */
 import { diffLines, foldDiff } from '../core/diff.js';
+import {
+  buildAdReview,
+  collectAdReviewInput,
+  parseAdReviewTemplate,
+  withCandidateNumericGuard,
+  type AdReview,
+  type AdReviewTemplate,
+} from '../core/ad-review.js';
+import {
+  buildListingFactCheck,
+  parseListingFactTemplate,
+  withListingFactCandidateCheck,
+  type ListingFactCheck,
+  type ListingFactCheckTemplate,
+} from '../core/listing-fact-check.js';
+import {
+  buildBuyerReplyBoundary,
+  collectBuyerReplyInput,
+  parseBuyerReplyTemplate,
+  withBuyerReplyCandidateCheck,
+  type BuyerReplyBoundary,
+  type BuyerReplyBoundaryTemplate,
+} from '../core/buyer-reply-boundary.js';
 import { buildFingerprint } from '../core/build-info.js';
 import { selectTier, type ClassifyResult, type TaskDecision } from '../core/classify.js';
 import {
@@ -30,6 +53,9 @@ import {
   type ConstraintLedgerProcessSuccess,
 } from '../core/constraints.js';
 import { createEnhancerEngine } from '../core/engine.js';
+import { buildKeyRequirements } from '../core/key-requirements.js';
+import { buildTaskBook } from '../core/task-book.js';
+import { buildMeaningfulDiff } from '../core/meaningful-diff.js';
 import { planConstraintNoticeDetailed } from '../core/notice.js';
 import { preprocess } from '../core/preprocess.js';
 import {
@@ -123,6 +149,7 @@ import {
   projectIdForCwd,
   sanitizeDiagnosticText,
 } from '../core/retention.js';
+import { sanitizeFeedbackReasons, sanitizeFeedbackShare } from '../core/scenario-preferences.js';
 import {
   buildCleanupPreview,
   CLEANUP_SCOPE,
@@ -306,6 +333,35 @@ interface PreviewBody {
   modelPool?: unknown;
   fallbackModel?: unknown;
   profileId?: unknown;
+  /** E5a/E5b/E5c：可选试点模板（三选一互斥） */
+  template?: unknown;
+}
+
+const INVALID_TEMPLATE_BODY = {
+  ok: false,
+  code: 'invalid_template',
+  error: 'invalid_template',
+  field: 'template',
+} as const;
+
+type TemplateSelection = AdReviewTemplate | ListingFactCheckTemplate | BuyerReplyBoundaryTemplate;
+
+/** A-92：三值解析放在 preview-route；各模板走各自解析，其他非空值一律非法。 */
+function parseRequestedTemplate(value: unknown): { ok: true; template?: TemplateSelection } | { ok: false } {
+  if (value === undefined || value === null) return { ok: true };
+  if (value === 'ad_review') return parseAdReviewTemplate(value);
+  if (value === 'listing_fact_check') return parseListingFactTemplate(value);
+  if (value === 'buyer_reply_boundary') return parseBuyerReplyTemplate(value);
+  return parseListingFactTemplate(value);
+}
+
+function templateFieldOfBody(value: unknown): { ok: true; template?: TemplateSelection } | { ok: false } {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return { ok: true };
+  return parseRequestedTemplate((value as { template?: unknown }).template);
+}
+
+function jsonInvalidTemplate(res: RouteResponseLike): void {
+  json(res, 400, INVALID_TEMPLATE_BODY);
 }
 
 function json(res: RouteResponseLike, status: number, value: unknown): void {
@@ -828,8 +884,16 @@ function clearHistorySession(sessionId: string, _projectId?: string): number {
   return removed;
 }
 
-/** 反馈只记结构化枚举，不记原文；落盘便于用 jq 聚合 */
-function appendFeedback(entry: { verdict: string; id?: string; intent?: string; tier?: string; noop?: boolean }): void {
+/** 反馈默认只记结构化枚举，不记原文；仅用户显式分享原文时附 sharedOriginal（E6a/A-94） */
+function appendFeedback(entry: {
+  verdict: string;
+  id?: string;
+  intent?: string;
+  tier?: string;
+  noop?: boolean;
+  reasons?: string[];
+  sharedOriginal?: string;
+}): void {
   try {
     mkdirSync(stateDir(), { recursive: true });
     appendFileSync(
@@ -1933,6 +1997,16 @@ interface PreparedRewrite {
   refinePlan?: RefinePlan;
   /** D03：当前稿原文（change 判定与 model 复验基准，不被本地格式改写） */
   refineBaseText?: string;
+  /** E5a（E06）：显式 template:'ad_review' 时的本次请求抽取与数值白名单基准 */
+  template?: TemplateSelection;
+  adReview?: AdReview;
+  adReviewInput?: string;
+  /** E5b（E07）：显式 template:'listing_fact_check' 时的本次请求抽取与候选校验基准 */
+  listingFactCheck?: ListingFactCheck;
+  listingFactCheckInput?: string;
+  /** E5c（E08）：显式 template:'buyer_reply_boundary' 时的本次请求抽取与候选校验基准 */
+  buyerReplyBoundary?: BuyerReplyBoundary;
+  buyerReplyBoundaryInput?: string;
 }
 
 function prepareRewrite(body: PreviewBody, config: ResolvedConfig): PreparedRewrite {
@@ -1965,7 +2039,48 @@ function prepareRewrite(body: PreviewBody, config: ResolvedConfig): PreparedRewr
   });
   const decision = classification.decision;
   const scene = decision.scene;
-  const messages = buildRewriteMessages(text, classification.language, stage, sourceText, constraintText, scene, decision);
+  const templateCheck = parseRequestedTemplate(body.template);
+  const template = templateCheck.ok ? templateCheck.template : undefined;
+  const requestFields = {
+    sourceText: body.sourceText,
+    constraintText: body.constraintText,
+    baseText: body.baseText,
+    text: body.text,
+  };
+  const collected =
+    template === 'ad_review' || template === 'listing_fact_check'
+      ? collectAdReviewInput(requestFields)
+      : undefined;
+  const adReview =
+    template === 'ad_review' && collected && collected.combined.length > 0
+      ? buildAdReview(collected)
+      : undefined;
+  const listingFactCheck =
+    template === 'listing_fact_check' && collected && collected.combined.length > 0
+      ? buildListingFactCheck(requestFields)
+      : undefined;
+  const buyerCollected =
+    template === 'buyer_reply_boundary' ? collectBuyerReplyInput(requestFields) : undefined;
+  const buyerReplyBoundary =
+    template === 'buyer_reply_boundary' && buyerCollected && buyerCollected.combined.length > 0
+      ? buildBuyerReplyBoundary(requestFields)
+      : undefined;
+  const messages = buildRewriteMessages(
+    text,
+    classification.language,
+    stage,
+    sourceText,
+    constraintText,
+    scene,
+    decision,
+    adReview
+      ? { template, adReview }
+      : listingFactCheck
+        ? { template: 'listing_fact_check', listingFactCheck }
+        : buyerReplyBoundary
+          ? { template: 'buyer_reply_boundary', buyerReplyBoundary }
+          : undefined,
+  );
   // cloud.model 的默认值是占位符 'default'，不能当真实模型名发给接口
   const raw = config.values.cloudModel || '';
   const preferred = config.values.cloudRewriteModel || '';
@@ -1983,6 +2098,23 @@ function prepareRewrite(body: PreviewBody, config: ResolvedConfig): PreparedRewr
     messages,
     model,
     ...(refinePlan ? { refinePlan, refineBaseText: rawConstraintText } : {}),
+    ...(adReview && collected
+      ? { template: 'ad_review' as const, adReview, adReviewInput: collected.combined }
+      : {}),
+    ...(listingFactCheck && collected
+      ? {
+          template: 'listing_fact_check' as const,
+          listingFactCheck,
+          listingFactCheckInput: collected.combined,
+        }
+      : {}),
+    ...(buyerReplyBoundary && buyerCollected
+      ? {
+          template: 'buyer_reply_boundary' as const,
+          buyerReplyBoundary,
+          buyerReplyBoundaryInput: buyerCollected.combined,
+        }
+      : {}),
   };
 }
 
@@ -3447,6 +3579,41 @@ function finalizeRewrite(args: {
         )
       : null;
   const finalText = hardened?.text ?? finalOutcome.text;
+  // E5a（E06）：ad_review 最终候选必须先通过金额/百分比/阈值支持性校验；失败直接阻断，不落盘、不返回可接受改写。
+  let finalAdReview = prepared.adReview;
+  if (finalAdReview && prepared.adReviewInput !== undefined && finalOutcome.provider !== 'none') {
+    const guarded = withCandidateNumericGuard(finalAdReview, finalText, prepared.adReviewInput);
+    if (!guarded.numericGuard.passed) {
+      throw new Error('ad_review_numeric_unsupported');
+    }
+    finalAdReview = guarded;
+  }
+  // E5b（E07）：listing_fact_check 最终候选必须通过三态/追溯/属性单位/禁用表达校验；失败直接阻断，不落盘、不返回违规候选。
+  let finalListingFactCheck = prepared.listingFactCheck;
+  if (finalListingFactCheck && prepared.listingFactCheckInput !== undefined) {
+    const checked = withListingFactCandidateCheck(
+      finalListingFactCheck,
+      finalText,
+      prepared.listingFactCheckInput,
+    );
+    if (!checked.candidateCheck.passed) {
+      throw new Error('listing_fact_unsupported');
+    }
+    finalListingFactCheck = checked;
+  }
+  // E5c（E08）：buyer_reply_boundary 最终候选必须通过可讨论/禁承诺/事实/词数/语言校验；失败直接阻断，不落盘、不返回违规候选。
+  let finalBuyerReplyBoundary = prepared.buyerReplyBoundary;
+  if (finalBuyerReplyBoundary && prepared.buyerReplyBoundaryInput !== undefined) {
+    const checked = withBuyerReplyCandidateCheck(
+      finalBuyerReplyBoundary,
+      finalText,
+      prepared.buyerReplyBoundaryInput,
+    );
+    if (!checked.candidateCheck.passed) {
+      throw new Error('buyer_reply_unsupported');
+    }
+    finalBuyerReplyBoundary = checked;
+  }
   // B10：最终交付出口统一逐项比对约束；裁剪/流合并/回退/编辑后都在这里重算
   const deliveryCheckRaw =
     hardened?.deliveryCheck ??
@@ -3766,8 +3933,45 @@ function finalizeRewrite(args: {
   }
 
   if (isClientCancelled(signal)) throw new CancelledError();
+  const ok = finalOutcome.provider !== 'none' && underMinFailure === undefined;
+  // E01：仅在成功 finalize 出口构建关键要求；/rewrite 与 /rewrite/stream done 共用同一结果，不写入 results。
+  const keyRequirements = ok
+    ? buildKeyRequirements({
+        sourceText: prepared.sourceText,
+        constraintText: prepared.constraintText,
+        decision: prepared.decision,
+        questionBundle,
+      })
+    : undefined;
+  // E02/E03：仅成功 finalize 出口附加任务书与语义差异；与 keyRequirements 同源返回给 /rewrite 与 /rewrite/stream done。
+  const taskBook = ok
+    ? buildTaskBook({
+        keyRequirements,
+        decision: prepared.decision,
+        sourceText: prepared.sourceText,
+        finalText,
+      })
+    : undefined;
+  const meaningfulDiff = ok
+    ? buildMeaningfulDiff({
+        sourceText: prepared.sourceText,
+        changeOriginal,
+        finalText,
+        compareBase: prepared.stage === 'refine' ? 'refineBase' : 'source',
+        keyRequirements,
+        deliveryCheck,
+        contentIssues,
+        delta: refineDelta,
+      })
+    : undefined;
   return {
-    ok: finalOutcome.provider !== 'none' && underMinFailure === undefined,
+    ok,
+    ...(ok && finalAdReview ? { adReview: finalAdReview } : {}),
+    ...(ok && finalListingFactCheck ? { listingFactCheck: finalListingFactCheck } : {}),
+    ...(ok && finalBuyerReplyBoundary ? { buyerReplyBoundary: finalBuyerReplyBoundary } : {}),
+    ...(keyRequirements ? { keyRequirements } : {}),
+    ...(taskBook ? { taskBook } : {}),
+    ...(meaningfulDiff ? { meaningfulDiff } : {}),
     id: resultId,
     persisted,
     ...(persistSkipped ? { persistSkipped } : {}),
@@ -3876,6 +4080,13 @@ function withUnderMinRetryConstraint(prepared: PreparedRewrite, minChars: number
       constraintText,
       prepared.scene,
       prepared.decision,
+      prepared.adReview
+        ? { template: 'ad_review', adReview: prepared.adReview }
+        : prepared.listingFactCheck
+          ? { template: 'listing_fact_check', listingFactCheck: prepared.listingFactCheck }
+          : prepared.buyerReplyBoundary
+            ? { template: 'buyer_reply_boundary', buyerReplyBoundary: prepared.buyerReplyBoundary }
+            : undefined,
     ),
   };
 }
@@ -4907,6 +5118,11 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
         const requestCleanupEpoch = getCleanupEpoch();
         try {
           const rawBody = await readJsonBody(req);
+          const templateCheck = templateFieldOfBody(rawBody);
+          if (!templateCheck.ok) {
+            jsonInvalidTemplate(res);
+            return;
+          }
           const bodyGuard = validatePreviewBody(rawBody, config);
           if (!bodyGuard.ok) {
             denyInput(res, 'preview', bodyGuard);
@@ -4922,6 +5138,18 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
             view === 'full'
               ? await buildFullView(text, tier, config, routeClock, routeSchedule, deps.returnReserveMs)
               : buildNoticeView(text, tier, config);
+          const adReview =
+            templateCheck.template === 'ad_review'
+              ? buildAdReview(collectAdReviewInput({ text }))
+              : undefined;
+          const listingFactCheck =
+            templateCheck.template === 'listing_fact_check'
+              ? buildListingFactCheck({ text })
+              : undefined;
+          const buyerReplyBoundary =
+            templateCheck.template === 'buyer_reply_boundary'
+              ? buildBuyerReplyBoundary({ text })
+              : undefined;
           const id = `pv-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
           // C07/C09：无痕或关闭持久化时不写入进程内预览历史
           const traced = sessionId !== undefined && traceRegistry.isTraced(sessionId);
@@ -4949,6 +5177,9 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
             version: buildFingerprint().version,
             mode: config.values.interactionMode,
             view,
+            ...(adReview ? { adReview } : {}),
+            ...(listingFactCheck ? { listingFactCheck } : {}),
+            ...(buyerReplyBoundary ? { buyerReplyBoundary } : {}),
             ...payload,
             ...(traced ? { trace: true } : {}),
             ...(cleanupStale
@@ -4985,6 +5216,11 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
         const requestCleanupEpoch = getCleanupEpoch();
         try {
           const rawBody = await readJsonBody(req);
+          const templateCheck = templateFieldOfBody(rawBody);
+          if (!templateCheck.ok) {
+            jsonInvalidTemplate(res);
+            return;
+          }
           const bodyGuard = validateConstraintsBody(rawBody, config);
           if (!bodyGuard.ok) {
             denyInput(res, 'constraints', bodyGuard);
@@ -4994,7 +5230,25 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
           const text = body.text as string;
           const sessionId =
             typeof body.sessionId === 'string' && body.sessionId.trim().length > 0 ? body.sessionId.trim() : undefined;
-          const pack = buildConstraintPack(text, config);
+          const listingFactCheck =
+            templateCheck.template === 'listing_fact_check'
+              ? buildListingFactCheck({ text })
+              : undefined;
+          const buyerReplyBoundary =
+            templateCheck.template === 'buyer_reply_boundary'
+              ? buildBuyerReplyBoundary({ text })
+              : undefined;
+          const pack = buildConstraintPack(
+            text,
+            config,
+            templateCheck.template === 'ad_review'
+              ? { template: 'ad_review' }
+              : templateCheck.template === 'listing_fact_check'
+                ? { template: 'listing_fact_check', listingFactCheck }
+                : templateCheck.template === 'buyer_reply_boundary'
+                  ? { template: 'buyer_reply_boundary', buyerReplyBoundary }
+                  : undefined,
+          );
           if (pack === null) {
             json(res, 200, { ok: false, error: 'empty_text' });
             return;
@@ -5005,6 +5259,14 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
             denyInput(res, 'constraints', packGuard);
             return;
           }
+          const adReview =
+            templateCheck.template === 'ad_review'
+              ? buildAdReview(collectAdReviewInput({ text }))
+              : undefined;
+          const listingFactCheckForResponse =
+            templateCheck.template === 'listing_fact_check' ? listingFactCheck : undefined;
+          const buyerReplyBoundaryForResponse =
+            templateCheck.template === 'buyer_reply_boundary' ? buyerReplyBoundary : undefined;
           const id = `pc-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
           const at = new Date().toISOString();
           const projectId = resolveProjectId();
@@ -5089,6 +5351,9 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
           }
           json(res, 200, {
             ok: true,
+            ...(adReview ? { adReview } : {}),
+            ...(listingFactCheckForResponse ? { listingFactCheck: listingFactCheckForResponse } : {}),
+            ...(buyerReplyBoundaryForResponse ? { buyerReplyBoundary: buyerReplyBoundaryForResponse } : {}),
             id,
             version: fingerprintVersion,
             schemaVersion: 2,
@@ -5306,7 +5571,11 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
         }
         const requestCleanupEpoch = getCleanupEpoch();
         try {
-          const body = await readJsonBody(req);
+          const body = (await readJsonBody(req)) as PreviewBody & {
+            reasons?: unknown;
+            shareOriginal?: unknown;
+            sharedText?: unknown;
+          };
           const verdict = body.verdict === 'up' || body.verdict === 'down' ? body.verdict : null;
           if (verdict === null) {
             json(res, 200, { ok: false, error: 'invalid_verdict' });
@@ -5314,6 +5583,9 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
           }
           const sessionId = typeof body.sessionId === 'string' ? body.sessionId.trim() : '';
           const cleanupStale = !isCleanupEpochCurrent(requestCleanupEpoch);
+          // E6a/A-94：原因仅保留固定枚举 code；原文仅在严格 shareOriginal===true 且非空 ≤20000 字符时保留逐字副本
+          const reasons = sanitizeFeedbackReasons(body.reasons);
+          const shared = sanitizeFeedbackShare(body.shareOriginal, body.sharedText);
           // C07：无痕或关闭持久化时不追加 feedback.jsonl；C08：清理代际失配跳过
           const persisted =
             config.values.persistenceEnabled !== false &&
@@ -5326,6 +5598,8 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
               intent: typeof body.intent === 'string' ? body.intent : undefined,
               tier: typeof body.tier === 'string' ? body.tier : undefined,
               noop: body.noop === true,
+              ...(reasons.length > 0 ? { reasons } : {}),
+              ...(shared ? { sharedOriginal: shared.sharedOriginal } : {}),
             });
             if (feedbackCounts === null) feedbackCounts = loadFeedbackCounts();
             if (verdict === 'up') feedbackCounts.up += 1;
@@ -5335,6 +5609,7 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
             ok: true,
             ...(persisted ? {} : { skipped: true, persisted: false }),
             ...(cleanupStale ? { persistSkipped: 'cleanup_stale' } : {}),
+            sharedOriginalStored: Boolean(persisted && shared),
             feedback: feedbackSnapshot(),
           });
         } catch (error) {
@@ -6326,6 +6601,11 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
         try {
           const rawBody = await readJsonBody(req);
           if (isClientCancelled(clientAbort.signal)) throw new CancelledError();
+          const templateCheck = templateFieldOfBody(rawBody);
+          if (!templateCheck.ok) {
+            jsonInvalidTemplate(res);
+            return;
+          }
           const bodyGuard = validateRewriteBody(rawBody, config);
           if (!bodyGuard.ok) {
             denyInput(res, 'rewrite', bodyGuard, { durationMs: routeClock.now() - started });
@@ -6409,6 +6689,27 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
           if (!res.writableEnded) clientAbort.abort(new CancelledError());
         };
         res.on?.('close', onClose);
+        // E5a（E06）：流式也要对非法 template 统一返回 HTTP 400 JSON；先读请求体，
+        // 其他字段错误仍在打开流后按既有 error/end 事件路径处理。
+        let preReadRawBody: unknown;
+        let preReadError: unknown;
+        try {
+          preReadRawBody = await readJsonBody(req);
+        } catch (error) {
+          preReadError = error;
+        }
+        if (isClientCancelled(clientAbort.signal)) {
+          res.off?.('close', onClose);
+          return;
+        }
+        if (preReadError === undefined) {
+          const templateCheck = templateFieldOfBody(preReadRawBody);
+          if (!templateCheck.ok) {
+            res.off?.('close', onClose);
+            jsonInvalidTemplate(res);
+            return;
+          }
+        }
         if (!openStream(res, started)) {
           res.off?.('close', onClose);
           res.end();
@@ -6433,7 +6734,8 @@ export function mountPreviewRoute(deps: PreviewRouteDeps): PreviewRouteReport {
           },
         };
         try {
-          const rawBody = await readJsonBody(req);
+          if (preReadError !== undefined) throw preReadError;
+          const rawBody = preReadRawBody;
           if (isClientCancelled(clientAbort.signal)) throw new CancelledError();
           const bodyGuard = validateRewriteBody(rawBody, config);
           if (!bodyGuard.ok) {
