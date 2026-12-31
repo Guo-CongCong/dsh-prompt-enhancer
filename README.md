@@ -8,7 +8,7 @@
 
 - **是什么**：Cordis 插件（in-process），随 dsh 桌面 profile 安装，不改宿主源码。`/enhance` 把一句话扩成带结构、约束、验收的任务书；`inject` 模式只在原话后追加一条约束。
 - **给谁**：已经在用 DeepSeek Harness 桌面端、想“说一句就得到可执行提示词”的个人用户。不配 API key 也能用（默认本地模板）；想要更好的扩写再配 BYOK。
-- **守则**：命中敏感、超长或无意义输入时原样放行；任何内部异常都不抛给宿主。当前版本 **0.55.0**。
+- **守则**：命中敏感、超长或无意义输入时原样放行；任何内部异常都不抛给宿主。当前版本 **0.56.0**。
 
 ## 界面预览
 
@@ -31,25 +31,25 @@
 
 ## 三步安装
 
-1. 从 [Releases](https://github.com/Guo-CongCong/dsh-prompt-enhancer/releases) 下载 `dsh-prompt-enhancer-0.55.0.tgz`，解包并装进桌面 profile（脚本会写清单并执行 `pnpm install`）：
+1. 从 [Releases](https://github.com/Guo-CongCong/dsh-prompt-enhancer/releases) 下载 `dsh-prompt-enhancer-0.56.0.tgz`，解包并装进桌面 profile（脚本会写清单并执行 `pnpm install`）：
 
    ```bash
-   tar -xzf dsh-prompt-enhancer-0.55.0.tgz
-   node package/scripts/install-desktop.mjs dsh-prompt-enhancer-0.55.0.tgz
+   tar -xzf dsh-prompt-enhancer-0.56.0.tgz
+   node package/scripts/install-desktop.mjs dsh-prompt-enhancer-0.56.0.tgz
    ```
 
    脚本会把 tgz 复制到 profile 的 `vendor/` 并指向该副本，之后删掉下载的包也不会让 `pnpm install` 断链。
 
 2. **完全退出** DeepSeek Harness，再重新打开（profile 只在启动时组合，热加载无效）。
 
-3. 在输入框执行 `/enhance 你好`，返回结果的状态行会带 `buildVersion`；或读宿主状态接口 `GET http://127.0.0.1:<port>/prompt-enhancer/state`，看 `buildVersion` 是否为 `0.55.0+<sha>`。
+3. 在输入框执行 `/enhance 你好`，返回结果的状态行会带 `buildVersion`；或读宿主状态接口 `GET http://127.0.0.1:<port>/prompt-enhancer/state`，看 `buildVersion` 是否为 `0.56.0+<sha>`。
 
 更细的安装、自查与卸载说明见 [INSTALL.md](INSTALL.md)，两处安装命令逐字一致。
 
 ## 首次启动与 /state 自查
 
 - 状态接口：`GET /prompt-enhancer/state`。端口是本机监听端口，可用 `netstat -ano | findstr LISTENING` 对照 Harness 进程 PID 找到。
-- 关键字段：`buildVersion`（应为 `0.55.0+<构建 sha>`）、`provider`、`model`、`pool.healthy`、`pool.cooling`。
+- 关键字段：`buildVersion`（应为 `0.56.0+<构建 sha>`）、`provider`、`model`、`pool.healthy`、`pool.cooling`。
 - 只想确认“装上没”：看 `buildVersion` 即可，不必发模型请求。
 
 ## BYOK（可选）
@@ -66,7 +66,7 @@
 npm ci
 npm run build
 npm test            # 离线测试，不调用模型
-npm pack            # 得到 dsh-prompt-enhancer-0.55.0.tgz
+npm pack            # 得到 dsh-prompt-enhancer-0.56.0.tgz
 ```
 
 打出来的包只含 `dist/src`、`client/`、`scripts/` 与文档，不含测试产物。
@@ -108,18 +108,27 @@ node package/scripts/install-desktop.mjs --uninstall
 - **约束台账、版本防迟到、能力查询与操作编号（D04/D05/D06）**：多轮约束记录来源与替换/撤回，矛盾并列确认；结果绑定会话/请求/原稿版本，手改/取消/切会话使旧结果失效；生成前查询流能力并共用操作编号，状态不明不自动二次付费生成。
 - **取消、统一截止时间与失败分类（D09/D07/D08）**：取消信号贯穿排队/重试/云端/写盘前检查，半成品仅内存可见；一次动作统一截止时间并预留返回时间；区分鉴权/额度/限流/瞬时异常/不可达，仅对许可瞬时错误限次退避与切换。
 - **模型来源与降级标注（D10）**：`modelSource` 统一标注请求模型、实际模型、来源（profile/host/direct/local/none）、回退原因枚举、生成耗时/总耗时、严格样本与已验证状态，覆盖响应、流式结果、状态页与结果记录；`local-template`/`none` 实际模型强制为空串；旧记录不合成 `modelSource`，界面显示“未验证”。
-- **兼容与验证**：离线测试 **704/704**（旧 693 实质断言保持 + D10 新增 11），0 真实模型调用、0 真实外连、0 真实等待；`engines.dsh` 保持 `>=0.2.0 <0.3.0` 不放宽。
+- **兼容与验证**：阶段 D 收官时离线测试 **704/704**（旧 693 实质断言保持 + D10 新增 11），0 真实模型调用、0 真实外连、0 真实等待；`engines.dsh` 保持 `>=0.2.0 <0.3.0` 不放宽。
+
+## 阶段 E 最新能力与兼容说明
+
+- **关键要求、任务书与语义差异（E01–E03）**：成功改写响应附 `keyRequirements` 四区（目标/硬要求/待确认项/新增建议，逐项引文校验）与 `taskBook` 短/全视图（显式结构信号默认短版，`full.text` 与最终文本一致，切换仅本地状态不请求）；`meaningfulDiff` 识别金额、否定、日期、对象、单位五类语义变化并给出句子级差异，`refine` 以 refineBase 为比较基线；错误/敏感早退不携带、不落盘，旧记录不补造。
+- **写回保护与键盘/IME 可访问性（E04–E05）**：写回前校验草稿/版本/选区/哈希并二次确认，比较层显式确认后写回，撤销防覆盖手改，全程无自动 send/submit；打开前焦点记录/恢复、确认层焦点圈定且不拦截 Tab、IME composition/229 期间 Enter/Esc/Ctrl+Enter 不误触、320–520px 窄视口可读可滚动、`pe-live` polite/atomic 状态播报。
+- **三个默认关闭、主动选择的试点模板（E06–E08）**：`template:'ad_review'`（广告复盘七要素、数据缺口、数值与模板边界校验）、`template:'listing_fact_check'`（confirmed/unknown/forbiddenExpressions 三态、件数/尺寸/材质/颜色单位绑定、卖点追溯与候选阻断）、`template:'buyer_reply_boundary'`（收件人/事实/允许方案/禁承诺/语言/词数六类字段与缺口；“可讨论”不写成已执行、禁承诺/编造事实/词数语言阻断、模板不含触发短语与示例值）；三者三选一互斥、非法模板 400。
+- **场景偏好、纠错反馈与留存（E09）**：项目偏好 `pe.scenarioPrefs.<projectId>` 按项目隔离，无项目标识 fail-closed，trace/persistence 不读不写；反馈默认仅固定原因枚举、不保存自由文本或原文；仅严格 `shareOriginal:true` 且非空 ≤20000 UTF-16 单元时逐字保存 `sharedOriginal`，兼容旧反馈，随删除文件/清除全部文本清除。
+- **验证与边界**：离线测试 **895/895**（旧 704 零修改 + 阶段 E 新增 191），0 真实模型调用、0 真实外连、0 真实等待；`engines.dsh` 保持 `>=0.2.0 <0.3.0` 不放宽。E01–E03 为确定性本地抽取/差异规则而非通用语义推理；E05 基于 VM/fake DOM 验证，未做真实屏幕阅读器人工走查；E06–E08 仅覆盖显式字段与规则化禁用表达，不替代人工审核；项目偏好仅本机 localStorage，不跨设备同步。
 
 ## 已知限制
 
 - **c2 邮件样例**：8 段结构里，字数区间出现在「篇幅与语气」与「交付」；「验收」段只写“核对字数”，不重复 200–250 区间。
-- **没有新增 90 条**：0.55.0 未单独重跑 90，产品行为继承 0.53.30 的 90 条验收；阶段 D 的 704 条离线测试（继承阶段 C 606）与阶段证据保存在仓库（不随包分发）。
+- **没有新增 90 条**：0.56.0 未单独重跑 90，产品行为继承 0.53.30 的 90 条验收；阶段 E 的 895 条离线测试（旧 704 + 新增 191，继承阶段 C 606）与阶段证据保存在仓库（不随包分发）。
 - **宿主兼容性**：宿主实测 0.3.0-rc.4 不在 `engines.dsh` 声明范围，本轮不放宽，留待阶段 G 真实桌面验证后决定。
 - **仅桌面 profile**：CLI 对 `desktop` 有硬编码拦截，本包只保证桌面端安装路径。
 - **非官方**：与宿主内部接口耦合，dsh 升级后可能需要跟版。
 
 ## 版本
 
+- **0.56.0**（2026-12-31）：阶段 E 收口与门禁版本（E01–E09：关键要求置顶与引文回溯、短/全任务书与五类语义差异、写回前输入保护与可撤销写回、键盘/缩放/IME 可访问性、默认关闭且主动选择的广告复盘/Listing 事实核对/买家回复边界试点模板、场景偏好项目隔离与纠错反馈默认仅原因枚举及显式分享原文；离线测试 895/895，0 真实模型调用、0 真实外连、0 真实等待；继承 0.53.30 的 90 条验收）。
 - **0.55.0**（2026-12-29）：阶段 D 收口与门禁版本（D01–D10：响应/质量/保存拆分、内容失败细分与修改落实、约束冲突与撤回、迟到结果防护、流式能力查询与操作编号、取消与半成品草稿、统一截止时间、失败分类重试、真实模型与降级标注 `modelSource`；旧记录不合成 `modelSource` 显示未验证；离线测试 704/704，0 真实模型调用、0 真实外连、0 真实等待；继承 0.53.30 的 90 条验收）。
 - **0.54.0**（2026-12-25）：阶段 C 收口与门禁版本（C01–C10 入口与访问策略、实时注入、字段边界、通道授权、保存与探测分离、去重与会话、无痕与分层留存、清理范围与失败回执、跨项目与缓存隔离、旧配置 schema v2 内存迁移与反例；离线测试 606 全过，0 真实模型调用、0 真实外连；继承 0.53.30 的 90 条验收）。
 - **0.53.39**（2026-12-24）：阶段 B 收口与门禁版本（B01–B10 实现与判定、B3-fix 至 B3-fix-4 边界修复；离线测试 533 全过，0 真实模型调用；B0–B3-fix-4 基线 114/114，未重跑 0.53.30 的 90 条）。
